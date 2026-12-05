@@ -8,7 +8,12 @@ dataset:
   source: SOLACE_ROBOD_SmartBuilding_Common_ThermalComfort_15min_plus_HVAC_targets.csv
   derived_from: https://doi.org/10.1038/s41597-024-03292-2
   licence: TO_CONFIRM
-  timezone: UTC            # assumption: raw timestamps carry no offset; confirm before ingestion
+  # Verified 2026-12-05: timestamps are Swiss local time with DST (solar noon at
+  # 13:28 in Jun-Jul, 12:31 in Dec-Jan; UTC would be ~11:25). The files have no
+  # DST gap or repeat, so the hour around each clock change is mislabelled:
+  # ingestion localises to Europe/Zurich, drops the non-existent spring hour and
+  # keeps the first copy of the repeated autumn hour, then converts to UTC.
+  timezone: Europe/Zurich
 
 adapter:
   type: wide_csv
