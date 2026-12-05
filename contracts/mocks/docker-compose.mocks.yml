@@ -1,0 +1,50 @@
+# Mock servers generated from the OpenAPI contracts (Stoplight Prism).
+# Lets each module be built and tested before its dependencies exist.
+#
+#   docker compose -f contracts/mocks/docker-compose.mocks.yml up
+#
+# Each mock answers with the examples in its contract (or values generated from the
+# schema) and validates incoming requests against the contract.
+
+x-prism: &prism
+  image: stoplight/prism:5.15.10
+  volumes:
+    - ../openapi:/contracts:ro
+
+services:
+  mock-data-ingestion:
+    <<: *prism
+    command: mock -h 0.0.0.0 -p 4010 /contracts/data-ingestion.v1.yaml
+    ports: ["8100:4010"]
+  mock-forecasting:
+    <<: *prism
+    command: mock -h 0.0.0.0 -p 4010 /contracts/forecasting.v1.yaml
+    ports: ["8101:4010"]
+  mock-occupancy-comfort:
+    <<: *prism
+    command: mock -h 0.0.0.0 -p 4010 /contracts/occupancy-comfort.v1.yaml
+    ports: ["8102:4010"]
+  mock-anomaly-detection:
+    <<: *prism
+    command: mock -h 0.0.0.0 -p 4010 /contracts/anomaly-detection.v1.yaml
+    ports: ["8103:4010"]
+  mock-digital-twin:
+    <<: *prism
+    command: mock -h 0.0.0.0 -p 4010 /contracts/digital-twin.v1.yaml
+    ports: ["8104:4010"]
+  mock-optimization:
+    <<: *prism
+    command: mock -h 0.0.0.0 -p 4010 /contracts/optimization.v1.yaml
+    ports: ["8105:4010"]
+  mock-agentic-ai:
+    <<: *prism
+    command: mock -h 0.0.0.0 -p 4010 /contracts/agentic-ai.v1.yaml
+    ports: ["8200:4010"]
+  mock-backend:
+    <<: *prism
+    command: mock -h 0.0.0.0 -p 4010 /contracts/backend.v1.yaml
+    ports: ["8080:4010"]
+  mock-backend-internal:
+    <<: *prism
+    command: mock -h 0.0.0.0 -p 4010 /contracts/backend-internal.v1.yaml
+    ports: ["8081:4010"]

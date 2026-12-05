@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buildingmind.ai/contracts/events/action.applied.v1.schema.json",
+  "title": "ai.buildingmind.action.applied.v1 data",
+  "description": "Emitted by the backend action service only. The agent starts its evaluation timer from this event.",
+  "type": "object",
+  "required": ["action_id", "recommendation_id", "building_id", "target", "applied_at", "actions"],
+  "properties": {
+    "action_id": { "type": "string" },
+    "recommendation_id": { "type": "string" },
+    "cycle_id": { "type": "string" },
+    "building_id": { "type": "string" },
+    "target": { "enum": ["SIMULATION", "BOPTEST", "BMS"] },
+    "applied_at": { "type": "string", "format": "date-time" },
+    "revert_at": { "type": ["string", "null"], "format": "date-time" },
+    "approved_by": { "type": ["string", "null"], "description": "Operator user id, or null in AUTO_WITHIN_LIMITS mode." },
+    "actions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["zone_id", "action_type", "duration_min"],
+        "properties": {
+          "zone_id": { "type": "string" },
+          "action_type": { "enum": ["SET_SETPOINT", "HVAC_REDUCE", "HVAC_OFF", "SCHEDULE_SHIFT", "NO_ACTION"] },
+          "value": { "type": ["number", "null"] },
+          "start_offset_min": { "type": "integer", "minimum": 0 },
+          "duration_min": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

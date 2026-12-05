@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buildingmind.ai/contracts/events/forecast.published.v1.schema.json",
+  "title": "ai.buildingmind.forecast.published.v1 data",
+  "type": "object",
+  "required": ["building_id", "target", "issue_time", "horizons_min", "model_version"],
+  "properties": {
+    "building_id": { "type": "string" },
+    "zone_id": { "type": ["string", "null"] },
+    "target": { "type": "string" },
+    "issue_time": { "type": "string", "format": "date-time" },
+    "horizons_min": { "type": "array", "items": { "type": "integer" } },
+    "model_version": { "type": "string" }
+  }
+}

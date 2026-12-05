@@ -1,0 +1,253 @@
+openapi: 3.1.0
+info:
+  title: BuildingMind S3 Anomaly Detection
+  version: 1.0.0
+  description: |
+    Context-aware, explainable energy anomaly and waste detection. Consumers: backend
+    (alerts), agentic-ai (Anomaly Agent). Calls forecasting /v1/expected-consumption.
+    Emits ai.buildingmind.anomaly.detected.v1.
+    See docs/architecture/API_CONTRACTS.md section 6.
+servers:
+  - url: http://anomaly-detection:8103
+security:
+  - serviceAuth: []
+tags:
+  - name: anomalies
+  - name: models
+  - name: jobs
+  - name: service
+paths:
+  /health: { $ref: 'common.v1.yaml#/components/pathItems/Health' }
+  /ready: { $ref: 'common.v1.yaml#/components/pathItems/Ready' }
+  /metrics: { $ref: 'common.v1.yaml#/components/pathItems/Metrics' }
+  /v1/info: { $ref: 'common.v1.yaml#/components/pathItems/Info' }
+  /v1/jobs/{job_id}: { $ref: 'common.v1.yaml#/components/pathItems/Job' }
+  /v1/models: { $ref: 'common.v1.yaml#/components/pathItems/Models' }
+  /v1/models/train: { $ref: 'common.v1.yaml#/components/pathItems/ModelsTrain' }
+  /v1/models/{model_id}/activate: { $ref: 'common.v1.yaml#/components/pathItems/ModelActivate' }
+  /v1/evaluate: { $ref: 'common.v1.yaml#/components/pathItems/Evaluate' }
+
+  /v1/anomalies/detect:
+    post:
+      operationId: detectAnomalies
+      tags: [anomalies]
+      summary: Run detection on a window
+      description: Synchronous for windows up to 7 days (returns events found); longer windows return 202 and a job.
+      security: [ { serviceAuth: [anomaly:write] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DetectRequest' }
+            examples:
+              dfab:
+                value:
+                  building_id: b-dfab
+                  window: { start: '2022-07-15T00:00:00Z', end: '2022-07-15T12:00:00Z' }
+                  detector: isolation_forest
+                  context_aware: true
+      responses:
+        '200':
+          description: Events found in the window
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AnomalyList' }
+        '202': { $ref: 'common.v1.yaml#/components/responses/Accepted' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+
+  /v1/anomalies:
+    get:
+      operationId: listAnomalies
+      tags: [anomalies]
+      summary: List anomaly events
+      security: [ { serviceAuth: [anomaly:read] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/BuildingIdQuery'
+        - name: since
+          in: query
+          required: false
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/AnomalyStatus' }
+        - name: zone_id
+          in: query
+          required: false
+          schema: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        '200':
+          description: Events, newest first
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AnomalyList' }
+              examples:
+                emptyRoom:
+                  value:
+                    events:
+                      - id: a-91c2
+                        building_id: b-dfab
+                        zone_id: z-474
+                        anomaly_type: EMPTY_ROOM_LOAD
+                        severity: HIGH
+                        started_at: '2022-07-15T02:00:00Z'
+                        ended_at: null
+                        observed_kw: 2.31
+                        expected_kw: 1.63
+                        deviation_pct: 41.7
+                        wasted_kwh: 3.4
+                        context:
+                          occupancy_count: 0
+                          occupancy_source: MEASURED_PRESENCE
+                          outdoor_temperature_degc: 18.2
+                          hvac_state: 'ON'
+                          lighting_state: null
+                        explanation:
+                          summary: Energy consumption is 42% higher than expected for the current occupancy and weather conditions.
+                          evidence:
+                            - { factor: occupancy, value: 0, effect: expected load near base load }
+                            - { factor: hvac_power, value: 1.9, unit: kW, effect: HVAC running with zone empty }
+                          expected_from: { module: forecasting, model_version: xgboost-2026.12.1 }
+                        status: OPEN
+                        provenance: { module: anomaly-detection, model_version: iforest-2026.12.1, contract_version: 1.0.0 }
+
+  /v1/anomalies/{anomaly_id}:
+    get:
+      operationId: getAnomaly
+      tags: [anomalies]
+      summary: One anomaly event
+      security: [ { serviceAuth: [anomaly:read] } ]
+      parameters:
+        - name: anomaly_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Event
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AnomalyEvent' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+    patch:
+      operationId: updateAnomalyStatus
+      tags: [anomalies]
+      summary: Change status (backend only); feeds evaluation labels
+      security: [ { serviceAuth: [anomaly:write] } ]
+      parameters:
+        - name: anomaly_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [ACKNOWLEDGED, RESOLVED, FALSE_POSITIVE] }
+                note: { type: string, maxLength: 2000 }
+      responses:
+        '200':
+          description: Updated event
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AnomalyEvent' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+
+components:
+  schemas:
+    Detector:
+      type: string
+      enum: [threshold, isolation_forest, one_class_svm, autoencoder, lstm_autoencoder]
+
+    DetectRequest:
+      type: object
+      required: [building_id, window]
+      properties:
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        window: { $ref: 'common.v1.yaml#/components/schemas/TimeRange' }
+        detector:
+          oneOf: [ { $ref: '#/components/schemas/Detector' }, { type: 'null' } ]
+          description: Null uses the active detector.
+        context_aware: { type: boolean, default: true }
+
+    AnomalyStatus:
+      type: string
+      enum: [OPEN, ACKNOWLEDGED, RESOLVED, FALSE_POSITIVE]
+
+    AnomalyContext:
+      type: object
+      properties:
+        occupancy_count: { type: [number, 'null'] }
+        occupancy_source:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/OccupancySource' }, { type: 'null' } ]
+        outdoor_temperature_degc: { type: [number, 'null'] }
+        hvac_state: { type: [string, 'null'], enum: ['ON', 'OFF', HEATING, COOLING, null] }
+        lighting_state: { type: [string, 'null'], enum: ['ON', 'OFF', null] }
+
+    Evidence:
+      type: object
+      required: [factor, effect]
+      properties:
+        factor: { type: string }
+        value: { type: [number, string, boolean, 'null'] }
+        unit: { type: [string, 'null'] }
+        effect: { type: string }
+
+    Explanation:
+      type: object
+      required: [summary, evidence]
+      properties:
+        summary: { type: string, description: Plain-language explanation with numbers. }
+        evidence:
+          type: array
+          items: { $ref: '#/components/schemas/Evidence' }
+        expected_from:
+          type: object
+          description: Where the expected value came from (forecasting model or seasonal_baseline fallback).
+          properties:
+            module: { type: string }
+            model_version: { type: [string, 'null'] }
+
+    AnomalyEvent:
+      type: object
+      required: [id, building_id, anomaly_type, severity, started_at, status, explanation, provenance]
+      properties:
+        id: { type: string }
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        zone_id:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }, { type: 'null' } ]
+        anomaly_type: { $ref: 'common.v1.yaml#/components/schemas/AnomalyType' }
+        severity: { $ref: 'common.v1.yaml#/components/schemas/Severity' }
+        started_at: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        ended_at:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }, { type: 'null' } ]
+        observed_kw: { type: [number, 'null'] }
+        expected_kw: { type: [number, 'null'] }
+        deviation_pct: { type: [number, 'null'] }
+        wasted_kwh: { type: [number, 'null'] }
+        context: { $ref: '#/components/schemas/AnomalyContext' }
+        explanation: { $ref: '#/components/schemas/Explanation' }
+        status: { $ref: '#/components/schemas/AnomalyStatus' }
+        provenance: { $ref: 'common.v1.yaml#/components/schemas/Provenance' }
+
+    AnomalyList:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items: { $ref: '#/components/schemas/AnomalyEvent' }

@@ -1,0 +1,84 @@
+# Example dataset mapping (design illustration, schema v1).
+# Maps the prepared NEST SolAce CSV to the canonical model.
+# See docs/architecture/API_CONTRACTS.md section 12.
+
+dataset:
+  id: nest-solace-prepared
+  name: NEST SolAce (prepared, 15 min)
+  source: SOLACE_ROBOD_SmartBuilding_Common_ThermalComfort_15min_plus_HVAC_targets.csv
+  derived_from: https://doi.org/10.1038/s41597-024-03292-2
+  licence: TO_CONFIRM
+  timezone: UTC            # assumption: raw timestamps carry no offset; confirm before ingestion
+
+adapter:
+  type: wide_csv
+  files: data/raw/SOLACE_ROBOD_SmartBuilding_Common_ThermalComfort_15min_plus_HVAC_targets.csv
+  timestamp_column: time
+  timestamp_format: "%Y-%m-%d %H:%M:%S"
+  ignore_columns_matching:
+    - "^target_"           # precomputed targets are rebuilt by S1 from canonical data
+    - "^(hour|day_of_week|month|is_weekend|minute_of_day)$"   # calendar features are derived, not stored
+
+building:
+  id: b-solace
+  name: NEST SolAce unit
+  timezone: Europe/Zurich
+
+zones:
+  - { id: z-solace-office, code: office, zone_type: office }
+  - { id: z-solace-living, code: meeting, zone_type: residential_living, note: "metadata: 'meeting' is the living part" }
+
+points:
+  - { column: total_active_power, point_type: electric_power_total, unit: kW, kind: meter }
+  - { column: consumption_kw,     point_type: electric_power_gross, unit: kW, kind: meter }
+  - { column: pv_active_power,    point_type: pv_power,             unit: kW, kind: meter }
+  - { column: heating_power,      point_type: heating_power,        unit: kW, kind: meter }
+  - { column: cooling_power,      point_type: cooling_power,        unit: kW, kind: meter }
+  - { column: temp_amb,           point_type: outdoor_temperature,  unit: degC, kind: sensor }
+  - { column: irrad,              point_type: solar_irradiance,     unit: W/m2, kind: sensor }
+  - { column: temp_office,        point_type: zone_air_temperature, unit: degC, zone: z-solace-office, kind: sensor }
+  - { column: temp_meeting,       point_type: zone_air_temperature, unit: degC, zone: z-solace-living, kind: sensor }
+  - { column: setp_office,        point_type: zone_setpoint,        unit: degC, zone: z-solace-office, kind: setpoint }
+  - { column: setp_meeting,       point_type: zone_setpoint,        unit: degC, zone: z-solace-living, kind: setpoint }
+  - { column: y1_office,          point_type: valve_position,       unit: "%",  zone: z-solace-office, kind: command, transform: { scale: 0.01 } }
+  - { column: y1_meeting,         point_type: valve_position,       unit: "%",  zone: z-solace-living, kind: command, transform: { scale: 0.01 } }
+  - { column: praes_office,       point_type: occupancy_presence,   unit: "1",  zone: z-solace-office, kind: sensor }
+  - { column: praes_meeting,      point_type: occupancy_presence,   unit: "1",  zone: z-solace-living, kind: sensor }
+  - { column: occupant_count_synthetic, point_type: occupancy_synthetic, unit: count, kind: sensor }
+  - { column: blinds_height_F1,   point_type: blind_position,       unit: "%",  zone: z-solace-office, kind: command }
+
+quality:
+  rules:
+    - { when_column: occupancy_is_synthetic, equals: 1, apply_to: [occupant_count_synthetic], quality: 2 }   # synthetic
+    - { when_column: filled_any, equals: 1, apply_to: all, quality: 1 }                                       # gap-filled
+  plausible_ranges:
+    zone_air_temperature: [10, 35]
+    zone_setpoint: [12, 30]
+
+resample:
+  step_min: 15
+  aggregation:
+    default: mean
+    occupancy_presence: max
+
+split:
+  train:      { start: '2019-07-01T00:00:00Z', end: '2021-07-01T00:00:00Z' }
+  validation: { start: '2021-07-01T00:00:00Z', end: '2022-07-01T00:00:00Z' }
+  test:       { start: '2022-07-01T00:00:00Z', end: '2023-07-01T00:00:00Z' }
+
+capabilities:
+  electric_power_total: MEASURED
+  electric_power_gross: MEASURED
+  heating_power: MEASURED
+  cooling_power: MEASURED
+  pv_power: MEASURED
+  zone_air_temperature: MEASURED
+  zone_setpoint: MEASURED
+  valve_position: MEASURED
+  occupancy_presence: MEASURED
+  occupancy_synthetic: SYNTHETIC
+  occupancy_measured: MISSING      # no real counts
+  indoor_humidity: MISSING         # comfort inputs in the prepared file are placeholders
+  lighting_power: MISSING
+  outdoor_temperature: MEASURED
+  solar_irradiance: MEASURED

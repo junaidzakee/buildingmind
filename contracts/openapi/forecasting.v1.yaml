@@ -1,0 +1,209 @@
+openapi: 3.1.0
+info:
+  title: BuildingMind S1 Forecasting
+  version: 1.0.0
+  description: |
+    Energy consumption forecasting at 15 min, 30 min, 1 h and 24 h ahead, with the
+    context ablation from the specification. Consumers: backend, agentic-ai (Energy
+    Agent), anomaly-detection (expected consumption).
+    See docs/architecture/API_CONTRACTS.md section 4.
+servers:
+  - url: http://forecasting:8101
+security:
+  - serviceAuth: []
+tags:
+  - name: forecasting
+  - name: models
+  - name: jobs
+  - name: service
+paths:
+  /health: { $ref: 'common.v1.yaml#/components/pathItems/Health' }
+  /ready: { $ref: 'common.v1.yaml#/components/pathItems/Ready' }
+  /metrics: { $ref: 'common.v1.yaml#/components/pathItems/Metrics' }
+  /v1/info: { $ref: 'common.v1.yaml#/components/pathItems/Info' }
+  /v1/jobs/{job_id}: { $ref: 'common.v1.yaml#/components/pathItems/Job' }
+  /v1/models: { $ref: 'common.v1.yaml#/components/pathItems/Models' }
+  /v1/models/train: { $ref: 'common.v1.yaml#/components/pathItems/ModelsTrain' }
+  /v1/models/{model_id}/activate: { $ref: 'common.v1.yaml#/components/pathItems/ModelActivate' }
+  /v1/evaluate: { $ref: 'common.v1.yaml#/components/pathItems/Evaluate' }
+
+  /v1/forecasts:
+    post:
+      operationId: createForecast
+      tags: [forecasting]
+      summary: Forecast a target at one or more horizons
+      security: [ { serviceAuth: [forecast:read] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ForecastRequest' }
+            examples:
+              dfab:
+                value:
+                  building_id: b-dfab
+                  zone_id: null
+                  target: electric_power_gross
+                  issue_time: '2022-07-15T08:00:00Z'
+                  horizons_min: [15, 30, 60, 1440]
+                  context_set: ENERGY_WEATHER_OCCUPANCY
+                  include_intervals: true
+                  model_id: null
+      responses:
+        '200':
+          description: Forecast
+          headers:
+            X-Contract-Version: { $ref: 'common.v1.yaml#/components/headers/ContractVersion' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ForecastResponse' }
+              examples:
+                dfab:
+                  value:
+                    building_id: b-dfab
+                    zone_id: null
+                    target: electric_power_gross
+                    unit: kW
+                    issue_time: '2022-07-15T08:00:00Z'
+                    forecasts:
+                      - { horizon_min: 15, target_time: '2022-07-15T08:15:00Z', value: 1.82, lower: 1.41, upper: 2.25 }
+                      - { horizon_min: 1440, target_time: '2022-07-16T08:00:00Z', value: 1.64, lower: 0.95, upper: 2.40 }
+                    interval_level: 0.9
+                    context_set: ENERGY_WEATHER_OCCUPANCY
+                    occupancy_source: MEASURED_PRESENCE
+                    assumptions: []
+                    provenance:
+                      module: forecasting
+                      model_id: m-17
+                      model_version: xgboost-2026.12.1
+                      dataset_id: nest-dfab-prepared
+                      generated_at: '2026-12-05T10:00:00Z'
+                      contract_version: 1.0.0
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '401': { $ref: 'common.v1.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: 'common.v1.yaml#/components/responses/Forbidden' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+
+  /v1/expected-consumption:
+    post:
+      operationId: getExpectedConsumption
+      tags: [forecasting]
+      summary: What consumption should have been for a past window, given its actual context
+      description: Used by anomaly-detection to state deviations such as "42% higher than expected".
+      security: [ { serviceAuth: [forecast:read] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExpectedConsumptionRequest' }
+            examples:
+              dfab:
+                value:
+                  building_id: b-dfab
+                  zone_id: null
+                  target: electric_power_gross
+                  window: { start: '2022-07-15T00:00:00Z', end: '2022-07-15T12:00:00Z' }
+                  context_set: ENERGY_WEATHER_OCCUPANCY
+      responses:
+        '200':
+          description: Expected series
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExpectedConsumptionResponse' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+
+components:
+  schemas:
+    ContextSet:
+      type: string
+      description: Context ablation from the specification.
+      enum: [ENERGY_ONLY, ENERGY_WEATHER, ENERGY_WEATHER_OCCUPANCY]
+
+    ForecastTarget:
+      type: string
+      enum: [electric_power_total, electric_power_gross, hvac_power, heating_power, cooling_power]
+
+    ForecastRequest:
+      type: object
+      required: [building_id, target, issue_time, horizons_min]
+      properties:
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        zone_id:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }, { type: 'null' } ]
+        target: { $ref: '#/components/schemas/ForecastTarget' }
+        issue_time: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        horizons_min:
+          type: array
+          minItems: 1
+          items: { type: integer, enum: [15, 30, 60, 1440] }
+        context_set:
+          oneOf: [ { $ref: '#/components/schemas/ContextSet' }, { type: 'null' } ]
+          description: Null uses the active model's own context set.
+        include_intervals: { type: boolean, default: true }
+        model_id:
+          type: [string, 'null']
+          description: Null uses the active model; set only for experiments.
+
+    ForecastPoint:
+      type: object
+      required: [horizon_min, target_time, value]
+      properties:
+        horizon_min: { type: integer }
+        target_time: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        value: { type: number }
+        lower: { type: [number, 'null'] }
+        upper: { type: [number, 'null'] }
+
+    ForecastResponse:
+      type: object
+      required: [building_id, target, unit, issue_time, forecasts, provenance]
+      properties:
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        zone_id:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }, { type: 'null' } ]
+        target: { $ref: '#/components/schemas/ForecastTarget' }
+        unit: { type: string, const: kW }
+        issue_time: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        forecasts:
+          type: array
+          items: { $ref: '#/components/schemas/ForecastPoint' }
+        interval_level: { type: [number, 'null'], minimum: 0, maximum: 1 }
+        context_set: { $ref: '#/components/schemas/ContextSet' }
+        occupancy_source:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/OccupancySource' }, { type: 'null' } ]
+        assumptions:
+          type: array
+          items: { $ref: 'common.v1.yaml#/components/schemas/Assumption' }
+        provenance: { $ref: 'common.v1.yaml#/components/schemas/Provenance' }
+
+    ExpectedConsumptionRequest:
+      type: object
+      required: [building_id, target, window]
+      properties:
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        zone_id:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }, { type: 'null' } ]
+        target: { $ref: '#/components/schemas/ForecastTarget' }
+        window: { $ref: 'common.v1.yaml#/components/schemas/TimeRange' }
+        context_set:
+          oneOf: [ { $ref: '#/components/schemas/ContextSet' }, { type: 'null' } ]
+
+    ExpectedConsumptionResponse:
+      type: object
+      required: [expected, residual_std, provenance]
+      properties:
+        expected: { $ref: 'common.v1.yaml#/components/schemas/Series' }
+        residual_std:
+          type: number
+          description: Standard deviation of residuals on validation data, in the target unit.
+        assumptions:
+          type: array
+          items: { $ref: 'common.v1.yaml#/components/schemas/Assumption' }
+        provenance: { $ref: 'common.v1.yaml#/components/schemas/Provenance' }

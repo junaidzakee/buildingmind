@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buildingmind.ai/contracts/events/outcome.evaluated.v1.schema.json",
+  "title": "ai.buildingmind.outcome.evaluated.v1 data",
+  "type": "object",
+  "required": ["action_id", "building_id", "realised_saving_pct", "comfort_violation_zone_h", "unnecessary"],
+  "properties": {
+    "action_id": { "type": "string" },
+    "building_id": { "type": "string" },
+    "predicted_saving_pct": { "type": ["number", "null"] },
+    "realised_saving_pct": { "type": "number" },
+    "comfort_violation_zone_h": { "type": "number", "minimum": 0 },
+    "unnecessary": { "type": "boolean" },
+    "evaluated_with": { "enum": ["DATA_DRIVEN_TWIN", "BOPTEST", "MEASURED"] }
+  }
+}

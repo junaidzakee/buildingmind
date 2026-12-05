@@ -1,0 +1,323 @@
+openapi: 3.1.0
+info:
+  title: BuildingMind S2 Occupancy and Comfort
+  version: 1.0.0
+  description: |
+    Zone occupancy prediction, PMV/PPD comfort evaluation, comfort scores and
+    occupancy-dependent comfort constraints. Consumers: backend, agentic-ai
+    (Occupancy Agent), digital-twin, optimization.
+    See docs/architecture/API_CONTRACTS.md section 5.
+servers:
+  - url: http://occupancy-comfort:8102
+security:
+  - serviceAuth: []
+tags:
+  - name: occupancy
+  - name: comfort
+  - name: models
+  - name: jobs
+  - name: service
+paths:
+  /health: { $ref: 'common.v1.yaml#/components/pathItems/Health' }
+  /ready: { $ref: 'common.v1.yaml#/components/pathItems/Ready' }
+  /metrics: { $ref: 'common.v1.yaml#/components/pathItems/Metrics' }
+  /v1/info: { $ref: 'common.v1.yaml#/components/pathItems/Info' }
+  /v1/jobs/{job_id}: { $ref: 'common.v1.yaml#/components/pathItems/Job' }
+  /v1/models: { $ref: 'common.v1.yaml#/components/pathItems/Models' }
+  /v1/models/train: { $ref: 'common.v1.yaml#/components/pathItems/ModelsTrain' }
+  /v1/models/{model_id}/activate: { $ref: 'common.v1.yaml#/components/pathItems/ModelActivate' }
+  /v1/evaluate: { $ref: 'common.v1.yaml#/components/pathItems/Evaluate' }
+
+  /v1/occupancy/predict:
+    post:
+      operationId: predictOccupancy
+      tags: [occupancy]
+      summary: Current and predicted occupancy per zone
+      description: Counts are returned only when the dataset has the occupancy_measured capability; otherwise presence probability only. Synthetic occupancy is never returned as a prediction.
+      security: [ { serviceAuth: [occupancy:read] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OccupancyRequest' }
+            examples:
+              robod:
+                value:
+                  building_id: b-robod
+                  zone_ids: [z-room1, z-room4]
+                  issue_time: '2021-10-05T09:00:00Z'
+                  horizons_min: [15, 30, 60]
+      responses:
+        '200':
+          description: Occupancy predictions
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OccupancyResponse' }
+              examples:
+                robod:
+                  value:
+                    predictions:
+                      - zone_id: z-room1
+                        current: { count: 35, presence: true, source: MEASURED_COUNT }
+                        forecast:
+                          - { horizon_min: 30, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, presence_prob: 0.93 }
+                    provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.0.0 }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+
+  /v1/comfort/evaluate:
+    post:
+      operationId: evaluateComfort
+      tags: [comfort]
+      summary: PMV/PPD and comfort class for many zone conditions
+      description: Missing inputs are filled with documented defaults and listed in assumptions.
+      security: [ { serviceAuth: [comfort:evaluate] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ComfortEvaluateRequest' }
+            examples:
+              one:
+                value:
+                  items:
+                    - ref: z-room1@2021-10-05T09:30:00Z
+                      air_temperature_degc: 24.0
+                      mean_radiant_temperature_degc: null
+                      relative_humidity_pct: null
+                      air_velocity_mps: null
+                      metabolic_rate_met: null
+                      clothing_clo: null
+                      occupancy_count: 12
+                      outdoor_temperature_degc: 29.5
+                  standard: ISO7730_PMV
+                  dataset_id: nest-solace-prepared
+      responses:
+        '200':
+          description: Comfort results, same order as items
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ComfortEvaluateResponse' }
+              examples:
+                one:
+                  value:
+                    results:
+                      - ref: z-room1@2021-10-05T09:30:00Z
+                        pmv: 0.42
+                        ppd: 8.7
+                        comfort_class: ACCEPTABLE
+                        comfort_score: 0.86
+                        within_limits: true
+                        assumptions:
+                          - { field: relative_humidity, value: 50, unit: '%', reason: not provided and capability indoor_humidity missing }
+                          - { field: mean_radiant_temperature, value: 24.0, unit: degC, reason: set equal to air temperature }
+                    provenance: { module: occupancy-comfort, contract_version: 1.0.0 }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+
+  /v1/comfort/constraints:
+    get:
+      operationId: getComfortConstraints
+      tags: [comfort]
+      summary: Occupancy-dependent comfort limits for a zone
+      description: PMV target band plus temperature band; the hard band is the safety limit used by the guard.
+      security: [ { serviceAuth: [comfort:evaluate] } ]
+      parameters:
+        - name: zone_id
+          in: query
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        - name: occupancy_count
+          in: query
+          required: false
+          schema: { type: number, minimum: 0 }
+        - name: time
+          in: query
+          required: false
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+      responses:
+        '200':
+          description: Constraints
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ComfortConstraints' }
+              examples:
+                busy:
+                  value:
+                    zone_id: z-room1
+                    pmv_min: -0.5
+                    pmv_max: 0.5
+                    t_min_degc: 20.0
+                    t_max_degc: 26.0
+                    hard_t_min_degc: 18.0
+                    hard_t_max_degc: 28.0
+                    strictness: OCCUPIED_HIGH
+                    basis: occupancy_count=35 >= 20
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+
+  /v1/comfort/zones/{zone_id}/score:
+    get:
+      operationId: getZoneComfortScore
+      tags: [comfort]
+      summary: Zone-level comfort score over a window
+      security: [ { serviceAuth: [comfort:evaluate] } ]
+      parameters:
+        - name: zone_id
+          in: path
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        - name: start
+          in: query
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        - name: end
+          in: query
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+      responses:
+        '200':
+          description: Score
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ZoneComfortScore' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+
+components:
+  schemas:
+    OccupancyRequest:
+      type: object
+      required: [building_id, zone_ids, issue_time, horizons_min]
+      properties:
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        zone_ids:
+          type: array
+          minItems: 1
+          items: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        issue_time: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        horizons_min:
+          type: array
+          minItems: 1
+          items: { type: integer, minimum: 15 }
+
+    OccupancyNow:
+      type: object
+      required: [presence, source]
+      properties:
+        count: { type: [number, 'null'], minimum: 0 }
+        presence: { type: [boolean, 'null'] }
+        source: { $ref: 'common.v1.yaml#/components/schemas/OccupancySource' }
+
+    OccupancyForecastPoint:
+      type: object
+      required: [horizon_min, target_time, presence_prob]
+      properties:
+        horizon_min: { type: integer }
+        target_time: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        count: { type: [number, 'null'], minimum: 0 }
+        count_lower: { type: [number, 'null'], minimum: 0 }
+        count_upper: { type: [number, 'null'], minimum: 0 }
+        presence_prob: { type: number, minimum: 0, maximum: 1 }
+
+    ZoneOccupancy:
+      type: object
+      required: [zone_id, current, forecast]
+      properties:
+        zone_id: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        current: { $ref: '#/components/schemas/OccupancyNow' }
+        forecast:
+          type: array
+          items: { $ref: '#/components/schemas/OccupancyForecastPoint' }
+
+    OccupancyResponse:
+      type: object
+      required: [predictions, provenance]
+      properties:
+        predictions:
+          type: array
+          items: { $ref: '#/components/schemas/ZoneOccupancy' }
+        provenance: { $ref: 'common.v1.yaml#/components/schemas/Provenance' }
+
+    ComfortItem:
+      type: object
+      required: [ref, air_temperature_degc]
+      properties:
+        ref: { type: string, description: Caller's reference, echoed back. }
+        air_temperature_degc: { type: number }
+        mean_radiant_temperature_degc: { type: [number, 'null'] }
+        relative_humidity_pct: { type: [number, 'null'], minimum: 0, maximum: 100 }
+        air_velocity_mps: { type: [number, 'null'], minimum: 0 }
+        metabolic_rate_met: { type: [number, 'null'], minimum: 0 }
+        clothing_clo: { type: [number, 'null'], minimum: 0 }
+        occupancy_count: { type: [number, 'null'], minimum: 0 }
+        outdoor_temperature_degc: { type: [number, 'null'] }
+
+    ComfortEvaluateRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 20000
+          items: { $ref: '#/components/schemas/ComfortItem' }
+        standard:
+          type: string
+          enum: [ISO7730_PMV, ASHRAE55_PMV, ADAPTIVE_EN16798]
+          default: ISO7730_PMV
+        dataset_id:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/DatasetId' }, { type: 'null' } ]
+          description: Used to choose defaults from the dataset's capability manifest.
+
+    ComfortClass:
+      type: string
+      enum: [COLD, COOL, ACCEPTABLE, WARM, HOT]
+
+    ComfortResult:
+      type: object
+      required: [ref, pmv, ppd, comfort_class, comfort_score, within_limits, assumptions]
+      properties:
+        ref: { type: string }
+        pmv: { type: number }
+        ppd: { type: number, minimum: 0, maximum: 100 }
+        comfort_class: { $ref: '#/components/schemas/ComfortClass' }
+        comfort_score: { type: number, minimum: 0, maximum: 1 }
+        within_limits: { type: boolean, description: PMV within the decided band of plus or minus 0.5. }
+        assumptions:
+          type: array
+          items: { $ref: 'common.v1.yaml#/components/schemas/Assumption' }
+
+    ComfortEvaluateResponse:
+      type: object
+      required: [results, provenance]
+      properties:
+        results:
+          type: array
+          items: { $ref: '#/components/schemas/ComfortResult' }
+        provenance: { $ref: 'common.v1.yaml#/components/schemas/Provenance' }
+
+    ComfortConstraints:
+      type: object
+      required: [zone_id, pmv_min, pmv_max, t_min_degc, t_max_degc, hard_t_min_degc, hard_t_max_degc, strictness]
+      properties:
+        zone_id: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        pmv_min: { type: number }
+        pmv_max: { type: number }
+        t_min_degc: { type: number }
+        t_max_degc: { type: number }
+        hard_t_min_degc: { type: number }
+        hard_t_max_degc: { type: number }
+        strictness: { type: string, enum: [UNOCCUPIED, OCCUPIED_LOW, OCCUPIED_HIGH] }
+        basis: { type: string }
+
+    ZoneComfortScore:
+      type: object
+      required: [zone_id, comfort_score, violation_zone_h]
+      properties:
+        zone_id: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        comfort_score: { type: number, minimum: 0, maximum: 1 }
+        violation_zone_h: { type: number, minimum: 0 }
+        mean_pmv: { type: [number, 'null'] }

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buildingmind.ai/contracts/events/dataset.ingested.v1.schema.json",
+  "title": "ai.buildingmind.dataset.ingested.v1 data",
+  "type": "object",
+  "required": ["dataset_id", "points", "observations", "time_range", "capabilities"],
+  "properties": {
+    "dataset_id": { "type": "string" },
+    "building_ids": { "type": "array", "items": { "type": "string" } },
+    "points": { "type": "integer", "minimum": 0 },
+    "observations": { "type": "integer", "minimum": 0 },
+    "time_range": {
+      "type": "object",
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "type": "string", "format": "date-time" },
+        "end": { "type": "string", "format": "date-time" }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "description": "Capability name to status (MEASURED, SYNTHETIC, ASSUMED, MISSING).",
+      "additionalProperties": { "enum": ["MEASURED", "SYNTHETIC", "ASSUMED", "MISSING"] }
+    },
+    "job_id": { "type": "string" }
+  }
+}

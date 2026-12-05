@@ -1,0 +1,551 @@
+openapi: 3.1.0
+info:
+  title: BuildingMind common components
+  version: 1.0.0
+  description: |
+    Shared schemas, parameters, responses, security schemes and path items used by
+    every BuildingMind service contract. Referenced from the other files as
+    `common.v1.yaml#/components/...`. Not a service on its own.
+    See docs/architecture/API_CONTRACTS.md sections 2-3.
+paths: {}
+components:
+  securitySchemes:
+    serviceAuth:
+      type: oauth2
+      description: Keycloak client-credentials tokens for service-to-service calls.
+      flows:
+        clientCredentials:
+          tokenUrl: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/token
+          scopes:
+            forecast:read: Read forecasts and expected consumption
+            occupancy:read: Read occupancy predictions
+            comfort:evaluate: Evaluate comfort and read constraints
+            anomaly:read: Read anomaly events
+            anomaly:write: Run detection and change anomaly status
+            twin:read: Read building state
+            twin:simulate: Run what-if scenarios
+            optimize:run: Run optimisation
+            ml:train: Train, evaluate and activate models
+            ingest:run: Validate mappings and run ingestion
+            agent:run: Start and resume decision cycles and experiments
+            agent:recommend: Agent access to backend internal endpoints
+            jobs:read: Read job status
+    userAuth:
+      type: openIdConnect
+      description: User login via Keycloak (authorization code + PKCE). Backend public API only.
+      openIdConnectUrl: http://keycloak:8081/realms/buildingmind/.well-known/openid-configuration
+
+  parameters:
+    Traceparent:
+      name: traceparent
+      in: header
+      required: false
+      description: W3C trace context, propagated on every call.
+      schema: { type: string, example: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Client-chosen key; a repeated request with the same key returns the first result.
+      schema: { type: string, maxLength: 128 }
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      schema: { type: string }
+    BuildingIdQuery:
+      name: building_id
+      in: query
+      required: true
+      schema: { $ref: '#/components/schemas/BuildingId' }
+
+  headers:
+    ContractVersion:
+      description: Semantic version of the contract that produced the response.
+      schema: { type: string, example: 1.0.0 }
+    JobLocation:
+      description: URL of the job resource to poll.
+      schema: { type: string, example: /v1/jobs/j-123 }
+
+  responses:
+    Accepted:
+      description: Job accepted. Poll the Location header or listen for job.updated events.
+      headers:
+        Location: { $ref: '#/components/headers/JobLocation' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/JobRef' }
+    BadRequest:
+      description: Request failed validation.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Missing or invalid token.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Token lacks the required scope or role.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Resource not found.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: State conflict, e.g. MODEL_NOT_READY.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unprocessable:
+      description: Semantically invalid, e.g. CAPABILITY_MISSING or OUT_OF_DISTRIBUTION.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unavailable:
+      description: A dependency is unavailable (DEPENDENCY_UNAVAILABLE).
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  pathItems:
+    Health:
+      get:
+        operationId: getHealth
+        tags: [service]
+        summary: Liveness
+        security: []
+        responses:
+          '200':
+            description: Alive
+            content:
+              application/json:
+                schema: { $ref: '#/components/schemas/Health' }
+    Ready:
+      get:
+        operationId: getReady
+        tags: [service]
+        summary: Readiness (database reachable, active model loaded)
+        security: []
+        responses:
+          '200':
+            description: Ready
+            content:
+              application/json:
+                schema: { $ref: '#/components/schemas/Health' }
+          '503':
+            description: Not ready
+            content:
+              application/json:
+                schema: { $ref: '#/components/schemas/Health' }
+    Info:
+      get:
+        operationId: getInfo
+        tags: [service]
+        summary: Service, contract and model information
+        security: [ { serviceAuth: [] } ]
+        responses:
+          '200':
+            description: Service information
+            headers:
+              X-Contract-Version: { $ref: '#/components/headers/ContractVersion' }
+            content:
+              application/json:
+                schema: { $ref: '#/components/schemas/ServiceInfo' }
+    Metrics:
+      get:
+        operationId: getMetrics
+        tags: [service]
+        summary: Prometheus metrics
+        security: []
+        responses:
+          '200':
+            description: Metrics in Prometheus text format
+            content:
+              text/plain:
+                schema: { type: string }
+    Job:
+      get:
+        operationId: getJob
+        tags: [jobs]
+        summary: Job status
+        security: [ { serviceAuth: [jobs:read] } ]
+        parameters:
+          - $ref: '#/components/parameters/JobId'
+        responses:
+          '200':
+            description: Job
+            content:
+              application/json:
+                schema: { $ref: '#/components/schemas/Job' }
+          '404': { $ref: '#/components/responses/NotFound' }
+    ModelsTrain:
+      post:
+        operationId: trainModel
+        tags: [models]
+        summary: Train a model (async)
+        security: [ { serviceAuth: [ml:train] } ]
+        parameters:
+          - $ref: '#/components/parameters/IdempotencyKey'
+          - $ref: '#/components/parameters/Traceparent'
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TrainRequest' }
+        responses:
+          '202': { $ref: '#/components/responses/Accepted' }
+          '400': { $ref: '#/components/responses/BadRequest' }
+          '422': { $ref: '#/components/responses/Unprocessable' }
+    Models:
+      get:
+        operationId: listModels
+        tags: [models]
+        summary: List models
+        security: [ { serviceAuth: [] } ]
+        parameters:
+          - name: building_id
+            in: query
+            required: false
+            schema: { $ref: '#/components/schemas/BuildingId' }
+          - name: status
+            in: query
+            required: false
+            schema: { $ref: '#/components/schemas/ModelStatus' }
+        responses:
+          '200':
+            description: Models
+            content:
+              application/json:
+                schema:
+                  type: object
+                  required: [models]
+                  properties:
+                    models:
+                      type: array
+                      items: { $ref: '#/components/schemas/ModelSummary' }
+    ModelActivate:
+      post:
+        operationId: activateModel
+        tags: [models]
+        summary: Make a model serve requests for its building
+        security: [ { serviceAuth: [ml:train] } ]
+        parameters:
+          - name: model_id
+            in: path
+            required: true
+            schema: { type: string }
+        responses:
+          '200':
+            description: Activated
+            content:
+              application/json:
+                schema: { $ref: '#/components/schemas/ModelSummary' }
+          '404': { $ref: '#/components/responses/NotFound' }
+          '409': { $ref: '#/components/responses/Conflict' }
+    Evaluate:
+      post:
+        operationId: evaluateModels
+        tags: [models]
+        summary: Evaluate models on a split (async)
+        security: [ { serviceAuth: [ml:train] } ]
+        parameters:
+          - $ref: '#/components/parameters/IdempotencyKey'
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvaluateRequest' }
+        responses:
+          '202': { $ref: '#/components/responses/Accepted' }
+          '400': { $ref: '#/components/responses/BadRequest' }
+
+  schemas:
+    BuildingId:
+      type: string
+      description: Canonical building id.
+      examples: [b-dfab]
+    ZoneId:
+      type: string
+      description: Canonical zone id.
+      examples: [z-474]
+    DatasetId:
+      type: string
+      examples: [nest-dfab-prepared]
+    Timestamp:
+      type: string
+      format: date-time
+      description: UTC timestamp, ISO 8601 with Z.
+      examples: ['2022-07-15T08:00:00Z']
+
+    TimeRange:
+      type: object
+      required: [start, end]
+      properties:
+        start: { $ref: '#/components/schemas/Timestamp' }
+        end: { $ref: '#/components/schemas/Timestamp' }
+
+    Quality:
+      type: integer
+      enum: [0, 1, 2, 3, 4]
+      description: 0 measured, 1 gap-filled, 2 synthetic, 3 outlier-flagged, 4 out-of-range.
+
+    Series:
+      type: object
+      required: [point_type, unit, step_min, timestamps, values]
+      properties:
+        point_type: { $ref: '#/components/schemas/PointType' }
+        unit: { type: string, examples: [kW] }
+        step_min: { type: integer, minimum: 1 }
+        timestamps:
+          type: array
+          items: { $ref: '#/components/schemas/Timestamp' }
+        values:
+          type: array
+          items: { type: [number, 'null'] }
+        quality:
+          type: array
+          items: { $ref: '#/components/schemas/Quality' }
+
+    PointType:
+      type: string
+      description: Canonical point type. New values may be added within v1.
+      examples: [electric_power_gross]
+
+    Capability:
+      type: string
+      enum:
+        - electric_power_total
+        - electric_power_gross
+        - hvac_power
+        - heating_power
+        - cooling_power
+        - pv_power
+        - lighting_power
+        - zone_air_temperature
+        - zone_setpoint
+        - valve_position
+        - indoor_humidity
+        - co2
+        - occupancy_measured
+        - occupancy_presence
+        - occupancy_synthetic
+        - outdoor_temperature
+        - outdoor_humidity
+        - solar_irradiance
+        - window_state
+        - blind_position
+        - comfort_votes
+        - fault_labels
+        - tariff
+        - carbon_intensity
+        - holidays
+
+    CapabilityStatus:
+      type: string
+      enum: [MEASURED, SYNTHETIC, ASSUMED, MISSING]
+
+    OccupancySource:
+      type: string
+      enum: [MEASURED_COUNT, MEASURED_PRESENCE, PREDICTED, SYNTHETIC_SCHEDULE]
+
+    ActionType:
+      type: string
+      enum: [SET_SETPOINT, HVAC_REDUCE, HVAC_OFF, SCHEDULE_SHIFT, NO_ACTION]
+
+    Action:
+      type: object
+      description: One intervention on one zone. Units by type - SET_SETPOINT degC, HVAC_REDUCE fraction 0-1, SCHEDULE_SHIFT minutes.
+      required: [zone_id, action_type, duration_min]
+      properties:
+        zone_id: { $ref: '#/components/schemas/ZoneId' }
+        action_type: { $ref: '#/components/schemas/ActionType' }
+        value: { type: [number, 'null'] }
+        start_offset_min: { type: integer, minimum: 0, default: 0 }
+        duration_min: { type: integer, minimum: 0 }
+
+    Candidate:
+      type: object
+      required: [candidate_id, actions]
+      properties:
+        candidate_id: { type: string }
+        actions:
+          type: array
+          items: { $ref: '#/components/schemas/Action' }
+
+    Weights:
+      type: object
+      description: Objective weights for J = alpha*E + beta*C + gamma*D, with E, C, D normalised to 0-1.
+      required: [alpha, beta, gamma]
+      properties:
+        alpha: { type: number, minimum: 0 }
+        beta: { type: number, minimum: 0 }
+        gamma: { type: number, minimum: 0 }
+
+    Policy:
+      type: string
+      enum: [RULE_BASED, OPTIMISATION, AGENTIC]
+
+    AutonomyMode:
+      type: string
+      enum: ['OFF', RECOMMEND, AUTO_WITHIN_LIMITS]
+
+    AnomalyType:
+      type: string
+      enum: [EMPTY_ROOM_LOAD, UNEXPECTED_CONSUMPTION, HVAC_INEFFICIENCY, SENSOR_FAULT, OTHER]
+
+    Severity:
+      type: string
+      enum: [LOW, MEDIUM, HIGH, CRITICAL]
+
+    Assumption:
+      type: object
+      required: [field, reason]
+      properties:
+        field: { type: string }
+        value: {}
+        unit: { type: [string, 'null'] }
+        reason: { type: string }
+
+    Provenance:
+      type: object
+      required: [module, contract_version]
+      properties:
+        module:
+          type: string
+          enum: [data-ingestion, forecasting, occupancy-comfort, anomaly-detection, digital-twin, optimization, agentic-ai, backend]
+        model_id: { type: [string, 'null'] }
+        model_version: { type: [string, 'null'] }
+        dataset_id: { type: [string, 'null'] }
+        generated_at: { $ref: '#/components/schemas/Timestamp' }
+        contract_version: { type: string }
+
+    Problem:
+      type: object
+      description: RFC 9457 problem details with a stable code.
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        code:
+          type: string
+          enum: [VALIDATION_FAILED, CAPABILITY_MISSING, MODEL_NOT_READY, OUT_OF_DISTRIBUTION, DEPENDENCY_UNAVAILABLE, CONFLICT, NOT_FOUND, UNAUTHORIZED, FORBIDDEN, INTERNAL]
+        detail: { type: string }
+        instance: { type: string }
+        missing:
+          type: array
+          description: For CAPABILITY_MISSING, the missing capabilities.
+          items: { $ref: '#/components/schemas/Capability' }
+        errors:
+          type: array
+          description: For VALIDATION_FAILED, field errors.
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+        trace_id: { type: string }
+
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [UP, DOWN, DEGRADED] }
+        checks:
+          type: object
+          additionalProperties: { type: string, enum: [UP, DOWN, DEGRADED] }
+
+    ServiceInfo:
+      type: object
+      required: [service, version, contract_version]
+      properties:
+        service: { type: string }
+        version: { type: string }
+        contract_version: { type: string }
+        required_capabilities:
+          type: array
+          items: { $ref: '#/components/schemas/Capability' }
+        optional_capabilities:
+          type: array
+          items: { $ref: '#/components/schemas/Capability' }
+        active_models:
+          type: array
+          items: { $ref: '#/components/schemas/ModelSummary' }
+
+    JobStatus:
+      type: string
+      enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED]
+
+    JobRef:
+      type: object
+      required: [job_id, status]
+      properties:
+        job_id: { type: string }
+        status: { $ref: '#/components/schemas/JobStatus' }
+
+    Job:
+      type: object
+      required: [job_id, job_type, status, created_at]
+      properties:
+        job_id: { type: string }
+        job_type: { type: string, examples: [forecasting.train] }
+        status: { $ref: '#/components/schemas/JobStatus' }
+        progress: { type: number, minimum: 0, maximum: 1 }
+        created_at: { $ref: '#/components/schemas/Timestamp' }
+        started_at: { oneOf: [ { $ref: '#/components/schemas/Timestamp' }, { type: 'null' } ] }
+        finished_at: { oneOf: [ { $ref: '#/components/schemas/Timestamp' }, { type: 'null' } ] }
+        result:
+          description: Job-type specific result; documented per operation.
+        error: { oneOf: [ { $ref: '#/components/schemas/Problem' }, { type: 'null' } ] }
+
+    ModelStatus:
+      type: string
+      enum: [TRAINING, READY, ACTIVE, RETIRED, FAILED]
+
+    ModelSummary:
+      type: object
+      required: [model_id, algorithm, version, status]
+      properties:
+        model_id: { type: string }
+        module: { type: string }
+        building_id: { $ref: '#/components/schemas/BuildingId' }
+        algorithm: { type: string, examples: [xgboost] }
+        version: { type: string }
+        status: { $ref: '#/components/schemas/ModelStatus' }
+        dataset_id: { $ref: '#/components/schemas/DatasetId' }
+        feature_set: { type: [string, 'null'] }
+        metrics:
+          type: object
+          additionalProperties: { type: number }
+        trained_at: { oneOf: [ { $ref: '#/components/schemas/Timestamp' }, { type: 'null' } ] }
+
+    SplitName:
+      type: string
+      enum: [default, train, validation, test]
+
+    TrainRequest:
+      type: object
+      required: [dataset_id, building_id, algorithm]
+      properties:
+        dataset_id: { $ref: '#/components/schemas/DatasetId' }
+        building_id: { $ref: '#/components/schemas/BuildingId' }
+        algorithm: { type: string, examples: [xgboost] }
+        config:
+          type: object
+          description: Algorithm-specific hyper-parameters and feature options.
+          additionalProperties: true
+        split: { $ref: '#/components/schemas/SplitName' }
+
+    EvaluateRequest:
+      type: object
+      required: [model_ids]
+      properties:
+        model_ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+        split: { $ref: '#/components/schemas/SplitName' }

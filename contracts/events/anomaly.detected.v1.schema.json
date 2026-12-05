@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buildingmind.ai/contracts/events/anomaly.detected.v1.schema.json",
+  "title": "ai.buildingmind.anomaly.detected.v1 data",
+  "description": "Summary of an anomaly event. Full detail: anomaly-detection GET /v1/anomalies/{id}. A HIGH or CRITICAL event may trigger a decision cycle.",
+  "type": "object",
+  "required": ["anomaly_id", "building_id", "anomaly_type", "severity", "started_at", "summary"],
+  "properties": {
+    "anomaly_id": { "type": "string" },
+    "building_id": { "type": "string" },
+    "zone_id": { "type": ["string", "null"] },
+    "anomaly_type": { "enum": ["EMPTY_ROOM_LOAD", "UNEXPECTED_CONSUMPTION", "HVAC_INEFFICIENCY", "SENSOR_FAULT", "OTHER"] },
+    "severity": { "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+    "started_at": { "type": "string", "format": "date-time" },
+    "deviation_pct": { "type": ["number", "null"] },
+    "wasted_kwh": { "type": ["number", "null"] },
+    "summary": { "type": "string" }
+  }
+}

@@ -1,0 +1,66 @@
+%% BuildingMind - data flow: ingestion, training, decision loop
+flowchart TB
+  subgraph SRC["1. Sources - any format"]
+    S1["NEST CSV - wide, 15 min"]
+    S2["ROBOD CSV - per room, 5 min"]
+    S3["ASHRAE DB II - survey rows"]
+    S4["LBNL FDD - per fault run, US units"]
+    S5["Weather, tariffs, carbon, holidays"]
+  end
+
+  subgraph INGEST["2. Ingestion - adapter + mapping YAML"]
+    DET["Detect format, load mapping"]
+    MAP["Map columns to canonical points, convert units to SI, convert time to UTC"]
+    QC["Quality checks: gaps, flatlines, outliers, synthetic flags"]
+    CAP["Build capability manifest"]
+  end
+
+  subgraph CANON["3. Canonical store - PostgreSQL"]
+    TOPO["core: building, zone, equipment, point, dataset"]
+    OBS["ts: observation - point, time, value, quality"]
+    MAN["core: dataset_capability"]
+  end
+
+  subgraph TRAIN["4. Offline training - async jobs"]
+    FEAT["Feature pipelines - shared split"]
+    TR["Train and evaluate S1, S2, S3 models, calibrate S4 twin"]
+    REG["ml: model registry + artefacts"]
+  end
+
+  subgraph ONLINE["5. Decision loop - per cycle"]
+    STATE["S4 builds building state"]
+    PRED["S1 forecast, S2 occupancy and comfort, S3 anomalies"]
+    AGENT["S5 agents: reason, plan, simulate, optimise, decide"]
+    REC["Recommendation"]
+    APPR{"Autonomy mode and approval"}
+    APPLY["Action applied - simulation or BMS adapter"]
+    EVAL["Outcome evaluated"]
+  end
+
+  DASH["Dashboard - React via backend REST and SSE"]
+
+  S1 --> DET
+  S2 --> DET
+  S3 --> DET
+  S4 --> DET
+  S5 --> DET
+  DET --> MAP --> QC --> CAP
+  MAP --> TOPO
+  QC --> OBS
+  CAP --> MAN
+
+  OBS --> FEAT
+  MAN --> FEAT
+  FEAT --> TR --> REG
+
+  OBS --> STATE
+  REG --> PRED
+  STATE --> PRED --> AGENT --> REC --> APPR
+  APPR -- "approved or auto within limits" --> APPLY
+  APPR -- "rejected" --> EVAL
+  APPLY --> EVAL
+  EVAL -- "outcome stored, feeds next cycle" --> OBS
+
+  PRED --> DASH
+  REC --> DASH
+  EVAL --> DASH

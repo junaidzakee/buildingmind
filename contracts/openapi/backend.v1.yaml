@@ -1,0 +1,892 @@
+openapi: 3.1.0
+info:
+  title: BuildingMind Backend public API
+  version: 1.0.0
+  description: |
+    The only API the frontend calls (AD-1). Served behind the reverse proxy at /api/v1.
+    Users authenticate with Keycloak (OIDC). Each operation lists the minimum role in
+    x-roles; roles are cumulative VIEWER < RESEARCHER < OPERATOR < ADMIN.
+    Module results (forecasts, anomalies, scenarios, cycles) reuse the schemas of the
+    module contracts, so the frontend sees the same shapes the modules produce.
+servers:
+  - url: /api/v1
+security:
+  - userAuth: []
+tags:
+  - name: me
+  - name: buildings
+  - name: datasets
+  - name: telemetry
+  - name: forecasting
+  - name: occupancy-comfort
+  - name: anomalies
+  - name: twin
+  - name: models
+  - name: agent
+  - name: experiments
+  - name: jobs
+  - name: events
+  - name: audit
+paths:
+  /me:
+    get:
+      operationId: getMe
+      tags: [me]
+      summary: Current user and roles
+      x-roles: [VIEWER]
+      responses:
+        '200':
+          description: User
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Me' }
+        '401': { $ref: 'common.v1.yaml#/components/responses/Unauthorized' }
+
+  # ---------------------------------------------------------------- buildings
+  /buildings:
+    get:
+      operationId: listBuildings
+      tags: [buildings]
+      x-roles: [VIEWER]
+      responses:
+        '200':
+          description: Buildings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [buildings]
+                properties:
+                  buildings:
+                    type: array
+                    items: { $ref: '#/components/schemas/Building' }
+  /buildings/{building_id}:
+    get:
+      operationId: getBuilding
+      tags: [buildings]
+      x-roles: [VIEWER]
+      parameters: [ { $ref: '#/components/parameters/BuildingIdPath' } ]
+      responses:
+        '200':
+          description: Building with zones
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuildingDetail' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+  /buildings/{building_id}/points:
+    get:
+      operationId: listPoints
+      tags: [buildings]
+      x-roles: [VIEWER]
+      parameters:
+        - $ref: '#/components/parameters/BuildingIdPath'
+        - name: zone_id
+          in: query
+          required: false
+          schema: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+      responses:
+        '200':
+          description: Points
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [points]
+                properties:
+                  points:
+                    type: array
+                    items: { $ref: '#/components/schemas/Point' }
+
+  # ---------------------------------------------------------------- datasets
+  /datasets:
+    get:
+      operationId: listDatasets
+      tags: [datasets]
+      x-roles: [VIEWER]
+      responses:
+        '200':
+          description: Datasets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [datasets]
+                properties:
+                  datasets:
+                    type: array
+                    items: { $ref: '#/components/schemas/Dataset' }
+    post:
+      operationId: registerDataset
+      tags: [datasets]
+      summary: Register a dataset and upload its files
+      x-roles: [RESEARCHER]
+      parameters: [ { $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey' } ]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [metadata]
+              properties:
+                metadata: { $ref: '#/components/schemas/DatasetCreate' }
+                files:
+                  type: array
+                  items: { type: string, contentMediaType: application/octet-stream }
+            encoding:
+              metadata: { contentType: application/json }
+      responses:
+        '201':
+          description: Registered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dataset' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '413':
+          description: Upload too large
+          content:
+            application/problem+json:
+              schema: { $ref: 'common.v1.yaml#/components/schemas/Problem' }
+  /datasets/{dataset_id}:
+    get:
+      operationId: getDataset
+      tags: [datasets]
+      x-roles: [VIEWER]
+      parameters: [ { $ref: '#/components/parameters/DatasetIdPath' } ]
+      responses:
+        '200':
+          description: Dataset
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dataset' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+  /datasets/{dataset_id}/mapping:
+    put:
+      operationId: putDatasetMapping
+      tags: [datasets]
+      summary: Store the dataset's mapping (must match dataset-mapping.schema.json)
+      x-roles: [RESEARCHER]
+      parameters: [ { $ref: '#/components/parameters/DatasetIdPath' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, description: A dataset mapping document. }
+      responses:
+        '200':
+          description: Validation report of the stored mapping
+          content:
+            application/json:
+              schema: { $ref: 'data-ingestion.v1.yaml#/components/schemas/MappingValidation' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+  /datasets/{dataset_id}/ingest:
+    post:
+      operationId: ingestDataset
+      tags: [datasets]
+      x-roles: [RESEARCHER]
+      parameters:
+        - $ref: '#/components/parameters/DatasetIdPath'
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+      responses:
+        '202': { $ref: 'common.v1.yaml#/components/responses/Accepted' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+  /datasets/{dataset_id}/capabilities:
+    get:
+      operationId: getCapabilities
+      tags: [datasets]
+      x-roles: [VIEWER]
+      parameters: [ { $ref: '#/components/parameters/DatasetIdPath' } ]
+      responses:
+        '200':
+          description: Capability manifest
+          content:
+            application/json:
+              schema: { $ref: 'data-ingestion.v1.yaml#/components/schemas/CapabilityManifest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- telemetry
+  /telemetry/series:
+    get:
+      operationId: getSeries
+      tags: [telemetry]
+      summary: Canonical series, downsampled for charts
+      x-roles: [VIEWER]
+      parameters:
+        - name: point_id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: start
+          in: query
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        - name: end
+          in: query
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        - name: step_min
+          in: query
+          required: false
+          schema: { type: integer, minimum: 15, default: 15 }
+      responses:
+        '200':
+          description: Series
+          content:
+            application/json:
+              schema: { $ref: 'common.v1.yaml#/components/schemas/Series' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- module facades
+  /forecasts:
+    post:
+      operationId: requestForecast
+      tags: [forecasting]
+      x-roles: [VIEWER]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'forecasting.v1.yaml#/components/schemas/ForecastRequest' }
+      responses:
+        '200':
+          description: Forecast
+          content:
+            application/json:
+              schema: { $ref: 'forecasting.v1.yaml#/components/schemas/ForecastResponse' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
+
+  /occupancy/predict:
+    post:
+      operationId: requestOccupancy
+      tags: [occupancy-comfort]
+      x-roles: [VIEWER]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'occupancy-comfort.v1.yaml#/components/schemas/OccupancyRequest' }
+      responses:
+        '200':
+          description: Occupancy
+          content:
+            application/json:
+              schema: { $ref: 'occupancy-comfort.v1.yaml#/components/schemas/OccupancyResponse' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
+
+  /comfort/zones/{zone_id}/score:
+    get:
+      operationId: requestZoneComfort
+      tags: [occupancy-comfort]
+      x-roles: [VIEWER]
+      parameters:
+        - name: zone_id
+          in: path
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        - name: start
+          in: query
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        - name: end
+          in: query
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+      responses:
+        '200':
+          description: Score
+          content:
+            application/json:
+              schema: { $ref: 'occupancy-comfort.v1.yaml#/components/schemas/ZoneComfortScore' }
+
+  /anomalies:
+    get:
+      operationId: listBuildingAnomalies
+      tags: [anomalies]
+      x-roles: [VIEWER]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/BuildingIdQuery'
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: 'anomaly-detection.v1.yaml#/components/schemas/AnomalyStatus' }
+        - name: since
+          in: query
+          required: false
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+      responses:
+        '200':
+          description: Events
+          content:
+            application/json:
+              schema: { $ref: 'anomaly-detection.v1.yaml#/components/schemas/AnomalyList' }
+  /anomalies/{anomaly_id}:
+    patch:
+      operationId: setAnomalyStatus
+      tags: [anomalies]
+      x-roles: [OPERATOR]
+      parameters:
+        - name: anomaly_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [ACKNOWLEDGED, RESOLVED, FALSE_POSITIVE] }
+                note: { type: string, maxLength: 2000 }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: 'anomaly-detection.v1.yaml#/components/schemas/AnomalyEvent' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+
+  /twin/state:
+    get:
+      operationId: requestBuildingState
+      tags: [twin]
+      x-roles: [VIEWER]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/BuildingIdQuery'
+        - name: at
+          in: query
+          required: false
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+      responses:
+        '200':
+          description: State
+          content:
+            application/json:
+              schema: { $ref: 'digital-twin.v1.yaml#/components/schemas/BuildingState' }
+  /twin/scenarios:
+    post:
+      operationId: requestScenario
+      tags: [twin]
+      x-roles: [RESEARCHER]
+      parameters: [ { $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'digital-twin.v1.yaml#/components/schemas/ScenarioRequest' }
+      responses:
+        '200':
+          description: Result
+          content:
+            application/json:
+              schema: { $ref: 'digital-twin.v1.yaml#/components/schemas/ScenarioResult' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+  /twin/scenarios/{scenario_id}:
+    get:
+      operationId: getStoredScenario
+      tags: [twin]
+      x-roles: [VIEWER]
+      parameters:
+        - name: scenario_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Result
+          content:
+            application/json:
+              schema: { $ref: 'digital-twin.v1.yaml#/components/schemas/ScenarioResult' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- models
+  /models:
+    get:
+      operationId: listAllModels
+      tags: [models]
+      x-roles: [VIEWER]
+      parameters:
+        - name: module
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/ModelModule' }
+      responses:
+        '200':
+          description: Models across modules
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [models]
+                properties:
+                  models:
+                    type: array
+                    items: { $ref: 'common.v1.yaml#/components/schemas/ModelSummary' }
+  /models/{module}/train:
+    post:
+      operationId: trainModuleModel
+      tags: [models]
+      x-roles: [RESEARCHER]
+      parameters:
+        - $ref: '#/components/parameters/ModulePath'
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'common.v1.yaml#/components/schemas/TrainRequest' }
+      responses:
+        '202': { $ref: 'common.v1.yaml#/components/responses/Accepted' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+  /models/{module}/{model_id}/activate:
+    post:
+      operationId: activateModuleModel
+      tags: [models]
+      x-roles: [RESEARCHER]
+      parameters:
+        - $ref: '#/components/parameters/ModulePath'
+        - name: model_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Activated
+          content:
+            application/json:
+              schema: { $ref: 'common.v1.yaml#/components/schemas/ModelSummary' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+
+  # ---------------------------------------------------------------- agent
+  /agent/cycles:
+    get:
+      operationId: listCycles
+      tags: [agent]
+      x-roles: [VIEWER]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/BuildingIdQuery'
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: 'agentic-ai.v1.yaml#/components/schemas/CycleStatus' }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: Cycles, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cycles]
+                properties:
+                  cycles:
+                    type: array
+                    items: { $ref: 'agentic-ai.v1.yaml#/components/schemas/Cycle' }
+    post:
+      operationId: triggerCycle
+      tags: [agent]
+      summary: Operator-triggered decision cycle
+      x-roles: [OPERATOR]
+      parameters: [ { $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [building_id]
+              properties:
+                building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+                policy: { $ref: 'common.v1.yaml#/components/schemas/Policy' }
+      responses:
+        '202':
+          description: Started
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cycle_id]
+                properties:
+                  cycle_id: { type: string }
+  /agent/cycles/{cycle_id}:
+    get:
+      operationId: getCycleDetail
+      tags: [agent]
+      x-roles: [VIEWER]
+      parameters:
+        - name: cycle_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Cycle with trace
+          content:
+            application/json:
+              schema: { $ref: 'agentic-ai.v1.yaml#/components/schemas/Cycle' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+  /agent/recommendations:
+    get:
+      operationId: listRecommendations
+      tags: [agent]
+      x-roles: [VIEWER]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/BuildingIdQuery'
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: 'agentic-ai.v1.yaml#/components/schemas/RecommendationStatus' }
+      responses:
+        '200':
+          description: Recommendations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recommendations]
+                properties:
+                  recommendations:
+                    type: array
+                    items: { $ref: 'agentic-ai.v1.yaml#/components/schemas/Recommendation' }
+  /agent/recommendations/{recommendation_id}/decision:
+    post:
+      operationId: decideRecommendation
+      tags: [agent]
+      summary: Approve or reject a pending recommendation
+      x-roles: [OPERATOR]
+      parameters:
+        - name: recommendation_id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [APPROVED, REJECTED] }
+                note: { type: string, maxLength: 2000 }
+      responses:
+        '200':
+          description: Recorded; the cycle resumes
+          content:
+            application/json:
+              schema: { $ref: 'agentic-ai.v1.yaml#/components/schemas/Recommendation' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+  /agent/policy:
+    get:
+      operationId: getPolicy
+      tags: [agent]
+      x-roles: [VIEWER]
+      parameters: [ { $ref: 'common.v1.yaml#/components/parameters/BuildingIdQuery' } ]
+      responses:
+        '200':
+          description: Policy
+          content:
+            application/json:
+              schema: { $ref: 'backend-internal.v1.yaml#/components/schemas/AgentPolicy' }
+    put:
+      operationId: putPolicy
+      tags: [agent]
+      summary: Change autonomy modes and safety limits
+      description: OPERATOR may change autonomy mode per zone; ADMIN may change limits and the kill switch. Audited.
+      x-roles: [OPERATOR]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'backend-internal.v1.yaml#/components/schemas/AgentPolicy' }
+      responses:
+        '200':
+          description: Stored
+          content:
+            application/json:
+              schema: { $ref: 'backend-internal.v1.yaml#/components/schemas/AgentPolicy' }
+        '403': { $ref: 'common.v1.yaml#/components/responses/Forbidden' }
+
+  # ---------------------------------------------------------------- experiments
+  /experiments:
+    get:
+      operationId: listExperiments
+      tags: [experiments]
+      x-roles: [VIEWER]
+      responses:
+        '200':
+          description: Experiments
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [experiments]
+                properties:
+                  experiments:
+                    type: array
+                    items: { $ref: '#/components/schemas/Experiment' }
+    post:
+      operationId: createExperiment
+      tags: [experiments]
+      x-roles: [RESEARCHER]
+      parameters: [ { $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExperimentCreate' }
+      responses:
+        '202':
+          description: Created; the run job starts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Experiment' }
+  /experiments/{experiment_id}:
+    get:
+      operationId: getExperiment
+      tags: [experiments]
+      x-roles: [VIEWER]
+      parameters:
+        - name: experiment_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Experiment with results when finished
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Experiment' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- jobs, events, audit
+  /jobs/{job_id}:
+    get:
+      operationId: getJobStatus
+      tags: [jobs]
+      x-roles: [VIEWER]
+      parameters: [ { $ref: 'common.v1.yaml#/components/parameters/JobId' } ]
+      responses:
+        '200':
+          description: Job
+          content:
+            application/json:
+              schema: { $ref: 'common.v1.yaml#/components/schemas/Job' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+  /events/ticket:
+    post:
+      operationId: createEventTicket
+      tags: [events]
+      summary: Single-use 60-second ticket for opening the SSE stream
+      x-roles: [VIEWER]
+      responses:
+        '201':
+          description: Ticket
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ticket, expires_at]
+                properties:
+                  ticket: { type: string }
+                  expires_at: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+  /events/stream:
+    get:
+      operationId: streamEvents
+      tags: [events]
+      summary: Server-Sent Events; each data line is a CloudEvent (contracts/events)
+      security: []
+      parameters:
+        - name: ticket
+          in: query
+          required: true
+          schema: { type: string }
+        - name: building_id
+          in: query
+          required: false
+          schema: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+      responses:
+        '200':
+          description: Event stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '401': { $ref: 'common.v1.yaml#/components/responses/Unauthorized' }
+  /audit:
+    get:
+      operationId: listAudit
+      tags: [audit]
+      x-roles: [ADMIN]
+      parameters:
+        - name: since
+          in: query
+          required: false
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
+      responses:
+        '200':
+          description: Audit entries, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuditEntry' }
+        '403': { $ref: 'common.v1.yaml#/components/responses/Forbidden' }
+
+components:
+  parameters:
+    BuildingIdPath:
+      name: building_id
+      in: path
+      required: true
+      schema: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+    DatasetIdPath:
+      name: dataset_id
+      in: path
+      required: true
+      schema: { $ref: 'common.v1.yaml#/components/schemas/DatasetId' }
+    ModulePath:
+      name: module
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/ModelModule' }
+
+  schemas:
+    Role:
+      type: string
+      enum: [VIEWER, RESEARCHER, OPERATOR, ADMIN]
+
+    Me:
+      type: object
+      required: [user_id, roles]
+      properties:
+        user_id: { type: string }
+        name: { type: [string, 'null'] }
+        email: { type: [string, 'null'] }
+        roles:
+          type: array
+          items: { $ref: '#/components/schemas/Role' }
+
+    Building:
+      type: object
+      required: [id, name, timezone]
+      properties:
+        id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        name: { type: string }
+        timezone: { type: string, examples: [Europe/Zurich] }
+        climate_zone: { type: [string, 'null'] }
+        dataset_ids:
+          type: array
+          items: { $ref: 'common.v1.yaml#/components/schemas/DatasetId' }
+
+    Zone:
+      type: object
+      required: [id, code]
+      properties:
+        id: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        code: { type: string }
+        zone_type: { type: [string, 'null'] }
+        floor_area_m2: { type: [number, 'null'] }
+
+    BuildingDetail:
+      allOf:
+        - $ref: '#/components/schemas/Building'
+        - type: object
+          required: [zones]
+          properties:
+            zones:
+              type: array
+              items: { $ref: '#/components/schemas/Zone' }
+
+    Point:
+      type: object
+      required: [id, point_type, unit, kind]
+      properties:
+        id: { type: string }
+        point_type: { $ref: 'common.v1.yaml#/components/schemas/PointType' }
+        unit: { type: string }
+        kind: { type: string, enum: [sensor, setpoint, command, meter] }
+        zone_id:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }, { type: 'null' } ]
+
+    DatasetCreate:
+      type: object
+      required: [id, name]
+      properties:
+        id: { $ref: 'common.v1.yaml#/components/schemas/DatasetId' }
+        name: { type: string }
+        source_uri: { type: [string, 'null'] }
+        licence: { type: [string, 'null'] }
+        version: { type: [string, 'null'] }
+
+    Dataset:
+      allOf:
+        - $ref: '#/components/schemas/DatasetCreate'
+        - type: object
+          required: [status]
+          properties:
+            status: { type: string, enum: [REGISTERED, MAPPED, INGESTING, READY, FAILED] }
+            time_range:
+              oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/TimeRange' }, { type: 'null' } ]
+            last_job_id: { type: [string, 'null'] }
+
+    ModelModule:
+      type: string
+      enum: [forecasting, occupancy-comfort, anomaly-detection, digital-twin]
+
+    ExperimentCreate:
+      type: object
+      required: [name, building_id, period, environment, policies, weight_sets]
+      properties:
+        name: { type: string }
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        period: { $ref: 'common.v1.yaml#/components/schemas/TimeRange' }
+        environment: { $ref: 'agentic-ai.v1.yaml#/components/schemas/ExperimentEnvironment' }
+        policies:
+          type: array
+          minItems: 1
+          items: { $ref: 'common.v1.yaml#/components/schemas/Policy' }
+        weight_sets:
+          type: array
+          minItems: 1
+          items: { $ref: 'common.v1.yaml#/components/schemas/Weights' }
+        cycle_interval_min: { type: integer, minimum: 15, default: 60 }
+        unnecessary_action_threshold_pct: { type: number, minimum: 0, default: 2.0 }
+
+    Experiment:
+      allOf:
+        - $ref: '#/components/schemas/ExperimentCreate'
+        - type: object
+          required: [id, status]
+          properties:
+            id: { type: string }
+            status: { $ref: 'common.v1.yaml#/components/schemas/JobStatus' }
+            job_id: { type: [string, 'null'] }
+            result:
+              oneOf: [ { $ref: 'agentic-ai.v1.yaml#/components/schemas/ExperimentResult' }, { type: 'null' } ]
+
+    AuditEntry:
+      type: object
+      required: [id, actor_type, action, at]
+      properties:
+        id: { type: integer }
+        user_id: { type: [string, 'null'] }
+        actor_type: { type: string, enum: [USER, SERVICE, AGENT] }
+        action: { type: string }
+        detail: { type: object }
+        trace_id: { type: [string, 'null'] }
+        at: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }

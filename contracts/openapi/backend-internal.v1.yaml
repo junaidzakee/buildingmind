@@ -1,0 +1,208 @@
+openapi: 3.1.0
+info:
+  title: BuildingMind Backend internal API (agent-facing)
+  version: 1.0.0
+  description: |
+    Backend endpoints that only the agentic-ai service may call (scope
+    agent:recommend). Not exposed through the reverse proxy. The action endpoint is
+    the single path by which a setpoint can change: the backend applies the safety
+    policy and autonomy rules before anything is actuated.
+    See docs/architecture/API_CONTRACTS.md section 9.
+servers:
+  - url: http://backend:8080
+security:
+  - serviceAuth: [agent:recommend]
+tags:
+  - name: agent-internal
+  - name: telemetry-internal
+paths:
+  /internal/agent/recommendations:
+    post:
+      operationId: storeRecommendation
+      tags: [agent-internal]
+      summary: Store a recommendation; emits recommendation.created
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+        - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'agentic-ai.v1.yaml#/components/schemas/Recommendation' }
+      responses:
+        '201':
+          description: Stored
+          content:
+            application/json:
+              schema: { $ref: 'agentic-ai.v1.yaml#/components/schemas/Recommendation' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+
+  /internal/agent/actions:
+    post:
+      operationId: requestAction
+      tags: [agent-internal]
+      summary: Request application of an approved or auto-mode recommendation
+      description: The backend checks the safety policy (action catalogue, per-zone bounds, rate limits, concurrency, kill switch) and the autonomy mode, then applies through its actuation port, or blocks.
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+        - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recommendation_id, cycle_id]
+              properties:
+                recommendation_id: { type: string }
+                cycle_id: { type: string }
+      responses:
+        '200':
+          description: Outcome of the request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActionResult' }
+              examples:
+                applied:
+                  value:
+                    action_id: act-501
+                    status: APPLIED
+                    target: SIMULATION
+                    applied_at: '2026-12-05T10:02:00Z'
+                    revert_at: '2026-12-05T11:02:00Z'
+                    blocked_reasons: []
+                blocked:
+                  value:
+                    action_id: null
+                    status: BLOCKED
+                    target: SIMULATION
+                    applied_at: null
+                    revert_at: null
+                    blocked_reasons: [RATE_LIMIT]
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+
+  /internal/agent/policy:
+    get:
+      operationId: getAgentPolicy
+      tags: [agent-internal]
+      summary: Autonomy mode per zone, safety limits and kill-switch state
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/BuildingIdQuery'
+      responses:
+        '200':
+          description: Policy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentPolicy' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+
+  /internal/agent/outcomes:
+    post:
+      operationId: storeOutcome
+      tags: [agent-internal]
+      summary: Store an evaluated action outcome; emits outcome.evaluated
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ActionOutcome' }
+      responses:
+        '201':
+          description: Stored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActionOutcome' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+
+  /internal/telemetry/series:
+    get:
+      operationId: getInternalSeries
+      tags: [telemetry-internal]
+      summary: Canonical series for agent findings
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/BuildingIdQuery'
+        - name: point_type
+          in: query
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/PointType' }
+        - name: zone_id
+          in: query
+          required: false
+          schema: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        - name: start
+          in: query
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        - name: end
+          in: query
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+      responses:
+        '200':
+          description: Series
+          content:
+            application/json:
+              schema: { $ref: 'common.v1.yaml#/components/schemas/Series' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+
+components:
+  schemas:
+    BlockedReason:
+      type: string
+      enum: [KILL_SWITCH, AUTONOMY_OFF, NOT_APPROVED, OUT_OF_CATALOGUE, OUT_OF_BOUNDS, RATE_LIMIT, CONCURRENCY_LIMIT, OUT_OF_DISTRIBUTION, EXPIRED]
+
+    ActionResult:
+      type: object
+      required: [status, target, blocked_reasons]
+      properties:
+        action_id: { type: [string, 'null'] }
+        status: { type: string, enum: [APPLIED, BLOCKED] }
+        target: { type: string, enum: [SIMULATION, BOPTEST, BMS] }
+        applied_at:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }, { type: 'null' } ]
+        revert_at:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }, { type: 'null' } ]
+        blocked_reasons:
+          type: array
+          items: { $ref: '#/components/schemas/BlockedReason' }
+
+    ZonePolicy:
+      type: object
+      required: [zone_id, autonomy_mode, hard_t_min_degc, hard_t_max_degc]
+      properties:
+        zone_id: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        autonomy_mode: { $ref: 'common.v1.yaml#/components/schemas/AutonomyMode' }
+        allowed_actions:
+          type: array
+          items: { $ref: 'common.v1.yaml#/components/schemas/ActionType' }
+        hard_t_min_degc: { type: number }
+        hard_t_max_degc: { type: number }
+        max_actions_per_hour: { type: integer, minimum: 0 }
+
+    AgentPolicy:
+      type: object
+      required: [building_id, kill_switch, zones]
+      properties:
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        kill_switch: { type: boolean }
+        max_concurrent_actions: { type: integer, minimum: 0 }
+        recommendation_ttl_min: { type: integer, minimum: 1 }
+        unnecessary_action_threshold_pct: { type: number, minimum: 0 }
+        zones:
+          type: array
+          items: { $ref: '#/components/schemas/ZonePolicy' }
+
+    ActionOutcome:
+      type: object
+      required: [action_id, realised_saving_pct, comfort_violation_zone_h, unnecessary]
+      properties:
+        action_id: { type: string }
+        predicted_saving_pct: { type: [number, 'null'] }
+        realised_saving_pct: { type: number }
+        comfort_violation_zone_h: { type: number, minimum: 0 }
+        unnecessary: { type: boolean }
+        evaluated_with: { type: string, enum: [DATA_DRIVEN_TWIN, BOPTEST, MEASURED] }
+        evaluated_at: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }

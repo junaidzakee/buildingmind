@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buildingmind.ai/contracts/events/cloudevent.schema.json",
+  "title": "BuildingMind CloudEvent envelope (CloudEvents 1.0, JSON format)",
+  "description": "Every domain event uses this envelope. The data member must validate against the schema named in dataschema. Consumers are idempotent on id and tolerate out-of-order delivery.",
+  "type": "object",
+  "required": ["specversion", "id", "source", "type", "time", "datacontenttype", "dataschema", "data"],
+  "properties": {
+    "specversion": { "const": "1.0" },
+    "id": { "type": "string", "minLength": 1 },
+    "source": {
+      "type": "string",
+      "enum": ["/data-ingestion", "/forecasting", "/occupancy-comfort", "/anomaly-detection", "/digital-twin", "/optimization", "/agentic-ai", "/backend"]
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "ai.buildingmind.dataset.ingested.v1",
+        "ai.buildingmind.model.activated.v1",
+        "ai.buildingmind.forecast.published.v1",
+        "ai.buildingmind.anomaly.detected.v1",
+        "ai.buildingmind.recommendation.created.v1",
+        "ai.buildingmind.action.applied.v1",
+        "ai.buildingmind.outcome.evaluated.v1",
+        "ai.buildingmind.job.updated.v1"
+      ]
+    },
+    "subject": { "type": "string", "description": "Building or zone id the event is about." },
+    "time": { "type": "string", "format": "date-time" },
+    "datacontenttype": { "const": "application/json" },
+    "dataschema": { "type": "string", "description": "Relative path of the data schema, e.g. anomaly.detected.v1.schema.json" },
+    "traceparent": { "type": "string" },
+    "data": { "type": "object" }
+  },
+  "additionalProperties": false
+}

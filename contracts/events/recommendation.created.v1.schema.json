@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buildingmind.ai/contracts/events/recommendation.created.v1.schema.json",
+  "title": "ai.buildingmind.recommendation.created.v1 data",
+  "type": "object",
+  "required": ["recommendation_id", "cycle_id", "building_id", "zone_ids", "expected_saving_pct", "requires_approval"],
+  "properties": {
+    "recommendation_id": { "type": "string" },
+    "cycle_id": { "type": "string" },
+    "building_id": { "type": "string" },
+    "zone_ids": { "type": "array", "items": { "type": "string" } },
+    "expected_saving_pct": { "type": "number" },
+    "requires_approval": { "type": "boolean" },
+    "expires_at": { "type": ["string", "null"], "format": "date-time" },
+    "summary": { "type": "string" }
+  }
+}

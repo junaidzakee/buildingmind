@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buildingmind.ai/contracts/events/job.updated.v1.schema.json",
+  "title": "ai.buildingmind.job.updated.v1 data",
+  "type": "object",
+  "required": ["job_id", "job_type", "status"],
+  "properties": {
+    "job_id": { "type": "string" },
+    "job_type": { "type": "string" },
+    "status": { "enum": ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"] },
+    "progress": { "type": "number", "minimum": 0, "maximum": 1 },
+    "message": { "type": ["string", "null"] }
+  }
+}

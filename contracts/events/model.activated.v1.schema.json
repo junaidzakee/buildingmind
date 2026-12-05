@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buildingmind.ai/contracts/events/model.activated.v1.schema.json",
+  "title": "ai.buildingmind.model.activated.v1 data",
+  "type": "object",
+  "required": ["module", "model_id", "building_id", "algorithm", "version"],
+  "properties": {
+    "module": { "enum": ["forecasting", "occupancy-comfort", "anomaly-detection", "digital-twin"] },
+    "model_id": { "type": "string" },
+    "building_id": { "type": "string" },
+    "algorithm": { "type": "string" },
+    "version": { "type": "string" },
+    "previous_model_id": { "type": ["string", "null"] },
+    "metrics": { "type": "object", "additionalProperties": { "type": "number" } }
+  }
+}

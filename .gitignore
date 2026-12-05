@@ -1,0 +1,32 @@
+# Data and artefacts (large, licensed separately)
+data/raw/
+data/external/*
+!data/external/README.md
+artifacts/
+*.parquet
+
+# Secrets
+.env
+*.env
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+
+# Java
+target/
+build/
+*.class
+
+# Node
+node_modules/
+dist/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store

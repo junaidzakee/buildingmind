@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buildingmind.ai/contracts/dataset-mappings/dataset-mapping.schema.json",
+  "title": "BuildingMind dataset mapping v1",
+  "description": "Describes how one dataset maps to the canonical model. See docs/architecture/API_CONTRACTS.md section 12.",
+  "type": "object",
+  "required": ["dataset", "adapter", "points", "resample", "capabilities"],
+  "additionalProperties": false,
+  "$defs": {
+    "timestamp": { "type": "string", "format": "date-time" },
+    "range": {
+      "type": "object",
+      "required": ["start", "end"],
+      "properties": { "start": { "$ref": "#/$defs/timestamp" }, "end": { "$ref": "#/$defs/timestamp" } },
+      "additionalProperties": false
+    },
+    "capabilityStatus": { "enum": ["MEASURED", "SYNTHETIC", "ASSUMED", "MISSING"] },
+    "quality": { "enum": [0, 1, 2, 3, 4] }
+  },
+  "properties": {
+    "dataset": {
+      "type": "object",
+      "required": ["id", "name", "source", "licence", "timezone"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "name": { "type": "string" },
+        "source": { "type": "string" },
+        "derived_from": { "type": "string" },
+        "licence": { "type": "string" },
+        "version": { "type": "string" },
+        "timezone": { "type": "string", "description": "Timezone of raw timestamps without an offset (IANA name or UTC)." }
+      }
+    },
+    "adapter": {
+      "type": "object",
+      "required": ["type", "files"],
+      "properties": {
+        "type": { "enum": ["wide_csv", "per_entity_csv", "long_csv", "survey_rows", "scenario_runs", "api_timeseries"] },
+        "files": { "type": "string", "description": "Path or glob relative to the repository root." },
+        "timestamp_column": { "type": "string" },
+        "timestamp_format": { "type": "string" },
+        "delimiter": { "type": "string", "maxLength": 1 },
+        "entity_from": { "type": "string", "description": "per_entity_csv/scenario_runs: regex with one group taking the zone or run name from the file name." },
+        "ignore_columns_matching": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": true
+    },
+    "building": {
+      "type": "object",
+      "required": ["id", "name", "timezone"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "timezone": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "zones": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "code"],
+        "properties": {
+          "id": { "type": "string" },
+          "code": { "type": "string" },
+          "zone_type": { "type": "string" },
+          "floor_area_m2": { "type": "number" },
+          "note": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "points": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["column", "point_type", "unit", "kind"],
+        "properties": {
+          "column": { "type": "string" },
+          "point_type": { "type": "string" },
+          "unit": { "type": "string", "description": "Source unit; converted to SI on ingestion." },
+          "zone": { "type": "string" },
+          "kind": { "enum": ["sensor", "setpoint", "command", "meter"] },
+          "transform": {
+            "type": "object",
+            "properties": {
+              "scale": { "type": "number" },
+              "offset": { "type": "number" },
+              "sign": { "enum": [1, -1] }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "quality": {
+      "type": "object",
+      "properties": {
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["when_column", "equals", "apply_to", "quality"],
+            "properties": {
+              "when_column": { "type": "string" },
+              "equals": {},
+              "apply_to": { "oneOf": [ { "const": "all" }, { "type": "array", "items": { "type": "string" } } ] },
+              "quality": { "$ref": "#/$defs/quality" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "plausible_ranges": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+        }
+      },
+      "additionalProperties": false
+    },
+    "resample": {
+      "type": "object",
+      "required": ["step_min"],
+      "properties": {
+        "step_min": { "type": "integer", "minimum": 1 },
+        "aggregation": {
+          "type": "object",
+          "additionalProperties": { "enum": ["mean", "sum", "max", "min", "last"] }
+        }
+      },
+      "additionalProperties": false
+    },
+    "split": {
+      "type": "object",
+      "required": ["train", "validation", "test"],
+      "properties": {
+        "train": { "$ref": "#/$defs/range" },
+        "validation": { "$ref": "#/$defs/range" },
+        "test": { "$ref": "#/$defs/range" }
+      },
+      "additionalProperties": false
+    },
+    "capabilities": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "electric_power_total", "electric_power_gross", "hvac_power", "heating_power", "cooling_power", "pv_power",
+          "lighting_power", "zone_air_temperature", "zone_setpoint", "valve_position", "indoor_humidity", "co2",
+          "occupancy_measured", "occupancy_presence", "occupancy_synthetic", "outdoor_temperature", "outdoor_humidity",
+          "solar_irradiance", "window_state", "blind_position", "comfort_votes", "fault_labels", "tariff",
+          "carbon_intensity", "holidays"
+        ]
+      },
+      "additionalProperties": { "$ref": "#/$defs/capabilityStatus" }
+    }
+  }
+}

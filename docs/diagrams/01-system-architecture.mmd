@@ -1,0 +1,67 @@
+%% BuildingMind - overall system architecture
+flowchart TB
+  UI["React + TypeScript SPA"]
+
+  subgraph EDGE["Edge"]
+    direction LR
+    PX["Reverse proxy - TLS, routing"]
+    KC["Keycloak - OIDC identity provider"]
+  end
+
+  subgraph BE["Spring Boot backend"]
+    direction LR
+    API["REST API v1 + SSE stream"]
+    MODS["Domain modules: building, dataset, telemetry, forecasting, occupancy, anomaly, twin, optimization, agent, experiment, job, audit"]
+    ACT["Action service + safety policy"]
+  end
+
+  subgraph AG["S5 Agentic AI - LangGraph"]
+    direction LR
+    GRAPH["Decision graph: Energy, Occupancy, Anomaly, Twin, Decision agents"]
+    TOOLS["Contract-typed tool adapters"]
+  end
+
+  subgraph ML["Python ML services - FastAPI"]
+    direction LR
+    ING["Data ingestion - dataset adapters"]
+    FC["S1 Forecasting"]
+    OC["S2 Occupancy and comfort"]
+    AD["S3 Anomaly detection"]
+    DT["S4 Digital twin"]
+    OPT["Optimization - SciPy, PuLP"]
+  end
+
+  subgraph DATA["Data"]
+    direction LR
+    PG[("PostgreSQL - schema per module")]
+    ART[("Model artefact store")]
+    RAW[("Dataset files - read-only")]
+  end
+
+  LLM["Claude API"]
+  BOP["BOPTEST emulator - optional"]
+
+  UI --> PX
+  UI -. "OIDC login with PKCE" .-> KC
+  PX --> API
+  API -. "JWT validation" .-> KC
+  API --> MODS
+  MODS --> ACT
+
+  MODS -- "REST v1 contracts" --> ML
+  MODS -- "start cycle, resume after approval" --> GRAPH
+  GRAPH --> TOOLS
+  TOOLS -- "REST v1 contracts" --> ML
+  TOOLS -- "recommendations" --> API
+  GRAPH -- "plan and explain only" --> LLM
+
+  AD -- "expected consumption" --> FC
+  DT -- "comfort evaluation" --> OC
+  OPT -- "batch scenarios" --> DT
+  DT -. "simulation backend" .-> BOP
+
+  BE --> PG
+  AG --> PG
+  ML --> PG
+  ML --> ART
+  ING --> RAW

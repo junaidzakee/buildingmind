@@ -1,0 +1,79 @@
+%% BuildingMind - deployment architecture - Docker Compose, laptop and single host
+flowchart TB
+  USER["Browser"]
+
+  subgraph HOST["Docker host"]
+    subgraph EDGE_NET["network: edge"]
+      PROXY["proxy - nginx, TLS :443"]
+      FE["frontend - nginx static SPA"]
+      KC["keycloak :8081"]
+    end
+
+    subgraph APP_NET["network: internal - not published"]
+      BE["backend - Spring Boot :8080"]
+      AGT["agentic-ai - FastAPI + LangGraph :8200"]
+      subgraph MLS["ML services - one container each, or one combined container on laptops"]
+        ING["data-ingestion :8100"]
+        FC["forecasting :8101"]
+        OC["occupancy-comfort :8102"]
+        AD["anomaly-detection :8103"]
+        DT["digital-twin :8104"]
+        OPT["optimization :8105"]
+        WRK["ml-worker - async jobs, same images"]
+      end
+      BOP["boptest - profile sim"]
+    end
+
+    subgraph DATA_NET["network: data"]
+      PG[("postgres :5432")]
+    end
+
+    V1[("volume: pgdata")]
+    V2[("volume: model-artifacts")]
+    V3[("bind mount: ./data read-only")]
+    V4[("volume: keycloak-data")]
+  end
+
+  ANTH["Claude API - outbound HTTPS"]
+
+  USER --> PROXY
+  PROXY -- "/" --> FE
+  PROXY -- "/api, /events" --> BE
+  PROXY -- "/auth" --> KC
+
+  BE --> AGT
+  BE --> ING
+  BE --> FC
+  BE --> OC
+  BE --> AD
+  BE --> DT
+  BE --> OPT
+  AGT --> FC
+  AGT --> OC
+  AGT --> AD
+  AGT --> DT
+  AGT --> OPT
+  AGT --> BE
+  DT -.-> BOP
+  AGT -- "API key from secret" --> ANTH
+
+  BE --> PG
+  AGT --> PG
+  ING --> PG
+  FC --> PG
+  OC --> PG
+  AD --> PG
+  DT --> PG
+  OPT --> PG
+  WRK --> PG
+  KC --> PG
+
+  PG --- V1
+  FC --- V2
+  OC --- V2
+  AD --- V2
+  DT --- V2
+  WRK --- V2
+  ING --- V3
+  WRK --- V3
+  KC --- V4

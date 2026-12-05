@@ -1,0 +1,205 @@
+openapi: 3.1.0
+info:
+  title: BuildingMind Optimisation
+  version: 1.0.0
+  description: |
+    Minimise J = alpha*E + beta*C + gamma*D with E, C, D normalised to 0-1, using
+    SciPy (differential evolution) , PSO, PuLP (MILP on a linearised surrogate),
+    grid or exhaustive search. Consumers: agentic-ai (Decision/Optimisation Agent),
+    backend (experiments). Calls digital-twin /v1/twin/scenarios:batch and
+    occupancy-comfort /v1/comfort/constraints.
+    See docs/architecture/API_CONTRACTS.md section 8.
+servers:
+  - url: http://optimization:8105
+security:
+  - serviceAuth: []
+tags:
+  - name: optimize
+  - name: jobs
+  - name: service
+paths:
+  /health: { $ref: 'common.v1.yaml#/components/pathItems/Health' }
+  /ready: { $ref: 'common.v1.yaml#/components/pathItems/Ready' }
+  /metrics: { $ref: 'common.v1.yaml#/components/pathItems/Metrics' }
+  /v1/info: { $ref: 'common.v1.yaml#/components/pathItems/Info' }
+  /v1/jobs/{job_id}: { $ref: 'common.v1.yaml#/components/pathItems/Job' }
+
+  /v1/optimize:
+    post:
+      operationId: optimize
+      tags: [optimize]
+      summary: Find the best feasible action set
+      security: [ { serviceAuth: [optimize:run] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OptimizeRequest' }
+            examples:
+              setpoint:
+                value:
+                  building_id: b-dfab
+                  start: '2022-07-15T08:00:00Z'
+                  horizon_min: 120
+                  decision_variables:
+                    - { zone_id: z-474, action_type: SET_SETPOINT, min: 21.0, max: 25.0, step: 0.5, duration_min: 60 }
+                  seed_candidates:
+                    - candidate_id: llm-1
+                      actions:
+                        - { zone_id: z-474, action_type: SET_SETPOINT, value: 24.0, duration_min: 60 }
+                  weights: { alpha: 0.6, beta: 0.3, gamma: 0.1 }
+                  constraints: { use_comfort_constraints: true, hard_temperature_limits: true }
+                  solver: DIFFERENTIAL_EVOLUTION
+                  budget: { max_evaluations: 200, max_seconds: 30 }
+                  random_seed: 42
+      responses:
+        '200':
+          description: Optimisation result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OptimizeResult' }
+              examples:
+                setpoint:
+                  value:
+                    run_id: o-778
+                    best:
+                      candidate_id: opt-17
+                      actions:
+                        - { zone_id: z-474, action_type: SET_SETPOINT, value: 24.5, duration_min: 60 }
+                      objective: 0.312
+                      components: { E: 0.41, C: 0.0, D: 0.25 }
+                      scenario_id: s-5590
+                      expected_saving_pct: 13.4
+                      feasible: true
+                    ranked:
+                      - { candidate_id: opt-17, objective: 0.312, feasible: true }
+                      - { candidate_id: llm-1, objective: 0.330, feasible: true }
+                    evaluations: 184
+                    solver_seconds: 11.2
+                    provenance: { module: optimization, contract_version: 1.0.0 }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
+
+  /v1/optimize/sweep:
+    post:
+      operationId: optimizeSweep
+      tags: [optimize]
+      summary: Run the same problem across several weight sets (async)
+      description: Job result is a list of OptimizeResult, one per weight set, forming the energy-comfort trade-off curve.
+      security: [ { serviceAuth: [optimize:run] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SweepRequest' }
+      responses:
+        '202': { $ref: 'common.v1.yaml#/components/responses/Accepted' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+
+components:
+  schemas:
+    Solver:
+      type: string
+      enum: [DIFFERENTIAL_EVOLUTION, PSO, MILP, GRID, EXHAUSTIVE]
+      description: EXHAUSTIVE is used to define decision accuracy.
+
+    DecisionVariable:
+      type: object
+      required: [zone_id, action_type, min, max, duration_min]
+      properties:
+        zone_id: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        action_type: { $ref: 'common.v1.yaml#/components/schemas/ActionType' }
+        min: { type: number }
+        max: { type: number }
+        step: { type: [number, 'null'], exclusiveMinimum: 0 }
+        duration_min: { type: integer, minimum: 0 }
+
+    OptimizeRequest:
+      type: object
+      required: [building_id, start, horizon_min, decision_variables, weights]
+      properties:
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        start: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        horizon_min: { type: integer, minimum: 15, multipleOf: 15 }
+        decision_variables:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/DecisionVariable' }
+        seed_candidates:
+          type: array
+          description: Candidates proposed elsewhere (e.g. the LLM planner) that the solver must also evaluate.
+          items: { $ref: 'common.v1.yaml#/components/schemas/Candidate' }
+        weights: { $ref: 'common.v1.yaml#/components/schemas/Weights' }
+        constraints:
+          type: object
+          properties:
+            use_comfort_constraints: { type: boolean, default: true }
+            hard_temperature_limits: { type: boolean, default: true }
+        solver:
+          oneOf: [ { $ref: '#/components/schemas/Solver' }, { type: 'null' } ]
+        budget:
+          type: object
+          properties:
+            max_evaluations: { type: integer, minimum: 1, default: 200 }
+            max_seconds: { type: number, exclusiveMinimum: 0, default: 30 }
+        random_seed: { type: [integer, 'null'] }
+
+    RankedCandidate:
+      type: object
+      required: [candidate_id, objective, feasible]
+      properties:
+        candidate_id: { type: string }
+        objective: { type: number }
+        feasible: { type: boolean }
+
+    BestCandidate:
+      type: object
+      required: [candidate_id, actions, objective, components, expected_saving_pct, feasible]
+      properties:
+        candidate_id: { type: string }
+        actions:
+          type: array
+          items: { $ref: 'common.v1.yaml#/components/schemas/Action' }
+        objective: { type: number }
+        components:
+          type: object
+          required: [E, C, D]
+          properties:
+            E: { type: number }
+            C: { type: number }
+            D: { type: number }
+        scenario_id: { type: [string, 'null'] }
+        expected_saving_pct: { type: number }
+        feasible: { type: boolean }
+
+    OptimizeResult:
+      type: object
+      required: [run_id, best, ranked, evaluations, provenance]
+      properties:
+        run_id: { type: string }
+        best:
+          oneOf: [ { $ref: '#/components/schemas/BestCandidate' }, { type: 'null' } ]
+          description: Null when no candidate is feasible.
+        ranked:
+          type: array
+          items: { $ref: '#/components/schemas/RankedCandidate' }
+        evaluations: { type: integer }
+        solver_seconds: { type: number }
+        provenance: { $ref: 'common.v1.yaml#/components/schemas/Provenance' }
+
+    SweepRequest:
+      allOf:
+        - $ref: '#/components/schemas/OptimizeRequest'
+        - type: object
+          required: [weight_sets]
+          properties:
+            weight_sets:
+              type: array
+              minItems: 1
+              items: { $ref: 'common.v1.yaml#/components/schemas/Weights' }

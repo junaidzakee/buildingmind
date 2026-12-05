@@ -1,0 +1,286 @@
+%% BuildingMind - database ER diagram (main entities; schema prefix in entity name)
+erDiagram
+  CORE_BUILDING ||--o{ CORE_ZONE : contains
+  CORE_BUILDING ||--o{ CORE_EQUIPMENT : has
+  CORE_ZONE ||--o{ CORE_EQUIPMENT : serves
+  CORE_BUILDING ||--o{ CORE_POINT : has
+  CORE_ZONE ||--o{ CORE_POINT : located_in
+  CORE_EQUIPMENT ||--o{ CORE_POINT : measures
+  CORE_DATASET ||--o{ CORE_DATASET_CAPABILITY : declares
+  CORE_DATASET ||--o{ CORE_DATASET_MAPPING : uses
+  CORE_DATASET ||--o{ TS_OBSERVATION : provides
+  CORE_POINT ||--o{ TS_OBSERVATION : records
+  CORE_BUILDING ||--o{ CTX_TARIFF : priced_by
+
+  ML_MODEL ||--o{ ML_TRAINING_RUN : trained_by
+  CORE_DATASET ||--o{ ML_TRAINING_RUN : trains
+  ML_MODEL ||--o{ ML_FORECAST : produces
+  CORE_ZONE ||--o{ OCC_PREDICTION : predicted_for
+  CORE_ZONE ||--o{ OCC_COMFORT_ASSESSMENT : assessed_for
+  ML_MODEL ||--o{ ANOM_EVENT : detected_by
+  CORE_ZONE ||--o{ ANOM_EVENT : occurs_in
+
+  CORE_BUILDING ||--o{ TWIN_MODEL : simulated_by
+  TWIN_MODEL ||--o{ TWIN_SCENARIO : runs
+  TWIN_SCENARIO ||--o{ TWIN_SCENARIO_ACTION : applies
+  TWIN_SCENARIO ||--|| TWIN_SCENARIO_RESULT : yields
+
+  CORE_BUILDING ||--o{ AGENT_DECISION_CYCLE : decides_for
+  AGENT_DECISION_CYCLE ||--o{ AGENT_DECISION_STEP : traces
+  AGENT_DECISION_CYCLE ||--o{ AGENT_RECOMMENDATION : proposes
+  AGENT_RECOMMENDATION ||--o| AGENT_APPROVAL : reviewed_by
+  AGENT_RECOMMENDATION ||--o| AGENT_ACTION : executed_as
+  AGENT_ACTION ||--o| AGENT_ACTION_OUTCOME : measured_by
+  TWIN_SCENARIO ||--o{ AGENT_RECOMMENDATION : evidence_for
+  ANOM_EVENT }o--o{ AGENT_DECISION_CYCLE : triggers
+
+  EXP_EXPERIMENT ||--o{ EXP_RUN : contains
+  EXP_RUN ||--o{ EXP_METRIC : reports
+  EXP_RUN ||--o{ AGENT_DECISION_CYCLE : generates
+
+  IAM_USER ||--o{ AGENT_APPROVAL : gives
+  IAM_USER ||--o{ AUDIT_LOG : acts_in
+  OPS_JOB ||--o| ML_TRAINING_RUN : executes
+
+  CORE_BUILDING {
+    uuid id PK
+    text name
+    text timezone
+    text climate_zone
+    jsonb metadata
+  }
+  CORE_ZONE {
+    uuid id PK
+    uuid building_id FK
+    text code
+    text zone_type
+    float8 floor_area_m2
+  }
+  CORE_EQUIPMENT {
+    uuid id PK
+    uuid building_id FK
+    uuid zone_id FK
+    text equipment_type
+  }
+  CORE_POINT {
+    uuid id PK
+    uuid building_id FK
+    uuid zone_id FK
+    uuid equipment_id FK
+    text point_type
+    text unit
+    text kind
+  }
+  CORE_DATASET {
+    uuid id PK
+    text name
+    text source_uri
+    text license
+    text version
+    text status
+  }
+  CORE_DATASET_MAPPING {
+    uuid id PK
+    uuid dataset_id FK
+    text adapter
+    jsonb mapping
+    text checksum
+  }
+  CORE_DATASET_CAPABILITY {
+    uuid dataset_id FK
+    text capability
+    text status
+    text note
+  }
+  TS_OBSERVATION {
+    uuid point_id FK
+    timestamptz ts
+    uuid dataset_id FK
+    float8 value
+    smallint quality
+  }
+  CTX_TARIFF {
+    uuid id PK
+    uuid building_id FK
+    date valid_from
+    date valid_to
+    float8 price_per_kwh
+    text currency
+  }
+  ML_MODEL {
+    uuid id PK
+    text module
+    text name
+    text version
+    text algorithm
+    text status
+    jsonb metrics
+    text artefact_uri
+    text artefact_sha256
+  }
+  ML_TRAINING_RUN {
+    uuid id PK
+    uuid model_id FK
+    uuid dataset_id FK
+    uuid job_id FK
+    jsonb config
+    jsonb metrics
+  }
+  ML_FORECAST {
+    uuid model_id FK
+    uuid building_id FK
+    uuid zone_id FK
+    timestamptz issued_at
+    timestamptz target_ts
+    int horizon_min
+    float8 value
+    float8 lower
+    float8 upper
+  }
+  OCC_PREDICTION {
+    uuid id PK
+    uuid zone_id FK
+    timestamptz target_ts
+    float8 count
+    float8 presence_prob
+    text source
+  }
+  OCC_COMFORT_ASSESSMENT {
+    uuid id PK
+    uuid zone_id FK
+    timestamptz ts
+    float8 pmv
+    float8 ppd
+    float8 comfort_score
+    jsonb assumptions
+  }
+  ANOM_EVENT {
+    uuid id PK
+    uuid zone_id FK
+    uuid model_id FK
+    text anomaly_type
+    text severity
+    timestamptz started_at
+    timestamptz ended_at
+    float8 observed_kw
+    float8 expected_kw
+    float8 deviation_pct
+    jsonb explanation
+  }
+  TWIN_MODEL {
+    uuid id PK
+    uuid building_id FK
+    text backend
+    text version
+    jsonb validation_metrics
+    jsonb training_envelope
+  }
+  TWIN_SCENARIO {
+    uuid id PK
+    uuid twin_model_id FK
+    timestamptz start_ts
+    int horizon_min
+    text requested_by
+  }
+  TWIN_SCENARIO_ACTION {
+    uuid id PK
+    uuid scenario_id FK
+    uuid zone_id FK
+    text action_type
+    float8 value
+    int duration_min
+  }
+  TWIN_SCENARIO_RESULT {
+    uuid scenario_id FK
+    float8 energy_kwh
+    float8 peak_kw
+    float8 comfort_violation_zone_h
+    float8 cost
+    boolean in_distribution
+    text trajectory_uri
+  }
+  AGENT_DECISION_CYCLE {
+    uuid id PK
+    uuid building_id FK
+    uuid experiment_run_id FK
+    text trigger
+    text policy
+    text status
+    timestamptz started_at
+    int response_time_ms
+  }
+  AGENT_DECISION_STEP {
+    uuid id PK
+    uuid cycle_id FK
+    text node
+    jsonb input
+    jsonb output
+    int duration_ms
+  }
+  AGENT_RECOMMENDATION {
+    uuid id PK
+    uuid cycle_id FK
+    uuid scenario_id FK
+    jsonb action
+    float8 expected_saving_pct
+    text rationale
+    text status
+  }
+  AGENT_APPROVAL {
+    uuid id PK
+    uuid recommendation_id FK
+    uuid user_id FK
+    text decision
+    timestamptz decided_at
+  }
+  AGENT_ACTION {
+    uuid id PK
+    uuid recommendation_id FK
+    text target
+    timestamptz applied_at
+    timestamptz reverted_at
+  }
+  AGENT_ACTION_OUTCOME {
+    uuid action_id FK
+    float8 realised_saving_pct
+    float8 comfort_violation_zone_h
+    boolean unnecessary
+  }
+  EXP_EXPERIMENT {
+    uuid id PK
+    text name
+    jsonb design
+  }
+  EXP_RUN {
+    uuid id PK
+    uuid experiment_id FK
+    text policy
+    jsonb weights
+    text environment
+  }
+  EXP_METRIC {
+    uuid run_id FK
+    text metric
+    float8 value
+  }
+  OPS_JOB {
+    uuid id PK
+    text job_type
+    text status
+    jsonb payload
+    jsonb result
+    int attempts
+  }
+  IAM_USER {
+    uuid id PK
+    text subject
+    text email
+  }
+  AUDIT_LOG {
+    bigint id PK
+    uuid user_id FK
+    text actor_type
+    text action
+    jsonb detail
+    timestamptz at
+  }

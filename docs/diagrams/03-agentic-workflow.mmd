@@ -1,0 +1,51 @@
+%% BuildingMind - S5 agentic decision workflow - LangGraph state graph
+flowchart TD
+  START(["Trigger: schedule, anomaly event, or operator request"])
+  OBS["OBSERVE - Digital Twin Agent: building state snapshot"]
+
+  subgraph REASON["REASON - parallel specialist agents"]
+    EA["Energy Agent - S1: forecast vs actual"]
+    OA["Occupancy Agent - S2: predicted occupancy, comfort limits"]
+    AA["Anomaly Agent - S3: active anomalies, waste alerts"]
+  end
+
+  TRIAGE{"Anything worth acting on? deviation, anomaly, low occupancy"}
+  NOACT["Record no-action decision"]
+  PLAN["PLAN - LLM planner: candidate actions from action catalogue, schema-validated"]
+  SIM["SIMULATE - Digital Twin Agent: batch what-if per candidate + baseline"]
+  COMF["VALIDATE COMFORT - PMV within 0.5 per zone, Tmin to Tmax hard limit"]
+  FEAS{"Any feasible candidate?"}
+  OPTN["OPTIMISE - Decision agent calls optimization: minimise J = aE + bC + gD"]
+  DEC{"DECIDE - saving above threshold?"}
+  EXPL["EXPLAIN - LLM writes rationale from tool evidence"]
+  GUARD{"SAFETY GUARD - deterministic policy check"}
+  MODE{"Autonomy mode"}
+  WAIT["Interrupt: wait for operator approval"]
+  ACT["RECOMMEND or ACT - backend action service"]
+  EVAL["EVALUATE - after duration: predicted vs realised saving and comfort"]
+  MEM["Store outcome, update agent memory"]
+  FALLBACK["LLM unavailable: fall back to optimization-only policy"]
+  END_(["End of cycle"])
+
+  START --> OBS
+  OBS --> EA
+  OBS --> OA
+  OBS --> AA
+  EA --> TRIAGE
+  OA --> TRIAGE
+  AA --> TRIAGE
+  TRIAGE -- "no" --> NOACT --> END_
+  TRIAGE -- "yes" --> PLAN
+  PLAN -- "LLM error or refusal" --> FALLBACK --> SIM
+  PLAN --> SIM --> COMF --> FEAS
+  FEAS -- "no" --> NOACT
+  FEAS -- "yes" --> OPTN --> DEC
+  DEC -- "no" --> NOACT
+  DEC -- "yes" --> EXPL --> GUARD
+  GUARD -- "blocked" --> NOACT
+  GUARD -- "passed" --> MODE
+  MODE -- "recommend only" --> WAIT
+  WAIT -- "approved" --> ACT
+  WAIT -- "rejected or expired" --> MEM
+  MODE -- "auto within limits" --> ACT
+  ACT --> EVAL --> MEM --> END_

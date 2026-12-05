@@ -1,0 +1,210 @@
+openapi: 3.1.0
+info:
+  title: BuildingMind Data Ingestion
+  version: 1.0.0
+  description: |
+    Validates dataset mappings and runs dataset adapters that load any supported
+    format into the canonical model (ts.observation). Consumer: backend only.
+    Emits ai.buildingmind.dataset.ingested.v1.
+    See docs/architecture/API_CONTRACTS.md section 12 and
+    contracts/dataset-mappings/dataset-mapping.schema.json.
+servers:
+  - url: http://data-ingestion:8100
+security:
+  - serviceAuth: []
+tags:
+  - name: ingestion
+  - name: jobs
+  - name: service
+paths:
+  /health: { $ref: 'common.v1.yaml#/components/pathItems/Health' }
+  /ready: { $ref: 'common.v1.yaml#/components/pathItems/Ready' }
+  /metrics: { $ref: 'common.v1.yaml#/components/pathItems/Metrics' }
+  /v1/info: { $ref: 'common.v1.yaml#/components/pathItems/Info' }
+  /v1/jobs/{job_id}: { $ref: 'common.v1.yaml#/components/pathItems/Job' }
+
+  /v1/adapters:
+    get:
+      operationId: listAdapters
+      tags: [ingestion]
+      summary: Supported adapters and their options
+      security: [ { serviceAuth: [ingest:run] } ]
+      responses:
+        '200':
+          description: Adapters
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [adapters]
+                properties:
+                  adapters:
+                    type: array
+                    items:
+                      type: object
+                      required: [type]
+                      properties:
+                        type: { $ref: '#/components/schemas/AdapterType' }
+                        description: { type: string }
+                        options_schema: { type: object, description: JSON Schema for the adapter options. }
+
+  /v1/mappings:validate:
+    post:
+      operationId: validateMapping
+      tags: [ingestion]
+      summary: Validate a mapping against the schema and a sample of the files
+      security: [ { serviceAuth: [ingest:run] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MappingRef' }
+      responses:
+        '200':
+          description: Validation report (valid may be false)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MappingValidation' }
+              examples:
+                solace:
+                  value:
+                    valid: true
+                    detected_columns: 72
+                    mapped_columns: 17
+                    ignored_columns: 34
+                    unmapped_columns: [blinds_angle_F2, blinds_height_F2]
+                    unit_problems: []
+                    errors: []
+                    derived_capabilities:
+                      electric_power_total: MEASURED
+                      occupancy_presence: MEASURED
+                      occupancy_synthetic: SYNTHETIC
+                      indoor_humidity: MISSING
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+
+  /v1/ingestions:
+    post:
+      operationId: startIngestion
+      tags: [ingestion]
+      summary: Ingest a dataset with its mapping (async)
+      description: Job result is an IngestionResult.
+      security: [ { serviceAuth: [ingest:run] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+        - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/MappingRef'
+                - type: object
+                  required: [dataset_id]
+                  properties:
+                    dataset_id: { $ref: 'common.v1.yaml#/components/schemas/DatasetId' }
+                    replace_existing: { type: boolean, default: false }
+      responses:
+        '202': { $ref: 'common.v1.yaml#/components/responses/Accepted' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+
+  /v1/datasets/{dataset_id}/capabilities:
+    get:
+      operationId: getDatasetCapabilities
+      tags: [ingestion]
+      summary: Capability manifest of an ingested dataset
+      security: [ { serviceAuth: [ingest:run] } ]
+      parameters:
+        - name: dataset_id
+          in: path
+          required: true
+          schema: { $ref: 'common.v1.yaml#/components/schemas/DatasetId' }
+      responses:
+        '200':
+          description: Manifest
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CapabilityManifest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+
+components:
+  schemas:
+    AdapterType:
+      type: string
+      enum: [wide_csv, per_entity_csv, long_csv, survey_rows, scenario_runs, api_timeseries]
+
+    MappingRef:
+      type: object
+      description: Either a path to a mapping file under contracts/dataset-mappings, or the mapping inline.
+      oneOf:
+        - required: [mapping_ref]
+        - required: [mapping]
+      properties:
+        mapping_ref: { type: string, examples: [contracts/dataset-mappings/nest-solace.yaml] }
+        mapping:
+          type: object
+          description: Inline mapping; must validate against dataset-mapping.schema.json.
+
+    MappingValidation:
+      type: object
+      required: [valid, errors]
+      properties:
+        valid: { type: boolean }
+        detected_columns: { type: integer }
+        mapped_columns: { type: integer }
+        ignored_columns: { type: integer }
+        unmapped_columns:
+          type: array
+          items: { type: string }
+        unit_problems:
+          type: array
+          items:
+            type: object
+            properties:
+              column: { type: string }
+              message: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              path: { type: string }
+              message: { type: string }
+        derived_capabilities:
+          type: object
+          additionalProperties: { $ref: 'common.v1.yaml#/components/schemas/CapabilityStatus' }
+
+    CapabilityEntry:
+      type: object
+      required: [capability, status]
+      properties:
+        capability: { $ref: 'common.v1.yaml#/components/schemas/Capability' }
+        status: { $ref: 'common.v1.yaml#/components/schemas/CapabilityStatus' }
+        note: { type: [string, 'null'] }
+
+    CapabilityManifest:
+      type: object
+      required: [dataset_id, capabilities]
+      properties:
+        dataset_id: { $ref: 'common.v1.yaml#/components/schemas/DatasetId' }
+        capabilities:
+          type: array
+          items: { $ref: '#/components/schemas/CapabilityEntry' }
+
+    IngestionResult:
+      type: object
+      required: [dataset_id, points, observations, time_range]
+      properties:
+        dataset_id: { $ref: 'common.v1.yaml#/components/schemas/DatasetId' }
+        building_ids:
+          type: array
+          items: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        points: { type: integer }
+        observations: { type: integer }
+        time_range: { $ref: 'common.v1.yaml#/components/schemas/TimeRange' }
+        quality_counts:
+          type: object
+          description: Observations per quality code.
+          additionalProperties: { type: integer }
+        manifest: { $ref: '#/components/schemas/CapabilityManifest' }

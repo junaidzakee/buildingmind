@@ -1,0 +1,343 @@
+openapi: 3.1.0
+info:
+  title: BuildingMind S4 Digital Twin
+  version: 1.0.0
+  description: |
+    Building state, what-if scenarios (single and batch) and twin validation, with a
+    pluggable simulation backend (data-driven or BOPTEST). Consumers: backend,
+    agentic-ai (Digital Twin Agent), optimization. Calls occupancy-comfort
+    /v1/comfort/evaluate.
+    See docs/architecture/API_CONTRACTS.md section 7.
+servers:
+  - url: http://digital-twin:8104
+security:
+  - serviceAuth: []
+tags:
+  - name: state
+  - name: scenarios
+  - name: models
+  - name: jobs
+  - name: service
+paths:
+  /health: { $ref: 'common.v1.yaml#/components/pathItems/Health' }
+  /ready: { $ref: 'common.v1.yaml#/components/pathItems/Ready' }
+  /metrics: { $ref: 'common.v1.yaml#/components/pathItems/Metrics' }
+  /v1/info: { $ref: 'common.v1.yaml#/components/pathItems/Info' }
+  /v1/jobs/{job_id}: { $ref: 'common.v1.yaml#/components/pathItems/Job' }
+  /v1/models: { $ref: 'common.v1.yaml#/components/pathItems/Models' }
+  /v1/models/train: { $ref: 'common.v1.yaml#/components/pathItems/ModelsTrain' }
+  /v1/models/{model_id}/activate: { $ref: 'common.v1.yaml#/components/pathItems/ModelActivate' }
+  /v1/evaluate: { $ref: 'common.v1.yaml#/components/pathItems/Evaluate' }
+
+  /v1/twin/state:
+    get:
+      operationId: getBuildingState
+      tags: [state]
+      summary: Building state at a time (default latest)
+      description: Passing at replays history, as used in experiments.
+      security: [ { serviceAuth: [twin:read] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/BuildingIdQuery'
+        - name: at
+          in: query
+          required: false
+          schema: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+      responses:
+        '200':
+          description: State
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuildingState' }
+              examples:
+                dfab:
+                  value:
+                    building_id: b-dfab
+                    at: '2022-07-15T08:00:00Z'
+                    freshness_s: 120
+                    weather: { outdoor_temperature_degc: 21.4, solar_irradiance_wm2: 412 }
+                    zones:
+                      - zone_id: z-474
+                        air_temperature_degc: 23.1
+                        setpoint_degc: 22.0
+                        hvac_mode: COOLING
+                        hvac_power_kw: 1.2
+                        valve_position: 0.6
+                        occupancy: { count: null, presence: true, source: MEASURED_PRESENCE }
+                        relative_humidity_pct: null
+                    building: { electric_power_kw: 2.4, pv_power_kw: -0.8 }
+                    twin_model: { id: t-11, backend: DATA_DRIVEN, version: rc-2026.12.1 }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+
+  /v1/twin/scenarios:
+    post:
+      operationId: runScenario
+      tags: [scenarios]
+      summary: Run one what-if scenario against a baseline
+      security: [ { serviceAuth: [twin:simulate] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScenarioRequest' }
+            examples:
+              setpoint:
+                value:
+                  building_id: b-dfab
+                  start: '2022-07-15T08:00:00Z'
+                  horizon_min: 120
+                  actions:
+                    - { zone_id: z-474, action_type: SET_SETPOINT, value: 24.0, start_offset_min: 0, duration_min: 60 }
+                  backend: null
+                  include_trajectories: true
+      responses:
+        '200':
+          description: Scenario result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScenarioResult' }
+              examples:
+                setpoint:
+                  value:
+                    scenario_id: s-5521
+                    baseline: { energy_kwh: 4.10, peak_kw: 2.6, comfort_violation_zone_h: 0.0, cost: 0.68, co2_kg: 0.12 }
+                    result: { energy_kwh: 3.57, peak_kw: 2.2, comfort_violation_zone_h: 0.0, cost: 0.59, co2_kg: 0.10 }
+                    delta: { energy_kwh: -0.53, energy_pct: -12.9, peak_kw: -0.4 }
+                    zones:
+                      - { zone_id: z-474, max_abs_pmv: 0.38, min_temp_degc: 22.0, max_temp_degc: 24.0, trajectory_uri: 'artefacts://twin/s-5521/z-474.parquet' }
+                    in_distribution: true
+                    validity_notes: []
+                    provenance: { module: digital-twin, model_version: rc-2026.12.1, contract_version: 1.0.0 }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
+
+  /v1/twin/scenarios:batch:
+    post:
+      operationId: runScenarioBatch
+      tags: [scenarios]
+      summary: Evaluate many candidates against one shared baseline
+      description: Up to 200 candidates synchronously; more returns 202 and a job.
+      security: [ { serviceAuth: [twin:simulate] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScenarioBatchRequest' }
+      responses:
+        '200':
+          description: Results per candidate
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScenarioBatchResult' }
+        '202': { $ref: 'common.v1.yaml#/components/responses/Accepted' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
+
+  /v1/twin/scenarios/{scenario_id}:
+    get:
+      operationId: getScenario
+      tags: [scenarios]
+      summary: A stored scenario result
+      security: [ { serviceAuth: [twin:read] } ]
+      parameters:
+        - name: scenario_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Scenario result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScenarioResult' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+
+  /v1/twin/validate:
+    post:
+      operationId: validateTwin
+      tags: [models]
+      summary: Validate twin predictions against measured data or BOPTEST (async)
+      description: Job result holds energy, temperature and HVAC-load error and scenario-ranking accuracy.
+      security: [ { serviceAuth: [ml:train] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ValidateRequest' }
+      responses:
+        '202': { $ref: 'common.v1.yaml#/components/responses/Accepted' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+
+components:
+  schemas:
+    SimulationBackend:
+      type: string
+      enum: [DATA_DRIVEN, BOPTEST, ENERGYPLUS]
+
+    ZoneState:
+      type: object
+      required: [zone_id, air_temperature_degc]
+      properties:
+        zone_id: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        air_temperature_degc: { type: [number, 'null'] }
+        setpoint_degc: { type: [number, 'null'] }
+        hvac_mode: { type: [string, 'null'], enum: ['OFF', HEATING, COOLING, VENTILATION, null] }
+        hvac_power_kw: { type: [number, 'null'] }
+        valve_position: { type: [number, 'null'], minimum: 0, maximum: 1 }
+        occupancy:
+          type: object
+          required: [source]
+          properties:
+            count: { type: [number, 'null'] }
+            presence: { type: [boolean, 'null'] }
+            source: { $ref: 'common.v1.yaml#/components/schemas/OccupancySource' }
+        relative_humidity_pct: { type: [number, 'null'] }
+
+    BuildingState:
+      type: object
+      required: [building_id, at, zones, twin_model]
+      properties:
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        at: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        freshness_s: { type: integer, minimum: 0, description: Age of the oldest value used. }
+        weather:
+          type: object
+          properties:
+            outdoor_temperature_degc: { type: [number, 'null'] }
+            outdoor_humidity_pct: { type: [number, 'null'] }
+            solar_irradiance_wm2: { type: [number, 'null'] }
+        zones:
+          type: array
+          items: { $ref: '#/components/schemas/ZoneState' }
+        building:
+          type: object
+          properties:
+            electric_power_kw: { type: [number, 'null'] }
+            pv_power_kw: { type: [number, 'null'] }
+        twin_model:
+          type: object
+          required: [id, backend, version]
+          properties:
+            id: { type: string }
+            backend: { $ref: '#/components/schemas/SimulationBackend' }
+            version: { type: string }
+
+    ScenarioBase:
+      type: object
+      required: [building_id, start, horizon_min]
+      properties:
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        start: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        horizon_min: { type: integer, minimum: 15, maximum: 2880, multipleOf: 15 }
+        backend:
+          oneOf: [ { $ref: '#/components/schemas/SimulationBackend' }, { type: 'null' } ]
+          description: Null uses the building's default backend.
+        weather_override:
+          type: [object, 'null']
+          description: Optional weather series replacing measured or forecast weather.
+          properties:
+            outdoor_temperature: { $ref: 'common.v1.yaml#/components/schemas/Series' }
+            solar_irradiance: { $ref: 'common.v1.yaml#/components/schemas/Series' }
+        include_trajectories: { type: boolean, default: false }
+        reject_out_of_distribution: { type: boolean, default: false }
+
+    ScenarioRequest:
+      allOf:
+        - $ref: '#/components/schemas/ScenarioBase'
+        - type: object
+          required: [actions]
+          properties:
+            actions:
+              type: array
+              items: { $ref: 'common.v1.yaml#/components/schemas/Action' }
+
+    ScenarioBatchRequest:
+      allOf:
+        - $ref: '#/components/schemas/ScenarioBase'
+        - type: object
+          required: [candidates]
+          properties:
+            candidates:
+              type: array
+              minItems: 1
+              items: { $ref: 'common.v1.yaml#/components/schemas/Candidate' }
+
+    Kpis:
+      type: object
+      required: [energy_kwh, peak_kw, comfort_violation_zone_h]
+      properties:
+        energy_kwh: { type: number }
+        peak_kw: { type: number }
+        comfort_violation_zone_h: { type: number, minimum: 0 }
+        cost: { type: [number, 'null'], description: In the tariff currency. }
+        co2_kg: { type: [number, 'null'] }
+
+    ZoneOutcome:
+      type: object
+      required: [zone_id]
+      properties:
+        zone_id: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        max_abs_pmv: { type: [number, 'null'] }
+        min_temp_degc: { type: [number, 'null'] }
+        max_temp_degc: { type: [number, 'null'] }
+        trajectory_uri: { type: [string, 'null'] }
+
+    ScenarioResult:
+      type: object
+      required: [scenario_id, baseline, result, delta, in_distribution, provenance]
+      properties:
+        scenario_id: { type: string }
+        candidate_id: { type: [string, 'null'] }
+        baseline: { $ref: '#/components/schemas/Kpis' }
+        result: { $ref: '#/components/schemas/Kpis' }
+        delta:
+          type: object
+          required: [energy_kwh, energy_pct]
+          properties:
+            energy_kwh: { type: number }
+            energy_pct: { type: number }
+            peak_kw: { type: [number, 'null'] }
+        zones:
+          type: array
+          items: { $ref: '#/components/schemas/ZoneOutcome' }
+        in_distribution: { type: boolean }
+        validity_notes:
+          type: array
+          items: { type: string }
+        assumptions:
+          type: array
+          items: { $ref: 'common.v1.yaml#/components/schemas/Assumption' }
+        provenance: { $ref: 'common.v1.yaml#/components/schemas/Provenance' }
+
+    ScenarioBatchResult:
+      type: object
+      required: [baseline, results, provenance]
+      properties:
+        baseline: { $ref: '#/components/schemas/Kpis' }
+        results:
+          type: array
+          items: { $ref: '#/components/schemas/ScenarioResult' }
+        provenance: { $ref: 'common.v1.yaml#/components/schemas/Provenance' }
+
+    ValidateRequest:
+      type: object
+      required: [building_id, reference]
+      properties:
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        twin_model_id: { type: [string, 'null'] }
+        reference: { type: string, enum: [MEASURED_TEST_SPLIT, BOPTEST] }
+        interventions:
+          type: array
+          description: Interventions to compare against BOPTEST; ignored for MEASURED_TEST_SPLIT.
+          items: { $ref: 'common.v1.yaml#/components/schemas/Candidate' }

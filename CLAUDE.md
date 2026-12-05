@@ -1,0 +1,27 @@
+# CLAUDE.md
+
+Guidance for Claude Code in this repository.
+
+## Read first
+
+- `docs/architecture/ARCHITECTURE.md` — architecture decisions AD-1 to AD-10 are binding.
+- `docs/architecture/API_CONTRACTS.md` — module contracts; change contracts before code.
+- `PROJECT_STATUS.md` — what exists and what is next.
+
+## Rules
+
+- **Contracts first.** Any API change starts in `contracts/` (OpenAPI 3.1 / JSON Schema). Within `/v1`, additive changes only. Generated code (Pydantic models, Java clients, TS types) is never edited by hand.
+- **Module boundaries.** A module never imports another module's code or reads another module's tables. Allowed calls are listed in ARCHITECTURE §1. `ml-services/common` holds infrastructure only, never module logic.
+- **Canonical data only.** Services read canonical point types and capabilities, never dataset column names. New dataset → new mapping in `contracts/dataset-mappings/`.
+- **Agent safety.** The agent never writes setpoints; only the backend action service does, after the safety policy. LLM output is schema-validated; all numbers come from S1–S4 and the optimiser.
+- **Claude API.** Use the official `anthropic` Python SDK inside LangGraph nodes, model from `BM_LLM_MODEL` (default `claude-opus-5-5`). No third-party LLM wrappers.
+- **Data.** Never modify files in `data/external/` or `data/raw/`. Respect the shared split (train Jul 2019–Jun 2021, validation Jul 2021–Jun 2022, test Jul 2022–Jun 2023 for NEST). Synthetic occupancy (`quality=2`) is never a prediction target.
+- **Laptop compute.** CPU-friendly defaults; keep deep models small.
+- **Diagrams.** Edit `docs/diagrams/*.mmd`; the blocks in ARCHITECTURE.md are copies and must be regenerated from them.
+- **Results and reports.** Keep metrics in the database and job results; write reports only when asked.
+
+## Conventions
+
+- Time in UTC, SI units, 15-minute canonical step.
+- Errors as RFC 9457 problem+json with a stable `code`.
+- Every service exposes `/health`, `/ready`, `/v1/info`, `/metrics`.
