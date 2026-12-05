@@ -1,0 +1,67 @@
+{
+  "realm": "buildingmind",
+  "enabled": true,
+  "displayName": "BuildingMind",
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "accessTokenLifespan": 300,
+  "bruteForceProtected": true,
+  "roles": {
+    "realm": [
+      { "name": "VIEWER", "description": "Read dashboards" },
+      { "name": "RESEARCHER", "description": "Datasets, training, scenarios, experiments" },
+      { "name": "OPERATOR", "description": "Approve or reject recommendations, autonomy mode" },
+      { "name": "ADMIN", "description": "Users, safety policy, kill switch" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "buildingmind-frontend",
+      "name": "BuildingMind web app",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:3000/*", "http://localhost:5173/*"],
+      "webOrigins": ["http://localhost:3000", "http://localhost:5173"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:3000/*##http://localhost:5173/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience buildingmind-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "buildingmind-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "buildingmind-dev-cli",
+      "name": "Local development token client (password grant, dev only)",
+      "description": "Lets scripts and tests obtain user tokens on localhost. Do not import into any non-local realm.",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "audience buildingmind-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "buildingmind-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ]
+}

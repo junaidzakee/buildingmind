@@ -20,8 +20,16 @@ Guidance for Claude Code in this repository.
 - **Diagrams.** Edit `docs/diagrams/*.mmd`; the blocks in ARCHITECTURE.md are copies and must be regenerated from them.
 - **Results and reports.** Keep metrics in the database and job results; write reports only when asked.
 
+## Commands
+
+- Contracts: `python contracts/scripts/validate_contracts.py` (deps in `contracts/scripts/requirements.txt`).
+- Backend: `cd backend && mvn test` (Testcontainers PostgreSQL; needs Docker). Includes the Spring Modulith boundary check.
+- Local stack: see README "Run locally"; end-to-end check `./tests/e2e/smoke-backend.sh`.
+- Python services use Python 3.12 (`.python-version`).
+
 ## Conventions
 
 - Time in UTC, SI units, 15-minute canonical step.
 - Errors as RFC 9457 problem+json with a stable `code`.
-- Every service exposes `/health`, `/ready`, `/v1/info`, `/metrics`.
+- Every service exposes `/health`, `/ready`, `/v1/info`, `/metrics` (the backend: `/actuator/health`, `/actuator/prometheus`).
+- New SQL goes in a new Flyway file `infrastructure/database/migrations/V<n>__<name>.sql`; never edit an applied migration.

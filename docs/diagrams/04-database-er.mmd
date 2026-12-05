@@ -8,7 +8,7 @@ erDiagram
   CORE_EQUIPMENT ||--o{ CORE_POINT : measures
   CORE_DATASET ||--o{ CORE_DATASET_CAPABILITY : declares
   CORE_DATASET ||--o{ CORE_DATASET_MAPPING : uses
-  CORE_DATASET ||--o{ TS_OBSERVATION : provides
+  CORE_DATASET ||--o{ CORE_POINT : defines
   CORE_POINT ||--o{ TS_OBSERVATION : records
   CORE_BUILDING ||--o{ CTX_TARIFF : priced_by
 
@@ -63,10 +63,11 @@ erDiagram
     text equipment_type
   }
   CORE_POINT {
-    uuid id PK
-    uuid building_id FK
-    uuid zone_id FK
-    uuid equipment_id FK
+    bigint id PK
+    text building_id FK
+    text zone_id FK
+    text equipment_id FK
+    text dataset_id FK
     text point_type
     text unit
     text kind
@@ -93,9 +94,8 @@ erDiagram
     text note
   }
   TS_OBSERVATION {
-    uuid point_id FK
+    bigint point_id FK
     timestamptz ts
-    uuid dataset_id FK
     float8 value
     smallint quality
   }

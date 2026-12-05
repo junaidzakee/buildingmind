@@ -1,0 +1,62 @@
+# BuildingMind backend configuration. Every value can be overridden by the
+# environment variable shown; defaults suit the local docker-compose stack.
+spring:
+  application:
+    name: buildingmind-backend
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${BM_DB_URL:jdbc:postgresql://localhost:5432/buildingmind}
+    username: ${BM_DB_USER:bm_backend}
+    password: ${BM_DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: 10
+  flyway:
+    # Migrations run as the schema owner; the app itself connects with least privilege.
+    user: ${BM_DB_OWNER_USER:bm_owner}
+    password: ${BM_DB_OWNER_PASSWORD:}
+    locations: classpath:db/migration
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    default-property-inclusion: always
+  mvc:
+    problemdetails:
+      # Off: shared.ProblemHandler formats every error (adds the stable code and trace_id).
+      enabled: false
+  servlet:
+    multipart:
+      max-file-size: 200MB
+      max-request-size: 600MB
+
+server:
+  port: ${BM_PORT:8080}
+  shutdown: graceful
+  error:
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+bm:
+  security:
+    issuer: ${BM_JWT_ISSUER:http://localhost:8081/realms/buildingmind}
+    jwk-set-uri: ${BM_JWT_JWK_SET_URI:http://localhost:8081/realms/buildingmind/protocol/openid-connect/certs}
+    audience: buildingmind-api
+    allowed-origins: ${BM_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+  storage:
+    datasets-dir: ${BM_STORAGE_DATASETS_DIR:../data/uploads}
+    allowed-extensions: csv,parquet,json,yaml,yml,gz,zip
+  telemetry:
+    max-buckets: 20000
+
+logging:
+  pattern:
+    correlation: "[%X{trace_id:-}] "

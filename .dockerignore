@@ -1,0 +1,6 @@
+data/
+**/target/
+**/node_modules/
+.git/
+.env
+.venv*/

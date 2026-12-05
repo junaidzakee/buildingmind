@@ -194,7 +194,7 @@ frontend/src/
 
 ## 4. Spring Boot backend architecture
 
-**Stack:** Java 21, Spring Boot 3, Spring Web (REST), Spring Security (OAuth2 resource server), Spring Data JPA + Hibernate, Flyway, Spring Modulith (module boundaries and verification), springdoc-openapi, Resilience4j, Micrometer + Prometheus, Testcontainers. HTTP clients to Python services are generated from `contracts/openapi` with openapi-generator (Spring `RestClient`).
+**Stack:** Java 21, Spring Boot 4.1, Spring Web MVC (REST), Spring Security (OAuth2 resource server), Spring JDBC (`JdbcClient`), Flyway, Spring Modulith (module boundaries and verification), Resilience4j, Micrometer + Prometheus, Testcontainers. *As built in step 2: plain JDBC instead of JPA, because Flyway SQL owns the schema and queries stay explicit; the contract files, not springdoc, document the API.* HTTP clients to Python services are generated from `contracts/openapi` with openapi-generator (Spring `RestClient`).
 
 **Style:** a modular monolith with hexagonal layering inside each module.
 
@@ -218,7 +218,7 @@ backend/src/main/java/ai/buildingmind/
   context/          tariffs, carbon intensity, holidays
 ```
 
-Each module has `api/` (controllers + DTOs), `application/` (use cases, transactions), `domain/` (entities, policies), `infrastructure/` (JPA repositories, generated ML clients, adapters). Modules talk to each other through application services or domain events, never through another module's repositories; Spring Modulith tests enforce this.
+Each module keeps its controllers, use-case services, records and JDBC repositories package-private; only types in the module's root package that are meant for other modules are public (for example `JobService`, `AuditService`, `CurrentUser`). Modules talk to each other through application services or domain events, never through another module's repositories; Spring Modulith tests enforce this.
 
 **Key backend responsibilities**
 
@@ -227,7 +227,7 @@ Each module has `api/` (controllers + DTOs), `application/` (use cases, transact
 | Orchestration | The backend triggers decision cycles (schedule, anomaly event, or user) by calling `POST /v1/cycles` on agentic-ai, and stores the returned trace. |
 | Action service | The only code path that changes a setpoint. Validates the action against the **safety policy** (action catalogue, Tmin–Tmax, rate limits, max concurrent actions, kill switch), checks autonomy mode, records approval, then applies it through an `ActuationPort`: `SimulationActuator` (twin or BOPTEST) in this project, `BmsActuator` reserved for a live building. |
 | Resilience | Resilience4j per downstream service: timeouts (2 s for predictions, 30 s for scenarios), retries only for idempotent calls or calls with `Idempotency-Key`, circuit breakers, bulkheads. A failed module returns a degraded response (`"status":"degraded"`) instead of failing the page. |
-| Persistence | JPA for operational tables; JDBC for bulk time-series reads. Flyway runs all migrations on startup (`infrastructure/database/migrations`). |
+| Persistence | Spring JDBC (`JdbcClient`) with explicit SQL. Flyway runs all migrations on startup as the schema owner (`bm_owner`); the application connects as the least-privilege `bm_backend` role. Migrations live in `infrastructure/database/migrations` and are copied into the jar at build time. |
 | Jobs | `ops.job` table used as a queue (`SELECT … FOR UPDATE SKIP LOCKED`); Python workers claim jobs of their type. |
 | Events | Domain events are written to `ops.outbox` in the same transaction; a relay publishes them via PostgreSQL `LISTEN/NOTIFY` to the SSE broadcaster and to agentic-ai triggers. |
 | Observability | Correlation id (W3C `traceparent`) on every request and log line; Micrometer metrics; Actuator health groups per downstream service. |
@@ -445,7 +445,7 @@ erDiagram
   CORE_EQUIPMENT ||--o{ CORE_POINT : measures
   CORE_DATASET ||--o{ CORE_DATASET_CAPABILITY : declares
   CORE_DATASET ||--o{ CORE_DATASET_MAPPING : uses
-  CORE_DATASET ||--o{ TS_OBSERVATION : provides
+  CORE_DATASET ||--o{ CORE_POINT : defines
   CORE_POINT ||--o{ TS_OBSERVATION : records
   CORE_BUILDING ||--o{ CTX_TARIFF : priced_by
 
@@ -500,10 +500,11 @@ erDiagram
     text equipment_type
   }
   CORE_POINT {
-    uuid id PK
-    uuid building_id FK
-    uuid zone_id FK
-    uuid equipment_id FK
+    bigint id PK
+    text building_id FK
+    text zone_id FK
+    text equipment_id FK
+    text dataset_id FK
     text point_type
     text unit
     text kind
@@ -530,9 +531,8 @@ erDiagram
     text note
   }
   TS_OBSERVATION {
-    uuid point_id FK
+    bigint point_id FK
     timestamptz ts
-    uuid dataset_id FK
     float8 value
     smallint quality
   }
@@ -746,7 +746,7 @@ Source: [`04-database-er.mmd`](../diagrams/04-database-er.mmd)
 **Conventions**
 
 - UUID primary keys; `created_at` / `updated_at` in UTC; SI units in column names (`_kw`, `_kwh`, `_degc`).
-- Time series: `ts.observation` primary key `(point_id, ts, dataset_id)`, BRIN index on `ts`, monthly partitions. Large result trajectories (scenario time series) are stored as Parquet in the artefact volume and referenced by URI.
+- Time series: `ts.observation` primary key `(point_id, ts)` — each point belongs to one dataset, so the dataset is not repeated per row — BRIN index on `ts`, monthly partitions (2019-01 to 2027-12 plus a default partition). Large result trajectories (scenario time series) are stored as Parquet in the artefact volume and referenced by URI.
 - `quality` codes: 0 measured, 1 gap-filled, 2 synthetic, 3 outlier-flagged, 4 out-of-range. Modules filter on quality, which is how synthetic NEST occupancy is kept out of prediction targets.
 - **Least privilege:** each service connects with its own role: write on its schema, read on `core`, `ts`, `ctx`. `audit` grants INSERT only.
 - **Migrations:** Flyway, versioned SQL in `infrastructure/database/migrations`, applied by the backend at startup; Python services never run DDL.

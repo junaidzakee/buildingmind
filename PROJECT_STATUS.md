@@ -12,16 +12,24 @@ Last updated: 2026-12-05
 - Finding: NEST timestamps are Swiss local time with DST, not UTC; ingestion must convert (see `data/external/README.md`, Time zones).
 - **Build step 1 — contracts v1** (branch `feat/contracts-v1`): OpenAPI 3.1 for all nine APIs (`contracts/openapi/`), shared components, 9 event schemas, dataset-mapping schema, validation script (21 examples, 0 failures; negative test catches bad types, ranges, enums, duplicate operationIds, broken `$ref`s, invalid mappings), Prism mock compose file (not yet run).
 
+- **Build step 2 — backend foundation** (branch `feat/backend-foundation`):
+  - `docker-compose.yml` with PostgreSQL 16.16 and Keycloak 26.8.2 (realm, roles, frontend and dev clients), backend image pinned by digest; `.env` generator and dev-user script.
+  - Flyway migrations V1–V7: 15 schemas, 149 tables, monthly `ts.observation` partitions 2019–2027, least-privilege group roles and grants (verified: backend cannot edit audit entries or write other modules' tables).
+  - Spring Boot 4.1 modular monolith: security (Keycloak JWT, issuer + audience checks, role hierarchy), `/me`, buildings, telemetry series, datasets (upload with SHA-256, mapping validation against the contract schema, capability manifest, ingestion job), jobs, audit; RFC 9457 errors with stable codes and trace ids.
+  - Tests: 21 backend tests (Testcontainers PostgreSQL, Spring Modulith boundary check) pass; end-to-end smoke test with real Keycloak tokens: 12/12 pass; a valid token from another realm is rejected.
+
 ## Next (build order, ARCHITECTURE §13)
 
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
-2. Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.
+2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.
 4. S1 and S2, then S3 and S4, then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
 ## Open items
+
+- Backend gaps to close in later steps: `Idempotency-Key` is accepted but not yet enforced; the SSE event stream, outbox relay and module facades (forecasts, anomalies, twin, agent, experiments) come with their modules; ingestion service needs its own DB login (`bm_ingestion`) granted `bm_r_ingestion`.
 
 - Carbon: Electricity Maps free CSVs were discontinued (Mar 2026); using the UNIGE typical-year hourly Swiss CO2 file in `data/raw/carbon/` instead. Optional: apply for Electricity Maps academic access for dated hourly series.
 - Confirm licences for NEST raw data and ROBOD.

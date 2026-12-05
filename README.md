@@ -10,7 +10,7 @@ An agentic AI system for autonomous energy optimisation in smart buildings. Five
 | S4 | Data-driven digital twin and what-if simulation | `ml-services/digital-twin` |
 | S5 | Agentic AI (LangGraph) and optimisation (SciPy, PuLP) | `agentic-ai`, `ml-services/optimization` |
 
-**Status:** architecture designed, implementation not started. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+**Status:** contracts and backend foundation built; ML services next. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ## Documentation
 
@@ -21,7 +21,36 @@ An agentic AI system for autonomous energy optimisation in smart buildings. Five
 
 ## Stack
 
-React + TypeScript · Java 21 + Spring Boot 3 · Python 3.12 + FastAPI · scikit-learn, XGBoost, PyTorch · LangGraph + Claude API · SciPy, PuLP · PostgreSQL 16 · Keycloak · Docker Compose
+React + TypeScript · Java 21 + Spring Boot 4.1 · Python 3.12 + FastAPI · scikit-learn, XGBoost, PyTorch · LangGraph + Claude API · SciPy, PuLP · PostgreSQL 16 · Keycloak · Docker Compose
+
+## Run locally
+
+Needs Docker Desktop, Java 21, Maven 3.9 and Python 3 (for scripts).
+
+```bash
+./infrastructure/scripts/init-env.sh
+```
+
+```bash
+docker compose up -d postgres keycloak
+```
+
+```bash
+./infrastructure/scripts/create-dev-users.sh
+```
+
+```bash
+docker compose --profile app up -d --build backend
+```
+
+```bash
+./tests/e2e/smoke-backend.sh
+```
+
+- `init-env.sh` writes `.env` with random local passwords (git-ignored).
+- `create-dev-users.sh` creates the users `viewer`, `researcher`, `operator`, `admin` (one per role) with the password `BM_DEV_USER_PASSWORD` from `.env`.
+- API: `http://localhost:8080/api/v1` · Keycloak: `http://localhost:8081` (admin user `admin`, password `KEYCLOAK_ADMIN_PASSWORD` in `.env`).
+- Backend tests (start their own PostgreSQL with Testcontainers): `cd backend && mvn test`.
 
 ## Repository layout
 

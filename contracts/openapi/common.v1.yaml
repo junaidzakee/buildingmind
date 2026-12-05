@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind common components
-  version: 1.0.0
+  version: 1.0.1
   description: |
     Shared schemas, parameters, responses, security schemes and path items used by
     every BuildingMind service contract. Referenced from the other files as
@@ -308,7 +308,9 @@ components:
           items: { type: [number, 'null'] }
         quality:
           type: array
-          items: { $ref: '#/components/schemas/Quality' }
+          description: Quality code per value; null where the bucket has no observations (value is null too).
+          items:
+            oneOf: [ { $ref: '#/components/schemas/Quality' }, { type: 'null' } ]
 
     PointType:
       type: string
