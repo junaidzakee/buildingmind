@@ -1,5 +1,7 @@
 # Data and artefacts (large, licensed separately)
 data/raw/
+data/derived/
+data/uploads/
 data/external/*
 !data/external/README.md
 artifacts/
@@ -14,6 +16,7 @@ artifacts/
 __pycache__/
 *.py[cod]
 .venv/
+.venv-*/
 .pytest_cache/
 .mypy_cache/
 
@@ -30,3 +33,4 @@ dist/
 .idea/
 .vscode/
 .DS_Store
+*.egg-info/

@@ -21,5 +21,7 @@ KEYCLOAK_DB_PASSWORD=$(rand)
 KEYCLOAK_ADMIN_PASSWORD=$(rand)
 # Password shared by the local test users created by create-dev-users.sh
 BM_DEV_USER_PASSWORD=$(rand)
+# Database logins of the Python services
+BM_INGESTION_DB_PASSWORD=$(rand)
 EOF
 echo "Created .env (permissions 600)."

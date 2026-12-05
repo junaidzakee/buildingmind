@@ -48,12 +48,17 @@ req "$RESEARCHER" POST /datasets -F "metadata={\"id\":\"$RUN_ID\",\"name\":\"Smo
 check "register with file" 201 "$STATUS"; rm -f /tmp/bm_smoke.csv
 python3 - "$RUN_ID" > /tmp/bm_smoke_mapping.json <<'EOF'
 import json, sys, re
-src = open("contracts/dataset-mappings/nest-solace.example.yaml").read()
+src = open("contracts/dataset-mappings/nest-solace.yaml").read()
 try:
     import yaml; m = yaml.safe_load(src)
 except ImportError:
     sys.exit("PyYAML needed: python3 -m pip install pyyaml")
 m["dataset"]["id"] = sys.argv[1]
+# Never ingest real data from a smoke test: own building, and a file that does not exist.
+m["building"] = {"id": "b-" + sys.argv[1], "name": "Smoke test", "timezone": "UTC"}
+m["zones"] = [{"id": "z-" + sys.argv[1], "code": "smoke"}]
+m["points"] = [dict(p, zone="z-" + sys.argv[1]) if p.get("zone") else p for p in m["points"]]
+m["adapter"]["files"] = "data/raw/does-not-exist-" + sys.argv[1] + ".csv"
 print(json.dumps(m))
 EOF
 req "$RESEARCHER" PUT "/datasets/$RUN_ID/mapping" -H 'Content-Type: application/json' --data-binary @/tmp/bm_smoke_mapping.json

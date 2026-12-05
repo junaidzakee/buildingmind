@@ -1,0 +1,123 @@
+# LBNL fault-detection data, fan-coil unit: 1 fault-free + 48 fault runs, 1-min, simulated year 2018.
+# Each run -> Parquet (canonical columns, SI units, 15-min means) under data/derived/lbnl-fdd-fcu/runs/ + core.dataset_run.
+# Unmapped (units undocumented): FCU_SPD, FCU_WAT, FAN_CTRL and the *_DM demand signals.
+
+dataset:
+  id: lbnl-fdd-fcu
+  name: LBNL FDD Datasets, fan coil unit (simulated)
+  source: https://doi.org/10.25984/1881324
+  licence: CC-BY-4.0
+  timezone: UTC
+adapter:
+  type: scenario_runs
+  files: data/external/lbnl_fdd_fcu/LBNL_FDD_Data_Sets_FCU.zip
+  member_glob: LBNL_FDD_Dataset_FCU/*.csv
+  label_from: ^FCU_(?P<label>.+?)(?:_(?P<severity>[+-]?\d+(?:C|%)?|Minor|Moderate|Severe))?\.csv$
+  fault_free_label: FaultFree
+  timestamp_column: Datetime
+  timestamp_format: '%m/%d/%Y %H:%M'
+points:
+- column: RM_TEMP
+  point_type: zone_air_temperature
+  unit: degF
+  kind: sensor
+- column: RMCLGSPT
+  point_type: zone_cooling_setpoint
+  unit: degF
+  kind: sensor
+- column: RMHTGSPT
+  point_type: zone_heating_setpoint
+  unit: degF
+  kind: sensor
+- column: FCU_MAT
+  point_type: mixed_air_temperature
+  unit: degF
+  kind: sensor
+- column: FCU_DAT
+  point_type: supply_air_temperature
+  unit: degF
+  kind: sensor
+- column: FCU_RAT
+  point_type: return_air_temperature
+  unit: degF
+  kind: sensor
+- column: FCU_CVLV
+  point_type: cooling_valve_position
+  unit: '1'
+  kind: sensor
+- column: FCU_HVLV
+  point_type: heating_valve_position
+  unit: '1'
+  kind: sensor
+- column: FCU_DMPR
+  point_type: damper_position
+  unit: '1'
+  kind: sensor
+- column: FCU_CLG_GPM
+  point_type: chilled_water_flow
+  unit: GPM
+  kind: sensor
+- column: FCU_CLG_EWT
+  point_type: chilled_water_supply_temperature
+  unit: degF
+  kind: sensor
+- column: FCU_CLG_RWT
+  point_type: chilled_water_return_temperature
+  unit: degF
+  kind: sensor
+- column: FCU_HTG_GPM
+  point_type: hot_water_flow
+  unit: GPM
+  kind: sensor
+- column: FCU_HTG_EWT
+  point_type: hot_water_supply_temperature
+  unit: degF
+  kind: sensor
+- column: FCU_HTG_RWT
+  point_type: hot_water_return_temperature
+  unit: degF
+  kind: sensor
+- column: FCU_DA_CFM
+  point_type: supply_air_flow
+  unit: CFM
+  kind: sensor
+- column: FCU_OA_CFM
+  point_type: outdoor_air_flow
+  unit: CFM
+  kind: sensor
+- column: FCU_OAT
+  point_type: outdoor_temperature
+  unit: degF
+  kind: sensor
+- column: FCU_MA_HUMD
+  point_type: mixed_air_humidity
+  unit: '%'
+  kind: sensor
+- column: FCU_OA_HUMD
+  point_type: outdoor_humidity
+  unit: '%'
+  kind: sensor
+- column: FCU_DA_HUMD
+  point_type: supply_air_humidity
+  unit: '%'
+  kind: sensor
+- column: FCU_RA_HUMD
+  point_type: return_air_humidity
+  unit: '%'
+  kind: sensor
+- column: FCU_CTRL
+  point_type: equipment_mode
+  unit: '1'
+  kind: sensor
+resample:
+  step_min: 15
+  aggregation:
+    default: mean
+    equipment_mode: last
+capabilities:
+  fault_labels: MEASURED
+  zone_air_temperature: MEASURED
+  zone_setpoint: MEASURED
+  valve_position: MEASURED
+  outdoor_temperature: MEASURED
+  outdoor_humidity: MEASURED

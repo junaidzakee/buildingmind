@@ -10,7 +10,7 @@ An agentic AI system for autonomous energy optimisation in smart buildings. Five
 | S4 | Data-driven digital twin and what-if simulation | `ml-services/digital-twin` |
 | S5 | Agentic AI (LangGraph) and optimisation (SciPy, PuLP) | `agentic-ai`, `ml-services/optimization` |
 
-**Status:** contracts and backend foundation built; ML services next. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+**Status:** contracts, backend foundation and data ingestion built; all datasets loaded. Forecasting (S1) and occupancy/comfort (S2) next. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ## Documentation
 
@@ -46,6 +46,26 @@ docker compose --profile app up -d --build backend
 ```bash
 ./tests/e2e/smoke-backend.sh
 ```
+
+Load the datasets (expects `data/raw/` and `data/external/`, see `data/external/README.md`):
+
+```bash
+./infrastructure/scripts/create-service-logins.sh
+```
+
+```bash
+python3 -m venv ml-services/.venv && ml-services/.venv/bin/pip install -e ml-services/common -e "ml-services/data-ingestion[test]"
+```
+
+```bash
+ml-services/.venv/bin/python infrastructure/scripts/load_datasets.py
+```
+
+```bash
+./infrastructure/scripts/run-ingestion-worker.sh --drain
+```
+
+The worker can also run in Docker: `docker compose --profile ml up -d --build`.
 
 - `init-env.sh` writes `.env` with random local passwords (git-ignored).
 - `create-dev-users.sh` creates the users `viewer`, `researcher`, `operator`, `admin` (one per role) with the password `BM_DEV_USER_PASSWORD` from `.env`.

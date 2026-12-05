@@ -1,0 +1,56 @@
+# Open-Meteo hourly ERA5 reanalysis for the NEST site, attached to b-umar.
+# Hourly values are placed at their hour; 15-min buckets between hours stay empty (no interpolation at ingestion).
+# Outdoor temperature and irradiance are not mapped: NEST measures them on site.
+
+dataset:
+  id: openmeteo-umar
+  name: Open-Meteo ERA5 weather, Duebendorf (NEST UMAR unit)
+  source: https://archive-api.open-meteo.com/v1/archive
+  licence: Open-Meteo free tier (non-commercial)
+  timezone: UTC
+adapter:
+  type: wide_csv
+  files: data/raw/weather/openmeteo_duebendorf_2019-07_2023-06.csv
+  skip_rows: 3
+  timestamp_column: time
+  timestamp_format: '%Y-%m-%dT%H:%M'
+  ignore_columns_matching:
+  - ^temperature_2m
+  - ^shortwave_radiation
+building:
+  id: b-umar
+  name: NEST UMAR unit
+  timezone: Europe/Zurich
+points:
+- column: relative_humidity_2m (%)
+  point_type: outdoor_humidity
+  unit: '%'
+  kind: sensor
+- column: dew_point_2m (°C)
+  point_type: dew_point_temperature
+  unit: °C
+  kind: sensor
+- column: cloud_cover (%)
+  point_type: cloud_cover
+  unit: '%'
+  kind: sensor
+- column: wind_speed_10m (km/h)
+  point_type: wind_speed
+  unit: km/h
+  kind: sensor
+resample:
+  step_min: 15
+  aggregation:
+    default: last
+split:
+  train:
+    start: '2019-07-01T00:00:00Z'
+    end: '2021-07-01T00:00:00Z'
+  validation:
+    start: '2021-07-01T00:00:00Z'
+    end: '2022-07-01T00:00:00Z'
+  test:
+    start: '2022-07-01T00:00:00Z'
+    end: '2023-07-01T00:00:00Z'
+capabilities:
+  outdoor_humidity: MEASURED

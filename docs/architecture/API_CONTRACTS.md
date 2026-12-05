@@ -585,7 +585,7 @@ Each dataset is described by one mapping file in `contracts/dataset-mappings/`. 
 | `dataset` | id, name, source, licence, version, timezone of raw timestamps |
 | `adapter` | `wide_csv` · `per_entity_csv` · `long_csv` · `survey_rows` · `scenario_runs` · `api_timeseries`, with adapter options (file glob, timestamp column and format, delimiter) |
 | `building` / `zones` | Canonical topology to create or match |
-| `points` | One entry per source column: `column`, `point_type`, `unit` (source unit; converted to SI), `zone`, `kind` (`sensor`, `setpoint`, `command`, `meter`), optional `transform` (`scale`, `offset`, `sign`) |
+| `points` | One entry per source column: `column`, `point_type`, `unit` (source unit; converted to SI), `zone`, `kind` (`sensor`, `setpoint`, `command`, `meter`), optional `transform` (`scale`, `offset`, `sign`), optional `scope` (`zone` default, or `building` for columns repeated in every per-entity file, such as outdoor weather) |
 | `quality` | Rules: `column → quality code` (for example a synthetic-occupancy flag → `2`), gap-fill flags, plausible ranges |
 | `resample` | Target step (15 min), aggregation per point type (`mean`, `sum`, `last`) |
 | `split` | Train / validation / test ranges, so every module uses the same split |

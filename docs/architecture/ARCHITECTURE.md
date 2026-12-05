@@ -244,20 +244,22 @@ All Python services share one template and one library, so each module only writ
 
 ```text
 ml-services/<module>/
-  app/
-    main.py            FastAPI app factory: envelope endpoints, auth, routers
-    api/v1/            thin routers: validate request, call service, map errors
-    contracts/         generated Pydantic models (do not edit)
+  <package>/           one importable name per service (e.g. `ingestion`), so all
+                       services can share one container in laptop mode
+    main.py            FastAPI app from bm_common.service.create_app: envelope, auth, routers
+    worker.py          job handlers for the shared worker (python -m <package>.worker)
     domain/            ports: e.g. Forecaster, Detector, SimulationBackend
     models/            algorithm plugins registered by name (sklearn, xgboost, torch)
     features/          feature builders working on canonical frames
     pipelines/         train, evaluate, backtest (run as jobs)
     inference/         model loading, caching, prediction services
     jobs/              job handlers for the shared worker
-  tests/               unit, contract (schemathesis), golden-data tests
-  Dockerfile
-  pyproject.toml
+  tests/               unit tests, Testcontainers PostgreSQL tests (as the service's own
+                       least-privilege login), contract tests
+  pyproject.toml       Dockerfile lives in infrastructure/docker/
 ```
+
+*As built in step 3:* responses are checked against `contracts/openapi` in the tests (JSON Schema validation with cross-file references) instead of through generated Pydantic models; generated models remain an option once a service has many endpoints.
 
 **Shared library `ml-services/common` (`bm_common`)**
 
@@ -285,11 +287,13 @@ ml-services/<module>/
 | `wide_csv` | One timestamp column, one column per sensor (NEST prepared and raw files) |
 | `per_entity_csv` | One file per room/zone (ROBOD) |
 | `long_csv` | Rows of (timestamp, point, value) |
-| `survey_rows` | Non-time-series records (ASHRAE DB II) into `occ.comfort_survey` |
-| `scenario_runs` | One file per labelled run (LBNL FDD) with run-level labels |
+| `survey_rows` | Non-time-series records (ASHRAE DB II) into `occ.comfort_survey`, one JSON record per row with canonical field names |
+| `scenario_runs` | One file per labelled run (LBNL FDD), read from the zip in place; each run becomes a Parquet file (canonical point types as columns, SI, UTC, 15 min) under `data/derived/<dataset>/runs/` registered in `core.dataset_run` — too large for `ts.observation` |
 | `api_timeseries` | Pulled series (Open-Meteo, Electricity Maps exports) |
 
-Each mapping declares column → point type, unit, zone, timezone, resampling rule, quality flags (for example `occupancy_is_synthetic` → `quality=SYNTHETIC`), and the capability manifest. A new dataset format needs a new mapping, and only a new adapter if its *shape* is new. Example: [`contracts/dataset-mappings/nest-solace.example.yaml`](../../contracts/dataset-mappings/nest-solace.example.yaml).
+Reference data that is not a building time series (public holidays, the UNIGE typical-year carbon intensity, ElCom tariffs) is loaded into `ctx` by `python -m ingestion.context`.
+
+Point types and their canonical units, aggregation and capability live in one registry (`bm_common.points`); a mapping may only use registered point types. Each mapping declares column → point type, unit, zone, timezone, resampling rule, quality flags (for example `occupancy_is_synthetic` → `quality=SYNTHETIC`), and the capability manifest. A new dataset format needs a new mapping, and only a new adapter if its *shape* is new. Example: [`contracts/dataset-mappings/nest-solace.yaml`](../../contracts/dataset-mappings/nest-solace.yaml).
 
 ---
 

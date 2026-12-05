@@ -17,19 +17,25 @@ Last updated: 2026-12-05
   - Flyway migrations V1–V7: 15 schemas, 149 tables, monthly `ts.observation` partitions 2019–2027, least-privilege group roles and grants (verified: backend cannot edit audit entries or write other modules' tables).
   - Spring Boot 4.1 modular monolith: security (Keycloak JWT, issuer + audience checks, role hierarchy), `/me`, buildings, telemetry series, datasets (upload with SHA-256, mapping validation against the contract schema, capability manifest, ingestion job), jobs, audit; RFC 9457 errors with stable codes and trace ids.
   - Tests: 21 backend tests (Testcontainers PostgreSQL, Spring Modulith boundary check) pass; end-to-end smoke test with real Keycloak tokens: 12/12 pass; a valid token from another realm is rejected.
+- **Build step 3 — data ingestion** (branch `feat/data-ingestion`):
+  - `ml-services/common` (`bm_common`): settings, DB access, service-token checks, service envelope, RFC 9457 errors, job worker, outbox, canonical point-type registry (63 types) with unit conversion.
+  - `ml-services/data-ingestion`: adapters `wide_csv`, `per_entity_csv`, `survey_rows`, `scenario_runs`; DST-aware time handling; quality codes; 15-min resampling; FastAPI app (contract endpoints) and job worker; `python -m ingestion.context` for holidays, carbon, tariffs; Docker image and compose profile `ml`.
+  - Migration V8 (dataset runs, ingestion grants); `bm_ingestion` login script; nine dataset mappings in `contracts/dataset-mappings/`.
+  - Real data loaded through the backend API: NEST ×3 (12.9 M readings), Open-Meteo ×3, ROBOD (123 points), ASHRAE DB II (109,033 records), LBNL (49 runs as Parquet), 45 holidays, 8,760 carbon hours, 315 tariffs.
+  - Tests: 22 ingestion tests (real PostgreSQL, run as the least-privilege login), backend 21/21, end-to-end smoke 12/12. Real-data run found and fixed three bugs (empty-bucket sums, run-id sign collision, smoke test touching real data).
 
 ## Next (build order, ARCHITECTURE §13)
 
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
-3. Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.
+3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
 4. S1 and S2, then S3 and S4, then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
 ## Open items
 
-- Backend gaps to close in later steps: `Idempotency-Key` is accepted but not yet enforced; the SSE event stream, outbox relay and module facades (forecasts, anomalies, twin, agent, experiments) come with their modules; ingestion service needs its own DB login (`bm_ingestion`) granted `bm_r_ingestion`.
+- Backend gaps to close in later steps: `Idempotency-Key` is accepted but not yet enforced; the SSE event stream, outbox relay and module facades (forecasts, anomalies, twin, agent, experiments) come with their modules; the backend does not yet call ingestion's `/v1/mappings:validate` for deep (file-level) validation — it validates against the schema and the worker re-validates before ingesting.
 
 - Carbon: Electricity Maps free CSVs were discontinued (Mar 2026); using the UNIGE typical-year hourly Swiss CO2 file in `data/raw/carbon/` instead. Optional: apply for Electricity Maps academic access for dated hourly series.
 - Confirm licences for NEST raw data and ROBOD.

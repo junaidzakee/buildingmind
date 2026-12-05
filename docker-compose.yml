@@ -89,6 +89,45 @@ services:
         condition: service_healthy
     networks: [data, edge, internal]
 
+  # --- profile ml: Python services (build step 3 on) ---------------------------
+  data-ingestion:
+    profiles: [ml]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/data-ingestion.Dockerfile
+    restart: unless-stopped
+    environment: &ingestion-env
+      BM_DB_HOST: postgres
+      BM_DB_USER: bm_ingestion
+      BM_DB_PASSWORD: ${BM_INGESTION_DB_PASSWORD:?run infrastructure/scripts/create-service-logins.sh}
+      BM_JWT_ISSUER: http://localhost:8081/realms/buildingmind
+      BM_JWT_JWKS_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/certs
+    volumes: &ingestion-volumes
+      - ./data/raw:/repo/data/raw:ro
+      - ./data/external:/repo/data/external:ro
+      - ./data/derived:/repo/data/derived
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data, internal]
+
+  ingestion-worker:
+    profiles: [ml]
+    image: buildingmind-data-ingestion
+    build:
+      context: .
+      dockerfile: infrastructure/docker/data-ingestion.Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "ingestion.worker"]
+    environment: *ingestion-env
+    volumes: *ingestion-volumes
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data]
+
 volumes:
   pgdata:
   uploads:

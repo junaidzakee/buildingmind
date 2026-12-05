@@ -31,7 +31,7 @@ class DatasetAndJobTest extends IntegrationTestBase {
     private static final String EXAMPLE_ID = "nest-solace-prepared";
 
     private static String exampleMapping() throws Exception {
-        Path yaml = Path.of("..", "contracts", "dataset-mappings", "nest-solace.example.yaml");
+        Path yaml = Path.of("..", "contracts", "dataset-mappings", "nest-solace.yaml");
         return new ObjectMapper().writeValueAsString(new YAMLMapper().readTree(yaml.toFile()));
     }
 

@@ -25,7 +25,8 @@ Guidance for Claude Code in this repository.
 - Contracts: `python contracts/scripts/validate_contracts.py` (deps in `contracts/scripts/requirements.txt`).
 - Backend: `cd backend && mvn test` (Testcontainers PostgreSQL; needs Docker). Includes the Spring Modulith boundary check.
 - Local stack: see README "Run locally"; end-to-end check `./tests/e2e/smoke-backend.sh`.
-- Python services use Python 3.12 (`.python-version`).
+- Python services use Python 3.12 (`.python-version`), one venv at `ml-services/.venv`. Tests: `cd ml-services/<service> && ../.venv/bin/python -m pytest` (Testcontainers; needs Docker).
+- Point types and canonical units: `ml-services/common/bm_common/points.py` — add a type there before using it in a mapping.
 
 ## Conventions
 

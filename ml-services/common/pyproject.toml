@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bm-common"
+version = "0.1.0"
+description = "BuildingMind shared infrastructure for Python services (no module logic)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi==0.165.1",
+  "pydantic==2.14.4",
+  "pydantic-settings==2.16.4",
+  "psycopg[binary]==3.3.9",
+  "PyJWT[crypto]==2.15.1",
+  "prometheus-client==0.26.0",
+  "pandas==3.1.2",
+  "numpy==2.5.5",
+  "PyYAML==6.0.4",
+]
+
+[tool.setuptools.packages.find]
+include = ["bm_common*"]

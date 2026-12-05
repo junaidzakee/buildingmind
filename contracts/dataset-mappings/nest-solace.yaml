@@ -1,0 +1,196 @@
+# NEST SolAce prepared file -> canonical model.
+# Swiss local time with DST, verified 2026-12-05 by solar noon (13:28 summer, 12:31 winter); files have no DST gap or repeat, so ingestion drops the non-existent spring hour and reads the ambiguous autumn hour as its first occurrence.
+# Presence sensors (praes_*) are the only real occupancy signal in NEST.
+
+dataset:
+  id: nest-solace-prepared
+  name: NEST SolAce (prepared, 15 min)
+  source: data/raw/SOLACE_ROBOD_SmartBuilding_Common_ThermalComfort_15min_plus_HVAC_targets.csv
+  derived_from: https://doi.org/10.1038/s41597-024-03292-2
+  licence: TO_CONFIRM
+  timezone: Europe/Zurich
+adapter:
+  type: wide_csv
+  files: data/raw/SOLACE_ROBOD_SmartBuilding_Common_ThermalComfort_15min_plus_HVAC_targets.csv
+  timestamp_column: time
+  timestamp_format: '%Y-%m-%d %H:%M:%S'
+  ignore_columns_matching:
+  - ^target_
+  - ^(hour|day_of_week|month|is_weekend|minute_of_day)$
+  - ^(rh|mrt|air_velocity|met|clo)_
+  - ^(filled_|n_filled_cols$|is_target_complete$|dataset_split$|occupancy_is_synthetic$)
+  - ^occupant_presence_synthetic$
+  - ^heating_cooling_power$
+building:
+  id: b-solace
+  name: NEST SolAce unit
+  timezone: Europe/Zurich
+zones:
+- id: z-solace-office
+  code: office
+  zone_type: office
+- id: z-solace-living
+  code: meeting
+  zone_type: residential_living
+  note: 'metadata: ''meeting'' is the living part'
+points:
+- column: total_active_power
+  point_type: electric_power_total
+  unit: kW
+  kind: meter
+- column: consumption_kw
+  point_type: electric_power_gross
+  unit: kW
+  kind: meter
+- column: pv_active_power
+  point_type: pv_power
+  unit: kW
+  kind: meter
+- column: heating_power
+  point_type: heating_power
+  unit: kW
+  kind: meter
+- column: cooling_power
+  point_type: cooling_power
+  unit: kW
+  kind: meter
+- column: temp_amb
+  point_type: outdoor_temperature
+  unit: degC
+  kind: sensor
+- column: irrad
+  point_type: solar_irradiance
+  unit: W/m2
+  kind: sensor
+- column: occupant_count_synthetic
+  point_type: occupancy_synthetic
+  unit: count
+  kind: sensor
+- column: temp_office
+  point_type: zone_air_temperature
+  unit: degC
+  kind: sensor
+  zone: z-solace-office
+- column: temp_meeting
+  point_type: zone_air_temperature
+  unit: degC
+  kind: sensor
+  zone: z-solace-living
+- column: setp_office
+  point_type: zone_setpoint
+  unit: degC
+  kind: setpoint
+  zone: z-solace-office
+- column: setp_meeting
+  point_type: zone_setpoint
+  unit: degC
+  kind: setpoint
+  zone: z-solace-living
+- column: y1_office
+  point_type: valve_position
+  unit: '%'
+  kind: command
+  zone: z-solace-office
+- column: y1_meeting
+  point_type: valve_position
+  unit: '%'
+  kind: command
+  zone: z-solace-living
+- column: praes_office
+  point_type: occupancy_presence
+  unit: '1'
+  kind: sensor
+  zone: z-solace-office
+- column: praes_meeting
+  point_type: occupancy_presence
+  unit: '1'
+  kind: sensor
+  zone: z-solace-living
+- column: blinds_height_F1
+  point_type: blind_position
+  unit: '%'
+  kind: command
+  zone: z-solace-office
+- column: blinds_height_F2
+  point_type: blind_position
+  unit: '%'
+  kind: command
+  zone: z-solace-office
+- column: blinds_height_F3
+  point_type: blind_position
+  unit: '%'
+  kind: command
+  zone: z-solace-office
+- column: blinds_height_F4
+  point_type: blind_position
+  unit: '%'
+  kind: command
+  zone: z-solace-office
+- column: blinds_angle_F1
+  point_type: blind_angle
+  unit: '%'
+  kind: command
+  zone: z-solace-office
+- column: blinds_angle_F2
+  point_type: blind_angle
+  unit: '%'
+  kind: command
+  zone: z-solace-office
+quality:
+  rules:
+  - when_column: filled_any
+    equals: 1
+    apply_to: all
+    quality: 1
+  - when_column: occupancy_is_synthetic
+    equals: 1
+    apply_to:
+    - occupant_count_synthetic
+    quality: 2
+  plausible_ranges:
+    zone_air_temperature:
+    - 10
+    - 35
+    zone_setpoint:
+    - 12
+    - 30
+    valve_position:
+    - 0
+    - 1
+    window_state:
+    - 0
+    - 1
+    blind_position:
+    - 0
+    - 1
+resample:
+  step_min: 15
+  aggregation:
+    default: mean
+split:
+  train:
+    start: '2019-07-01T00:00:00Z'
+    end: '2021-07-01T00:00:00Z'
+  validation:
+    start: '2021-07-01T00:00:00Z'
+    end: '2022-07-01T00:00:00Z'
+  test:
+    start: '2022-07-01T00:00:00Z'
+    end: '2023-07-01T00:00:00Z'
+capabilities:
+  electric_power_total: MEASURED
+  electric_power_gross: MEASURED
+  pv_power: MEASURED
+  heating_power: MEASURED
+  cooling_power: MEASURED
+  zone_air_temperature: MEASURED
+  zone_setpoint: MEASURED
+  valve_position: MEASURED
+  occupancy_presence: MEASURED
+  occupancy_synthetic: SYNTHETIC
+  occupancy_measured: MISSING
+  indoor_humidity: MISSING
+  lighting_power: MISSING
+  blind_position: MEASURED
+  outdoor_temperature: MEASURED
+  solar_irradiance: MEASURED

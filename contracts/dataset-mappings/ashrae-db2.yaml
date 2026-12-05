@@ -1,0 +1,98 @@
+# ASHRAE Global Thermal Comfort Database II v2.1.0: 109,033 occupant records -> occ.comfort_survey.
+# point_type is the record field name; units are recorded for reference (survey fields are not canonical point types).
+
+dataset:
+  id: ashrae-db2
+  name: ASHRAE Global Thermal Comfort Database II
+  source: https://doi.org/10.6078/D1F671
+  licence: CC0-1.0
+  version: v2.1.0
+  timezone: UTC
+adapter:
+  type: survey_rows
+  files: data/external/ashrae_db2/db_measurements_v2.1.0.csv.gz
+points:
+- column: record_id
+  point_type: record_id
+  unit: text
+  kind: sensor
+- column: building_id
+  point_type: source_building_id
+  unit: text
+  kind: sensor
+- column: season
+  point_type: season
+  unit: text
+  kind: sensor
+- column: ta
+  point_type: air_temperature_degc
+  unit: degC
+  kind: sensor
+- column: tr
+  point_type: radiant_temperature_degc
+  unit: degC
+  kind: sensor
+- column: top
+  point_type: operative_temperature_degc
+  unit: degC
+  kind: sensor
+- column: rh
+  point_type: relative_humidity_pct
+  unit: '%'
+  kind: sensor
+- column: vel
+  point_type: air_velocity_mps
+  unit: m/s
+  kind: sensor
+- column: met
+  point_type: met
+  unit: met
+  kind: sensor
+- column: clo
+  point_type: clo
+  unit: clo
+  kind: sensor
+- column: thermal_sensation
+  point_type: thermal_sensation
+  unit: '1'
+  kind: sensor
+- column: thermal_acceptability
+  point_type: thermal_acceptability
+  unit: '1'
+  kind: sensor
+- column: thermal_preference
+  point_type: thermal_preference
+  unit: text
+  kind: sensor
+- column: thermal_comfort
+  point_type: thermal_comfort
+  unit: '1'
+  kind: sensor
+- column: t_out
+  point_type: outdoor_temperature_degc
+  unit: degC
+  kind: sensor
+- column: rh_out
+  point_type: outdoor_humidity_pct
+  unit: '%'
+  kind: sensor
+- column: pmv
+  point_type: pmv
+  unit: '1'
+  kind: sensor
+- column: ppd
+  point_type: ppd
+  unit: '%'
+  kind: sensor
+- column: age
+  point_type: age
+  unit: '1'
+  kind: sensor
+- column: gender
+  point_type: gender
+  unit: text
+  kind: sensor
+resample:
+  step_min: 15
+capabilities:
+  comfort_votes: MEASURED

@@ -1,0 +1,228 @@
+# ROBOD (NUS SDE4, Singapore): one file per room, 5-min data, timestamps carry +08:00.
+# Energy columns are kWh per 5-min interval and become average power in kW.
+# Outdoor weather repeats in every room file and is stored once per building (scope: building).
+# Air-handling (ahu_*, coil, damper, filter, supply air) columns exist only in some room files; missing ones are skipped per room.
+# cooling_coil_valve_command is left unmapped (duplicate of the measured position).
+# occupancy_count is resampled with max (peak people in the 15 min); the split is by date across all rooms.
+
+dataset:
+  id: robod
+  name: ROBOD, Room-level Occupancy and Building Operation Dataset
+  source: https://doi.org/10.6084/m9.figshare.19234530.v7
+  licence: TO_CONFIRM
+  version: figshare v7
+  timezone: Asia/Singapore
+adapter:
+  type: per_entity_csv
+  files: data/external/robod/combined_Room*.csv
+  entity_from: combined_(Room\d)\.csv
+  entity_zones:
+    Room1: z-robod-room1
+    Room2: z-robod-room2
+    Room3: z-robod-room3
+    Room4: z-robod-room4
+    Room5: z-robod-room5
+  timestamp_column: timestamp
+building:
+  id: b-robod
+  name: NUS SDE4 (ROBOD)
+  timezone: Asia/Singapore
+zones:
+- id: z-robod-room1
+  code: room1
+  zone_type: lecture_room
+- id: z-robod-room2
+  code: room2
+  zone_type: lecture_room
+- id: z-robod-room3
+  code: room3
+  zone_type: office
+- id: z-robod-room4
+  code: room4
+  zone_type: office
+- id: z-robod-room5
+  code: room5
+  zone_type: library
+points:
+- column: occupant_count [number]
+  point_type: occupancy_count
+  unit: number
+  kind: sensor
+- column: occupant_presence [binary]
+  point_type: occupancy_presence
+  unit: binary
+  kind: sensor
+- column: air_temperature [Celsius]
+  point_type: zone_air_temperature
+  unit: Celsius
+  kind: sensor
+- column: temp_setpoint [Celsius]
+  point_type: zone_setpoint
+  unit: Celsius
+  kind: setpoint
+- column: indoor_relative_humidity [%]
+  point_type: indoor_humidity
+  unit: '%'
+  kind: sensor
+- column: indoor_co2 [ppm]
+  point_type: co2
+  unit: ppm
+  kind: sensor
+- column: voc [ppb]
+  point_type: voc
+  unit: ppb
+  kind: sensor
+- column: pm2.5 [mu_g/m3]
+  point_type: pm25
+  unit: mu_g/m3
+  kind: sensor
+- column: illuminance [lux]
+  point_type: illuminance
+  unit: lux
+  kind: sensor
+- column: sound_pressure_level [dba]
+  point_type: sound_pressure_level
+  unit: dba
+  kind: sensor
+- column: wifi_connected_devices [number]
+  point_type: wifi_connected_devices
+  unit: number
+  kind: sensor
+- column: lighting_energy [kWh]
+  point_type: lighting_power
+  unit: kWh/5min
+  kind: meter
+- column: plug_load_energy [kWh]
+  point_type: plug_power
+  unit: kWh/5min
+  kind: meter
+- column: ceiling_fan_energy [kWh]
+  point_type: fan_power
+  unit: kWh/5min
+  kind: meter
+- column: fcu_fan_energy [kWh]
+  point_type: fan_power
+  unit: kWh/5min
+  kind: meter
+- column: chilled_water_energy [kWh]
+  point_type: cooling_power
+  unit: kWh/5min
+  kind: meter
+- column: fcu_fan_speed [Hz]
+  point_type: fan_speed
+  unit: Hz
+  kind: sensor
+- column: supply_air_pressure [Pa]
+  point_type: supply_air_pressure
+  unit: Pa
+  kind: sensor
+- column: supply_air_temperature [Celsius]
+  point_type: supply_air_temperature
+  unit: Celsius
+  kind: sensor
+- column: dry_bulb_temp [Celsius]
+  point_type: outdoor_temperature
+  unit: Celsius
+  kind: sensor
+  scope: building
+- column: outdoor_relative_humidity [%]
+  point_type: outdoor_humidity
+  unit: '%'
+  kind: sensor
+  scope: building
+- column: global_horizontal_solar_radiation [W/m2]
+  point_type: solar_irradiance
+  unit: W/m2
+  kind: sensor
+  scope: building
+- column: wind_speed [m/s]
+  point_type: wind_speed
+  unit: m/s
+  kind: sensor
+  scope: building
+- column: wind_direction [Degree]
+  point_type: wind_direction
+  unit: Degree
+  kind: sensor
+  scope: building
+- column: baromatic_pressure [hPa]
+  point_type: barometric_pressure
+  unit: hPa
+  kind: sensor
+  scope: building
+- column: outdoor_co2 [ppm]
+  point_type: outdoor_co2
+  unit: ppm
+  kind: sensor
+  scope: building
+- column: ahu_fan_energy [kWh]
+  point_type: fan_power
+  unit: kWh/5min
+  kind: meter
+- column: ahu_fan_speed [Hz]
+  point_type: fan_speed
+  unit: Hz
+  kind: sensor
+- column: cooling_coil_valve_position [%]
+  point_type: cooling_valve_position
+  unit: '%'
+  kind: sensor
+- column: damper_position [%]
+  point_type: damper_position
+  unit: '%'
+  kind: sensor
+- column: offcoil_air_temp [Celsius]
+  point_type: supply_air_temperature
+  unit: Celsius
+  kind: sensor
+- column: offcoil_temp_setpoint [Celsius]
+  point_type: supply_air_temperature_setpoint
+  unit: Celsius
+  kind: setpoint
+- column: pressure_across_filter [Pa]
+  point_type: filter_pressure_drop
+  unit: Pa
+  kind: sensor
+- column: supply_air_flow [CMH]
+  point_type: supply_air_flow
+  unit: CMH
+  kind: sensor
+- column: supply_air_humidity [%]
+  point_type: supply_air_humidity
+  unit: '%'
+  kind: sensor
+quality:
+  plausible_ranges:
+    zone_air_temperature:
+    - 10
+    - 40
+    occupancy_count:
+    - 0
+    - 200
+resample:
+  step_min: 15
+  aggregation:
+    default: mean
+    occupancy_count: max
+split:
+  train:
+    start: '2021-09-07T00:00:00Z'
+    end: '2021-11-15T00:00:00Z'
+  validation:
+    start: '2021-11-15T00:00:00Z'
+    end: '2021-12-01T00:00:00Z'
+  test:
+    start: '2021-12-01T00:00:00Z'
+    end: '2021-12-24T00:00:00Z'
+capabilities:
+  occupancy_measured: MEASURED
+  occupancy_presence: MEASURED
+  zone_air_temperature: MEASURED
+  zone_setpoint: MEASURED
+  indoor_humidity: MEASURED
+  co2: MEASURED
+  lighting_power: MEASURED
+  cooling_power: MEASURED
+  outdoor_temperature: MEASURED
+  outdoor_humidity: MEASURED
+  solar_irradiance: MEASURED
