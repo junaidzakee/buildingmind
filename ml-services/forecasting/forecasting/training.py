@@ -15,47 +15,64 @@ from psycopg.types.json import Jsonb
 from bm_common import db
 from bm_common.metrics import regression_report
 from bm_common.problems import ApiError
-from forecasting import CONTEXT_SETS, HORIZONS, TARGETS, algorithms, features, registry
-from forecasting.data import LOOKAHEAD, LOOKBACK, building_info, load_frame, window
+from forecasting import CONTEXT_SETS, HORIZONS, TARGETS, algorithms, features, intervals, registry, validation
+from forecasting.data import LOOKAHEAD, LOOKBACK, building_info, load_frame, target_quality, window
 
 log = logging.getLogger("bm.forecasting")
 Progress = Callable[[float, str], None]
 
 
-def _spec(payload: dict[str, Any]) -> dict[str, Any]:
-    config = dict(payload.get("config") or {})
-    spec = {
-        "building_id": payload.get("building_id"),
-        "algorithm": payload.get("algorithm"),
-        "target": config.pop("target", "electric_power_total"),
-        "context_set": config.pop("context_set", "ENERGY_WEATHER_OCCUPANCY"),
-        "horizons": [int(h) for h in config.pop("horizons", HORIZONS)],
-        "hyper": config,
-    }
-    errors = []
-    if not spec["building_id"]:
-        errors.append({"field": "building_id", "message": "required"})
-    if spec["algorithm"] not in algorithms.ALGORITHMS:
+SPLITS = {"default": "validation", "validation": "validation", "test": "test"}
+
+
+def _spec(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ApiError("VALIDATION_FAILED", "Training request must be a JSON object")
+    errors: validation.Errors = []
+    config = payload.get("config")
+    if config is None:
+        config = {}
+    elif not isinstance(config, dict):
+        errors.append({"field": "config", "message": "must be an object"})
+        config = {}
+    config = dict(config)
+    building_id, algorithm = payload.get("building_id"), payload.get("algorithm")
+    if not isinstance(building_id, str) or not building_id:
+        errors.append({"field": "building_id", "message": "required string"})
+    if not isinstance(algorithm, str) or algorithm not in algorithms.ALGORITHMS:
         errors.append({"field": "algorithm", "message": f"one of {list(algorithms.ALGORITHMS)}"})
-    if spec["target"] not in TARGETS:
+        algorithm = None
+    target = config.pop("target", "electric_power_total")
+    if not isinstance(target, str) or target not in TARGETS:
         errors.append({"field": "config.target", "message": f"one of {list(TARGETS)}"})
-    if spec["context_set"] not in CONTEXT_SETS:
+    context_set = config.pop("context_set", "ENERGY_WEATHER_OCCUPANCY")
+    if not isinstance(context_set, str) or context_set not in CONTEXT_SETS:
         errors.append({"field": "config.context_set", "message": f"one of {list(CONTEXT_SETS)}"})
-    if not spec["horizons"] or any(h not in HORIZONS for h in spec["horizons"]):
-        errors.append({"field": "config.horizons", "message": f"subset of {list(HORIZONS)}"})
-    if errors:
-        raise ApiError("VALIDATION_FAILED", "Invalid training request", errors=errors)
-    return spec
+    horizons = validation.int_list(config.pop("horizons", list(HORIZONS)), "config.horizons", HORIZONS, errors)
+    if algorithm:
+        allowed = algorithms.HYPERPARAMETERS[algorithm]
+        for key, value in config.items():
+            if key not in allowed:
+                errors.append({"field": f"config.{key}", "message": f"unknown for {algorithm}; allowed: {sorted(allowed)}"})
+            else:
+                integer, low, high = allowed[key]
+                validation.number(value, f"config.{key}", errors, integer=integer, low=low, high=high)
+    validation.raise_if(errors, "Invalid training request")
+    return {"building_id": building_id, "algorithm": algorithm, "target": target, "context_set": context_set,
+            "horizons": horizons, "hyper": config}
 
 
-def _rows(fs: features.FeatureSet, start: pd.Timestamp, end: pd.Timestamp, require_y: bool = True):
-    mask = (fs.X.index >= start) & (fs.X.index < end)
-    if require_y:
-        mask &= fs.y.notna().to_numpy()
+def _rows(fs: features.FeatureSet, start: pd.Timestamp, end: pd.Timestamp, horizon_min: int):
+    """Rows whose issue time AND label time (issue + horizon) both fall inside [start, end):
+    no label crosses into the next split (purge at split boundaries)."""
+    mask = ((fs.X.index >= start) & (fs.X.index + pd.Timedelta(minutes=horizon_min) < end)
+            & fs.y.notna().to_numpy())
     return fs.X[mask], fs.y[mask], fs.naive[mask]
 
 
 def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress | None = None) -> dict[str, Any]:
+    """Fits on the training split only; the validation split scores the model (model selection)
+    and calibrates the static interval. The test split is not read here."""
     spec = _spec(payload)
     report = progress or (lambda f, m: None)
     started = time.time()
@@ -63,31 +80,33 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
         info = building_info(conn, spec["building_id"], spec["target"])
         tr_start, tr_end = window(info.split, "train")
         va_start, va_end = window(info.split, "validation")
-        frame = load_frame(conn, spec["building_id"], (tr_start - LOOKBACK).to_pydatetime(),
-                           (va_end + LOOKAHEAD).to_pydatetime())
+        frame = load_frame(conn, spec["building_id"], (tr_start - LOOKBACK).to_pydatetime(), va_end.to_pydatetime())
     report(0.1, f"loaded {len(frame)} rows x {frame.shape[1]} series")
 
     bundle: dict[str, Any] = {"spec": spec, "models": {}, "columns": {}, "residual_q": {}, "residual_std": {},
-                              "timezone": info.timezone}
+                              "timezone": info.timezone, "fit_end": tr_end,
+                              "interval": {"method": "rolling", "days": intervals.ROLLING_DAYS, "level": intervals.LEVEL}}
     metrics: dict[str, Any] = {"target": spec["target"]}
     source, assumptions = None, []
     for i, h in enumerate(spec["horizons"], 1):
         fs = features.build(frame, spec["target"], h, spec["context_set"], info.timezone, info.holidays)
         source, assumptions = fs.occupancy_source, fs.assumptions
-        X, y, _ = _rows(fs, tr_start, tr_end)
-        Xv, yv, nv = _rows(fs, va_start, va_end)
+        X, y, _ = _rows(fs, tr_start, tr_end, h)
+        Xv, yv, nv = _rows(fs, va_start, va_end, h)
         if len(X) < 1000 or len(Xv) < 100:
             raise ApiError("VALIDATION_FAILED", f"too little data for horizon {h} min: {len(X)} train, {len(Xv)} validation rows")
-        model = algorithms.fit(spec["algorithm"], X, y, Xv, yv, spec["hyper"])
+        model, fit_info = algorithms.fit(spec["algorithm"], X, y, spec["hyper"], h)
         pred = model.predict(Xv)
         resid = yv.to_numpy() - pred
         bundle["models"][h] = model
         bundle["columns"][h] = list(X.columns)
-        bundle["residual_q"][h] = (float(np.quantile(resid, 0.05)), float(np.quantile(resid, 0.95)))
+        bundle["residual_q"][h] = (float(np.quantile(resid, intervals.Q_LOW)), float(np.quantile(resid, intervals.Q_HIGH)))
         bundle["residual_std"][h] = float(np.std(resid))
         for k, v in regression_report(yv, pred, nv).items():
             if isinstance(v, (int, float)):
                 metrics[f"val_h{h}_{k}"] = v
+        for k, v in fit_info.items():
+            metrics[f"fit_h{h}_{k}"] = v
         report(0.1 + 0.8 * i / len(spec["horizons"]), f"h={h} min val MAE {metrics.get(f'val_h{h}_mae')}")
 
     metrics["train_seconds"] = round(time.time() - started, 1)
@@ -103,8 +122,44 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
     return registry.summary(row)
 
 
+def check_evaluate(model_ids: Any, split: Any) -> str:
+    errors: validation.Errors = []
+    if not isinstance(model_ids, list) or not model_ids or not all(isinstance(m, str) and m for m in model_ids):
+        errors.append({"field": "model_ids", "message": "non-empty list of model ids"})
+    if not isinstance(split, str) or split not in SPLITS:
+        errors.append({"field": "split", "message": f"one of {list(SPLITS)}"})
+    validation.raise_if(errors)
+    return SPLITS[split]
+
+
+def _interval_scores(name: str, h: int, model, columns: list[str], fs: features.FeatureSet, bundle: dict[str, Any],
+                     start: pd.Timestamp, end: pd.Timestamp, quality: pd.Series) -> dict[str, float]:
+    """Coverage of the served interval (rolling, static fallback) and of the static one, on the
+    split's purged rows. Reported on every row: gap-filled targets are included, and also scored
+    separately; nothing is dropped to raise coverage."""
+    have = fs.y.notna().to_numpy()
+    pred = pd.Series(model.predict(fs.X.loc[have, columns]), index=fs.X.index[have])
+    resid = (fs.y[have] - pred).reindex(fs.X.index)
+    lo, hi = intervals.rolling(resid, h, bundle["fit_end"])
+    lo, hi, is_rolling = intervals.with_fallback(lo, hi, bundle["residual_q"][h])
+    rows = (fs.X.index >= start) & (fs.X.index + pd.Timedelta(minutes=h) < end) & have
+    r, lo, hi, is_rolling = resid[rows], lo[rows], hi[rows], is_rolling[rows]
+    s_lo, s_hi = bundle["residual_q"][h]
+    inside = (r >= lo) & (r <= hi)
+    measured = (quality.reindex(r.index + pd.Timedelta(minutes=h)).to_numpy() == 0)
+    p = f"{name}_h{h}_"
+    return {p + "coverage": float(inside.mean()), p + "coverage_measured": float(inside[measured].mean()),
+            p + "coverage_static": float(((r >= s_lo) & (r <= s_hi)).mean()),
+            p + "coverage_static_measured": float(((r >= s_lo) & (r <= s_hi))[measured].mean()),
+            p + "interval_width": float((hi - lo).mean()), p + "interval_width_static": float(s_hi - s_lo),
+            p + "rolling_share": float(is_rolling.mean()), p + "gap_filled_share": float(1 - measured.mean())}
+
+
 def evaluate(model_ids: list[str], split: str = "test", progress: Progress | None = None) -> dict[str, Any]:
-    """Scores existing models on a split and stores the metrics on the model (prefix '<split>_')."""
+    """Scores existing models on a split and stores the metrics on the model (prefix '<split>_').
+    On the test split also interval coverage; on validation it would be in-sample for the static
+    interval, so it is not reported there."""
+    name = check_evaluate(model_ids, split)
     report = progress or (lambda f, m: None)
     results = []
     for i, model_id in enumerate(model_ids, 1):
@@ -113,17 +168,21 @@ def evaluate(model_ids: list[str], split: str = "test", progress: Progress | Non
             bundle = registry.load(row)
             spec = bundle["spec"]
             info = building_info(conn, spec["building_id"], spec["target"])
-            name = "validation" if split in ("default", "validation") else split
             start, end = window(info.split, name)
-            frame = load_frame(conn, spec["building_id"], (start - LOOKBACK).to_pydatetime(), (end + LOOKAHEAD).to_pydatetime())
+            first = start - intervals.history_days(max(bundle["models"])) - LOOKBACK
+            frame = load_frame(conn, spec["building_id"], first.to_pydatetime(), end.to_pydatetime())
+            quality = target_quality(conn, spec["building_id"], spec["target"], start.to_pydatetime(),
+                                     (end + LOOKAHEAD).to_pydatetime())
         scores: dict[str, Any] = {}
         for h, model in bundle["models"].items():
             fs = features.build(frame, spec["target"], h, spec["context_set"], info.timezone, info.holidays)
-            X, y, naive = _rows(fs, start, end)
+            X, y, naive = _rows(fs, start, end, h)
             pred = model.predict(X[bundle["columns"][h]])
             for k, v in regression_report(y, pred, naive).items():
                 if isinstance(v, (int, float)):
                     scores[f"{name}_h{h}_{k}"] = v
+            if name == "test" and "fit_end" in bundle:
+                scores.update(_interval_scores(name, h, model, bundle["columns"][h], fs, bundle, start, end, quality))
         with db.connect() as conn:
             conn.execute("UPDATE ml.model SET metrics = metrics || %s WHERE id = %s", (Jsonb(scores), model_id))
         results.append({"model_id": model_id, "split": name, "metrics": scores})

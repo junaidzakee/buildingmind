@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-05
+Last updated: 2026-12-06
 
 ## Done
 
@@ -28,14 +28,28 @@ Last updated: 2026-12-05
   - Assumptions: observed weather at the target time stands in for a weather forecast; synthetic occupancy is used only as a known schedule input.
   - `bm_common.metrics` (MAE, RMSE, MAPE excluding near-zero loads, sMAPE, MASE, CV(RMSE), R²); migration V9 (ML services queue jobs); `bm_forecasting` login; `run-ml.sh`.
   - Real data: context ablation on SolAce gross power, 3 algorithms x 3 contexts, validated and tested (36 horizon models, metrics in `ml.model`); best on validation (random forest, full context) is ACTIVE for `b-solace`.
-  - Tests: 12 forecasting tests (real PostgreSQL, least-privilege login, contract checks, tampered-artefact refusal, fresh-process startup); ingestion 22/22. Fixed a startup crash in `bm_common` logging that only appeared outside pytest.
+  - Independent review fixes (service 0.2.0), retrained and re-evaluated on 2026-12-06; method and all numbers in [`docs/research/S1_FORECASTING.md`](docs/research/S1_FORECASTING.md):
+    - H1: every malformed input is a 400 with the field (times need a UTC offset; types, horizons, hyperparameters, splits checked); unknown building is 404.
+    - H2: XGBoost early-stops on the last 15% of the training split (purged, 1-day embargo) and is refit on the full training split; the validation year is used only for selection and calibration, the test year only for final scoring. Labels never cross split boundaries.
+    - H3: the ~79% day-ahead coverage came from in-sample calibration plus a higher, more variable test-year load (not from missing data, DST or boundaries). Served intervals are now rolling 56-day residual quantiles (past data only), chosen on validation: test day-ahead coverage 88–89% (static 78–80%), but 61–78% wider. Coverage is stored on all rows and on measured targets only.
+    - Day-ahead, XGBoost now stops at 8–9 trees and is the weakest model on validation; linear is the most accurate on test; no model beats seasonal naive by much day-ahead (MASE 0.90–1.00).
+  - Tests: 58 forecasting tests (real PostgreSQL, least-privilege login, contract checks, malformed-input, leakage and interval-causality regressions, tampered-artefact refusal, fresh-process startup); ingestion 22/22, backend 21/21, smoke 12/12, contracts 0 failures.
+
+### S1 limitations still open
+
+- Observed weather stands in for a weather forecast (weather results are an upper bound).
+- 4.7% of test targets are gap-filled; scored, and reported separately for coverage.
+- One ACTIVE model per building regardless of target.
+- Single split and seed; small differences between models are not shown to be significant.
+- Rolling intervals need 28 days of post-training history (static before that); lower bounds can go below zero.
+- Not built yet: deep models (LSTM, GRU, CNN-LSTM, Transformer), DFAB/UMAR ablation, service-account tokens for backend calls, CI.
 
 ## Next (build order, ARCHITECTURE §13)
 
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. ~~S1~~ (done) and S2, then S3 and S4, then optimisation. S1 open: deep models (LSTM, GRU, CNN-LSTM, Transformer), ablation on DFAB/UMAR, service-account tokens so the backend can call it.
+4. ~~S1~~ (done; open items under "S1 limitations still open") and S2, then S3 and S4, then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
@@ -46,4 +60,4 @@ Last updated: 2026-12-05
 - Carbon: Electricity Maps free CSVs were discontinued (Mar 2026); using the UNIGE typical-year hourly Swiss CO2 file in `data/raw/carbon/` instead. Optional: apply for Electricity Maps academic access for dated hourly series.
 - Confirm licences for NEST raw data and ROBOD.
 - Claude API key for the agentic-ai service (needed from S5 onward).
-- Git: first commit `94d48bf` is on `feat/contracts-v1`; `main` has no commits yet and there is no remote.
+- Git: GitHub repository `junaidzakee/buildingmind` (remote `origin`); S1 is PR #1 (`feat/forecasting` → `main`).

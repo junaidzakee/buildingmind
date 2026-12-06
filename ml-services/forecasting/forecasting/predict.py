@@ -9,10 +9,10 @@ import pandas as pd
 
 from bm_common import db
 from bm_common.problems import ApiError
-from forecasting import CONTRACT_VERSION, SERVICE, STEP_MIN, features, registry
+from forecasting import CONTRACT_VERSION, SERVICE, STEP_MIN, features, intervals, registry
 from forecasting.data import LOOKAHEAD, LOOKBACK, building_info, load_frame
 
-INTERVAL_LEVEL = 0.9
+INTERVAL_LEVEL = intervals.LEVEL
 
 
 def _model(conn, building_id: str, target: str, context_set: str | None, model_id: str | None):
@@ -30,41 +30,69 @@ def _provenance(row: dict[str, Any]) -> dict[str, Any]:
             "contract_version": CONTRACT_VERSION}
 
 
+def _interval(bundle: dict[str, Any], h: int, fs: features.FeatureSet, issue: pd.Timestamp) -> tuple[float, float, str]:
+    """Rolling interval from residuals already observed at the issue time, else the static one."""
+    static = bundle["residual_q"][h]
+    if "fit_end" not in bundle:  # models trained before rolling intervals existed
+        return static[0], static[1], "static"
+    have = fs.y.notna().to_numpy() & (fs.X.index + pd.Timedelta(minutes=h) <= issue)
+    if not have.any():
+        return static[0], static[1], "static"
+    pred = pd.Series(bundle["models"][h].predict(fs.X.loc[have, bundle["columns"][h]]), index=fs.X.index[have])
+    resid = (fs.y[have] - pred).reindex(fs.X.index[fs.X.index <= issue])
+    lo, hi = intervals.rolling(resid, h, bundle["fit_end"])
+    if pd.isna(lo.iloc[-1]) or pd.isna(hi.iloc[-1]):
+        return static[0], static[1], "static"
+    return float(lo.iloc[-1]), float(hi.iloc[-1]), "rolling"
+
+
 def forecast(req: dict[str, Any]) -> dict[str, Any]:
+    """req is checked by main._check_forecast_request; issue_time is a UTC pd.Timestamp there."""
     if req.get("zone_id"):
         raise ApiError("VALIDATION_FAILED", "zone-level forecasts are not supported yet; use zone_id null")
     building_id, target = req["building_id"], req["target"]
-    issue = pd.Timestamp(req["issue_time"]).tz_convert("UTC").floor(f"{STEP_MIN}min")
+    issue = req["issue_time"].floor(f"{STEP_MIN}min")
+    want_intervals = req.get("include_intervals") is not False
     with db.connect() as conn:
+        info = building_info(conn, building_id, target)  # 404 / capability errors before model lookup
         row, bundle = _model(conn, building_id, target, req.get("context_set"), req.get("model_id"))
         spec = bundle["spec"]
         missing = [h for h in req["horizons_min"] if h not in bundle["models"]]
         if missing:
             raise ApiError("MODEL_NOT_READY", f"model {row['model_id']} was not trained for horizons {missing}")
-        info = building_info(conn, building_id, target)
-        frame = load_frame(conn, building_id, (issue - LOOKBACK).to_pydatetime(), (issue + LOOKAHEAD).to_pydatetime())
-    if issue not in frame.index or pd.isna(frame.at[issue, target] if target in frame else float("nan")):
+        history = intervals.history_days(max(req["horizons_min"])) if want_intervals else pd.Timedelta(0)
+        frame = load_frame(conn, building_id, (issue - history - LOOKBACK).to_pydatetime(),
+                           (issue + LOOKAHEAD).to_pydatetime())
+    if issue not in frame.index or target not in frame or pd.isna(frame.at[issue, target]):
         raise ApiError("VALIDATION_FAILED", f"no '{target}' observation at issue_time {issue.isoformat()}")
 
-    points, source, assumptions = [], None, []
+    points, source, assumptions, methods = [], None, [], set()
     for h in req["horizons_min"]:
         fs = features.build(frame, target, h, spec["context_set"], info.timezone, info.holidays)
         source, assumptions = fs.occupancy_source, fs.assumptions
         x = fs.X.loc[[issue], bundle["columns"][h]]
         value = float(bundle["models"][h].predict(x)[0])
-        lo, hi = bundle["residual_q"][h]
         p = {"horizon_min": h, "target_time": (issue + pd.Timedelta(minutes=h)).isoformat().replace("+00:00", "Z"),
-             "value": round(value, 4)}
-        if req.get("include_intervals", True):
+             "value": round(value, 4), "lower": None, "upper": None}
+        if want_intervals:
+            lo, hi, method = _interval(bundle, h, fs, issue)
+            methods.add(method)
             p["lower"], p["upper"] = round(value + lo, 4), round(value + hi, 4)
-        else:
-            p["lower"] = p["upper"] = None
         points.append(p)
+    notes = list(assumptions)
+    if "rolling" in methods:
+        notes.append({"field": "interval", "value": "rolling", "unit": None,
+                      "reason": f"5-95% quantiles of this model's residuals over the {intervals.ROLLING_DAYS} days "
+                                "before the issue time, using only targets already observed"})
+    if "static" in methods:
+        notes.append({"field": "interval", "value": "static", "unit": None,
+                      "reason": "5-95% quantiles of validation-year residuals (too little recent history for a rolling "
+                                "interval); static intervals covered less than 90% on the test year"})
     return {
         "building_id": building_id, "zone_id": None, "target": target, "unit": "kW",
         "issue_time": issue.isoformat().replace("+00:00", "Z"), "forecasts": points,
-        "interval_level": INTERVAL_LEVEL if req.get("include_intervals", True) else None,
-        "context_set": spec["context_set"], "occupancy_source": source, "assumptions": assumptions,
+        "interval_level": INTERVAL_LEVEL if want_intervals else None,
+        "context_set": spec["context_set"], "occupancy_source": source, "assumptions": notes,
         "provenance": _provenance(row),
     }
 
@@ -75,15 +103,16 @@ def expected_consumption(req: dict[str, Any]) -> dict[str, Any]:
     if req.get("zone_id"):
         raise ApiError("VALIDATION_FAILED", "zone-level expected consumption is not supported yet")
     building_id, target = req["building_id"], req["target"]
-    start = pd.Timestamp(req["window"]["start"]).tz_convert("UTC").ceil(f"{STEP_MIN}min")
-    end = pd.Timestamp(req["window"]["end"]).tz_convert("UTC")
+    start = req["window"]["start"].ceil(f"{STEP_MIN}min")
+    end = req["window"]["end"]
     if end <= start or end - start > pd.Timedelta(days=31):
-        raise ApiError("VALIDATION_FAILED", "window must be non-empty and at most 31 days")
+        raise ApiError("VALIDATION_FAILED", "window must be non-empty and at most 31 days",
+                       errors=[{"field": "window", "message": "end after start, at most 31 days"}])
     with db.connect() as conn:
+        info = building_info(conn, building_id, target)
         row, bundle = _model(conn, building_id, target, req.get("context_set"), None)
         if STEP_MIN not in bundle["models"]:
             raise ApiError("MODEL_NOT_READY", "expected consumption needs a model trained for the 15-min horizon")
-        info = building_info(conn, building_id, target)
         frame = load_frame(conn, building_id, (start - LOOKBACK).to_pydatetime(), (end + LOOKAHEAD).to_pydatetime())
     fs = features.build(frame, target, STEP_MIN, bundle["spec"]["context_set"], info.timezone, info.holidays)
     issues = fs.X.index[(fs.X.index >= start - pd.Timedelta(minutes=STEP_MIN)) & (fs.X.index < end - pd.Timedelta(minutes=STEP_MIN))]

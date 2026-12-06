@@ -85,3 +85,15 @@ def window(split: dict[str, Any], name: str) -> tuple[pd.Timestamp, pd.Timestamp
 
 LOOKBACK = timedelta(days=8)   # lags reach back one week plus a horizon
 LOOKAHEAD = timedelta(days=1, minutes=STEP_MIN)
+
+
+def target_quality(conn: psycopg.Connection, building_id: str, target: str, start: datetime, end: datetime) -> pd.Series:
+    """Quality code of the building-level target per 15-min step (worst code where several points)."""
+    rows = conn.execute("""SELECT o.ts, max(o.quality) AS quality
+                             FROM ts.observation o JOIN core.point p ON p.id = o.point_id
+                            WHERE p.building_id = %s AND p.point_type = %s AND p.zone_id IS NULL
+                              AND o.ts >= %s AND o.ts < %s GROUP BY o.ts""",
+                        (building_id, target, start, end)).fetchall()
+    if not rows:
+        return pd.Series(dtype="float64")
+    return pd.Series([r["quality"] for r in rows], index=pd.to_datetime([r["ts"] for r in rows], utc=True), dtype="float64")

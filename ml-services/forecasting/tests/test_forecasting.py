@@ -16,7 +16,7 @@ from referencing.jsonschema import DRAFT202012
 from bm_common import jobs
 from bm_common.metrics import mape, mase, regression_report, smape
 from bm_common.problems import ApiError
-from forecasting import features, training, worker
+from forecasting import algorithms, features, intervals, training, worker
 from tests.conftest import REPO
 
 OPENAPI = REPO / "contracts" / "openapi"
@@ -34,7 +34,8 @@ def assert_contract(body, ref: str):
 def test_metrics_handle_zero_and_naive():
     y, p = np.array([0.0, 2.0, 4.0]), np.array([0.5, 2.0, 5.0])
     assert mape(y, p) == pytest.approx(12.5)          # the zero is excluded
-    assert smape([0, 0], [0, 0]) != smape([0, 0], [0, 0]) or True  # no division by zero
+    assert np.isnan(smape([0, 0], [0, 0]))             # all-zero pairs are skipped, no division by zero
+    assert smape([1.0, 0.0], [1.0, 0.0]) == 0.0 and smape([2.0], [0.0]) == pytest.approx(200.0)
     assert mase(y, p, [0, 0, 0]) == pytest.approx(0.5 / 2.0)
     assert regression_report(y, p)["n"] == 3
 
@@ -180,6 +181,12 @@ def test_train_and_evaluate_jobs_run_through_the_worker(client, env):
     assert e.status_code == 202 and jobs.run_worker(worker.HANDLERS, once=True) == 1
     metrics = env.execute("SELECT metrics FROM ml.model WHERE id = %s", (model_id,)).fetchone()[0]
     assert "test_h15_mae" in metrics and "val_h15_mae" in metrics
+    # interval coverage is reported on test only, served (rolling or static fallback) and static,
+    # on all rows and on measured targets only
+    for k in ("coverage", "coverage_measured", "coverage_static", "coverage_static_measured", "interval_width",
+              "rolling_share", "gap_filled_share"):
+        assert 0 <= metrics[f"test_h15_{k}"] <= (1 if "width" not in k else 10), k
+    assert "val_h15_coverage" not in metrics
     models = client.get("/v1/models", params={"building_id": "b-syn"}).json()["models"]
     assert any(m["model_id"] == model_id for m in models)
 
@@ -204,3 +211,161 @@ def test_service_starts_in_a_fresh_process():
         r = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True, text=True,
                            env={"PATH": "/usr/bin:/bin", "BM_AUTH_ENABLED": "false"})
         assert r.returncode == 0, r.stderr[-500:]
+
+
+# ---------------------------------------------------------------- review fixes (H1, H2, H3)
+GOOD = {"building_id": "b-syn", "target": "electric_power_total", "issue_time": "2022-02-15T08:00:00Z",
+        "horizons_min": [15]}
+BAD_FORECASTS = [
+    ({**GOOD, "issue_time": "2022-02-15T08:00:00"}, "issue_time"),          # no offset
+    ({**GOOD, "issue_time": "yesterday"}, "issue_time"),
+    ({**GOOD, "issue_time": 1644912000}, "issue_time"),
+    ({**GOOD, "issue_time": None}, "issue_time"),
+    ({**GOOD, "horizons_min": ["abc"]}, "horizons_min"),
+    ({**GOOD, "horizons_min": [15.0]}, "horizons_min"),
+    ({**GOOD, "horizons_min": [True]}, "horizons_min"),
+    ({**GOOD, "horizons_min": [15, 15]}, "horizons_min"),
+    ({**GOOD, "horizons_min": 15}, "horizons_min"),
+    ({**GOOD, "building_id": 7}, "building_id"),
+    ({**GOOD, "target": ["electric_power_total"]}, "target"),
+    ({**GOOD, "context_set": {"x": 1}}, "context_set"),
+    ({**GOOD, "include_intervals": "yes"}, "include_intervals"),
+    ({**GOOD, "model_id": 5}, "model_id"),
+    ({**GOOD, "zone_id": 3}, "zone_id"),
+]
+WINDOW = {"building_id": "b-syn", "target": "electric_power_total"}
+BAD_WINDOWS = [
+    ({**WINDOW, "window": {"start": "2022-02-21T00:00:00", "end": "2022-02-21T12:00:00Z"}}, "window.start"),
+    ({**WINDOW, "window": {"start": "2022-02-21T00:00:00Z", "end": "noon"}}, "window.end"),
+    ({**WINDOW, "window": "2022-02-21"}, "window"),
+    ({**WINDOW, "window": {"start": "2022-02-21T12:00:00Z", "end": "2022-02-21T00:00:00Z"}}, "window"),
+    ({**WINDOW, "window": {"start": "2022-01-01T00:00:00Z", "end": "2022-03-01T00:00:00Z"}}, "window"),
+]
+
+
+@pytest.mark.parametrize("body,field", BAD_FORECASTS)
+def test_malformed_forecast_requests_are_400_not_500(client, body, field):
+    r = client.post("/v1/forecasts", json=body)
+    assert r.status_code == 400 and r.json()["code"] == "VALIDATION_FAILED", r.text
+    assert field in {e["field"] for e in r.json()["errors"]}
+
+
+@pytest.mark.parametrize("body,field", BAD_WINDOWS)
+def test_malformed_expected_consumption_requests_are_400(client, trained, body, field):
+    client.post(f"/v1/models/{trained['ENERGY_WEATHER_OCCUPANCY']['model_id']}/activate")
+    r = client.post("/v1/expected-consumption", json=body)
+    assert r.status_code == 400 and r.json()["code"] == "VALIDATION_FAILED", r.text
+    assert field in {e["field"] for e in r.json().get("errors", [])}
+
+
+@pytest.mark.parametrize("body", [[1, 2], "text", 42, None])
+def test_non_object_bodies_are_400(client, body):
+    for path in ("/v1/forecasts", "/v1/expected-consumption", "/v1/models/train", "/v1/evaluate"):
+        r = client.post(path, json=body)
+        assert r.status_code == 400 and r.json()["code"] == "VALIDATION_FAILED", (path, r.text)
+
+
+def test_offset_times_are_converted_to_utc(client, trained):
+    client.post(f"/v1/models/{trained['ENERGY_WEATHER_OCCUPANCY']['model_id']}/activate")
+    body = client.post("/v1/forecasts", json={**GOOD, "issue_time": "2022-02-15T09:00:00+01:00"}).json()
+    assert body["issue_time"] == "2022-02-15T08:00:00Z"
+
+
+def test_unknown_building_is_404_before_model_lookup(client):
+    r = client.post("/v1/forecasts", json={**GOOD, "building_id": "b-nowhere"})
+    assert r.status_code == 404 and r.json()["code"] == "NOT_FOUND"
+
+
+@pytest.mark.parametrize("config,field", [
+    ({"horizons": ["abc"]}, "config.horizons"), ({"horizons": 15}, "config.horizons"), ({"horizons": []}, "config.horizons"),
+    ({"target": ["x"]}, "config.target"), ({"context_set": 3}, "config.context_set"),
+    ({"n_estimators": "many"}, "config.n_estimators"), ({"n_estimators": -5}, "config.n_estimators"),
+    ({"n_estimators": 10.5}, "config.n_estimators"), ({"learning_rate": True}, "config.learning_rate"),
+    ({"bogus": 1}, "config.bogus"),
+])
+def test_malformed_training_requests_are_400(client, config, field):
+    r = client.post("/v1/models/train", json={"dataset_id": "syn", "building_id": "b-syn", "algorithm": "xgboost",
+                                              "config": config})
+    assert r.status_code == 400 and field in {e["field"] for e in r.json()["errors"]}, r.text
+    r = client.post("/v1/models/train", json={"dataset_id": "syn", "building_id": "b-syn", "algorithm": "linear",
+                                              "config": "not-an-object"})
+    assert r.status_code == 400 and "config" in {e["field"] for e in r.json()["errors"]}
+
+
+@pytest.mark.parametrize("body,field", [({"model_ids": "abc"}, "model_ids"), ({"model_ids": [1]}, "model_ids"),
+                                        ({"model_ids": []}, "model_ids"),
+                                        ({"model_ids": ["00000000-0000-0000-0000-000000000000"], "split": "train"}, "split"),
+                                        ({"model_ids": ["00000000-0000-0000-0000-000000000000"], "split": 3}, "split")])
+def test_malformed_evaluate_requests_are_400(client, body, field):
+    r = client.post("/v1/evaluate", json=body)
+    assert r.status_code == 400 and field in {e["field"] for e in r.json()["errors"]}, r.text
+
+
+def test_evaluate_rejects_unknown_split_directly():
+    with pytest.raises(ApiError) as e:
+        training.evaluate(["00000000-0000-0000-0000-000000000000"], "train")
+    assert e.value.code == "VALIDATION_FAILED"
+
+
+def test_inner_split_purges_labels_before_early_stopping_rows():
+    idx = pd.date_range("2022-01-01T00:00Z", periods=4000, freq="15min")
+    X = pd.DataFrame({"a": np.arange(4000.0)}, index=idx)
+    for h in (15, 1440):
+        fit_rows, stop_rows = algorithms.inner_split(X, h, 0.15)
+        cut = idx[stop_rows][0]
+        assert not (fit_rows & stop_rows).any() and stop_rows.sum() == 600
+        assert (idx[fit_rows] + pd.Timedelta(minutes=h)).max() < cut - algorithms.EMBARGO
+
+
+def test_rows_purge_labels_that_cross_the_split_end():
+    idx = pd.date_range("2022-01-03T00:00Z", periods=800, freq="15min")
+    frame = pd.DataFrame({"electric_power_total": np.arange(800, dtype=float)}, index=idx)
+    fs = features.build(frame, "electric_power_total", 60, "ENERGY_ONLY", "UTC", set())
+    end = idx[700]
+    X, y, _ = training._rows(fs, idx[0], end, 60)
+    assert X.index.max() == end - pd.Timedelta(minutes=75)  # label at end - 15 min is the last inside
+
+
+def test_xgboost_training_never_touches_validation_or_test_rows(env, monkeypatch):
+    """H2 regression: every row XGBoost fits or early-stops on, labels included, ends before the
+    training split ends (2022-02-10 in the synthetic split)."""
+    from xgboost import XGBRegressor
+    seen = []
+    real_fit = XGBRegressor.fit
+
+    def spy(self, X, y, *args, eval_set=None, **kwargs):
+        seen.append(X.index)
+        for Xe, _ in eval_set or []:
+            seen.append(Xe.index)
+        return real_fit(self, X, y, *args, eval_set=eval_set, **kwargs)
+
+    monkeypatch.setattr(XGBRegressor, "fit", spy)
+    result = training.train({"building_id": "b-syn", "algorithm": "xgboost",
+                             "config": {"target": "electric_power_total", "context_set": "ENERGY_ONLY", "horizons": [15, 1440]}})
+    train_end = pd.Timestamp("2022-02-10T00:00Z")
+    assert len(seen) == 6  # per horizon: probe fit, its early-stopping set, refit
+    for i, index in enumerate(seen):
+        h = 15 if i < 3 else 1440
+        assert (index + pd.Timedelta(minutes=h)).max() < train_end  # label time inside the training split
+    assert result["metrics"]["fit_h15_n_estimators"] >= 1
+
+
+def test_rolling_interval_uses_only_past_residuals():
+    idx = pd.date_range("2022-01-01T00:00Z", periods=96 * 120, freq="15min")
+    rng = np.random.default_rng(0)
+    resid = pd.Series(rng.normal(0, 1, len(idx)), index=idx)
+    fit_end = idx[96 * 10]
+    h = 1440
+    lo, hi = intervals.rolling(resid, h, fit_end)
+    t = idx[96 * 80]
+    changed = resid.copy()
+    changed[changed.index > t - pd.Timedelta(minutes=h)] = 100.0   # residuals not yet known at t
+    lo2, hi2 = intervals.rolling(changed, h, fit_end)
+    assert lo[t] == lo2[t] and hi[t] == hi2[t]
+    poisoned = resid.copy()
+    poisoned[poisoned.index < fit_end] = 100.0                      # in-sample residuals are ignored
+    assert intervals.rolling(poisoned, h, fit_end)[1][t] == hi[t]
+    assert lo[: idx[96 * 10 + 96 + 96 * 28 - 2]].isna().all()       # under half a window: no rolling interval
+    assert -2.0 < lo[t] < -1.3 and 1.3 < hi[t] < 2.0                 # about the 5% / 95% normal quantiles
+    l3, h3, is_rolling = intervals.with_fallback(lo, hi, (-9.0, 9.0))
+    assert l3[idx[0]] == -9.0 and not is_rolling[idx[0]] and is_rolling[t]
