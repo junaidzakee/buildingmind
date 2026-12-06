@@ -4,6 +4,11 @@
 # Air-handling (ahu_*, coil, damper, filter, supply air) columns exist only in some room files; missing ones are skipped per room.
 # cooling_coil_valve_command is left unmapped (duplicate of the measured position).
 # occupancy_count is resampled with max (peak people in the 15 min); the split is by date across all rooms.
+# Split boundaries are local (Asia/Singapore) midnights. Data exist only on weekdays in three blocks:
+# 2021-09-07..10-01 (all rooms), 10-25..11-17 (rooms 4 and 5 only), 12-09..12-23 (all rooms). The split
+# gives every split data from every room: train 09-07..09-24 (13 days), validation 09-27..10-01 plus
+# 10-25..11-17, test 12-09..12-23 (unchanged). The earlier split (validation 11-15..12-01) left rooms 1-3
+# without validation data.
 
 dataset:
   id: robod
@@ -206,14 +211,14 @@ resample:
     occupancy_count: max
 split:
   train:
-    start: '2021-09-07T00:00:00Z'
-    end: '2021-11-15T00:00:00Z'
+    start: '2021-09-06T16:00:00Z'
+    end: '2021-09-24T16:00:00Z'
   validation:
-    start: '2021-11-15T00:00:00Z'
-    end: '2021-12-01T00:00:00Z'
+    start: '2021-09-24T16:00:00Z'
+    end: '2021-11-19T16:00:00Z'
   test:
-    start: '2021-12-01T00:00:00Z'
-    end: '2021-12-24T00:00:00Z'
+    start: '2021-11-30T16:00:00Z'
+    end: '2021-12-23T16:00:00Z'
 capabilities:
   occupancy_measured: MEASURED
   occupancy_presence: MEASURED

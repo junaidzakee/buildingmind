@@ -164,6 +164,42 @@ services:
         condition: service_healthy
     networks: [data]
 
+  occupancy-comfort:
+    profiles: [ml]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/occupancy-comfort.Dockerfile
+    restart: unless-stopped
+    environment: &occupancy-env
+      BM_DB_HOST: postgres
+      BM_DB_USER: bm_occupancy
+      BM_DB_PASSWORD: ${BM_OCCUPANCY_DB_PASSWORD:?run infrastructure/scripts/create-service-logins.sh}
+      BM_JWT_ISSUER: http://localhost:8081/realms/buildingmind
+      BM_JWT_JWKS_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/certs
+    volumes: &occupancy-volumes
+      - ./data/derived:/repo/data/derived
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data, internal]
+
+  occupancy-comfort-worker:
+    profiles: [ml]
+    image: buildingmind-occupancy-comfort
+    build:
+      context: .
+      dockerfile: infrastructure/docker/occupancy-comfort.Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "occupancy.worker"]
+    environment: *occupancy-env
+    volumes: *occupancy-volumes
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data]
+
 volumes:
   pgdata:
   uploads:

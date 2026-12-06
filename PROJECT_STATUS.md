@@ -35,6 +35,22 @@ Last updated: 2026-12-06
     - Day-ahead, XGBoost now stops at 8–9 trees and is the weakest model on validation; linear is the most accurate on test; no model beats seasonal naive by much day-ahead (MASE 0.90–1.00).
   - Tests: 58 forecasting tests (real PostgreSQL, least-privilege login, contract checks, malformed-input, leakage and interval-causality regressions, tampered-artefact refusal, fresh-process startup); ingestion 22/22, backend 21/21, smoke 12/12, contracts 0 failures.
 
+- **Build step 4b — S2 occupancy and comfort** (branch `feat/occupancy-comfort`); method and all numbers in [`docs/research/S2_OCCUPANCY_COMFORT.md`](docs/research/S2_OCCUPANCY_COMFORT.md):
+  - `ml-services/occupancy-comfort`: zone presence and count prediction (15, 30, 60, 1440 min; feature sets CALENDAR_LAGS / WITH_SENSORS; linear, random forest, XGBoost; baselines persistence, yesterday, profile); PMV/PPD (ISO 7730:2005, ASHRAE 55-2023), adaptive EN 16798-1, comfort class and score with documented defaults; occupancy-dependent comfort constraints; zone comfort score; learned comfort class on ASHRAE DB II; all contract endpoints, train/evaluate jobs, Docker image and compose services.
+  - Shared, new in `bm_common` (S1 unchanged): `registry` (SHA-256-checked model registry), `validation` (strict request checks), classification metrics.
+  - ROBOD split corrected so every split has every room (the old one left rooms 1-3 without validation data); test weeks unchanged.
+  - Real data: ROBOD 3 algorithms x 2 feature sets, SolAce 3 algorithms; ACTIVE by mean validation Brier: ROBOD random forest + sensors, SolAce XGBoost. Presence models beat persistence on Brier on test; count models do not beat persistence on MAE (ROBOD test weeks are the semester break). Learned comfort class beats PMV on macro F1 but not accuracy, so served classes stay PMV-based.
+  - Tests: 44 S2 tests (real PostgreSQL, least-privilege `bm_occupancy` login, contract checks, ISO 7730 reference values, malformed-input, leakage, tamper and fresh-process regressions); forecasting 58/58, ingestion 22/22, backend 21/21, smoke 12/12, contracts 0 failures.
+
+### S2 limitations still open
+
+- ROBOD is small (13 training days) and its test weeks are the semester break; no Singapore holidays in the calendar.
+- Count models do not beat persistence on MAE; static count intervals over-cover (92–96%) and are wide.
+- SolAce presence probabilities are not recalibrated for the busier test year; the validation-selected model is the weakest on test.
+- PMV relies on defaults for met, clothing and air speed where data lack them; adaptive model uses outdoor temperature as running mean.
+- SolAce "current" presence can be a gap-filled value; comfort-class model is trained by CLI only (TrainRequest requires a building).
+- Not built yet: deep occupancy models, service-account tokens, CI.
+
 ### S1 limitations still open
 
 - Observed weather stands in for a weather forecast (weather results are an upper bound).
@@ -49,7 +65,7 @@ Last updated: 2026-12-06
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. ~~S1~~ (done; open items under "S1 limitations still open") and S2, then S3 and S4, then optimisation.
+4. ~~S1~~ and ~~S2~~ (done; open items under their limitations sections), then S3 and S4, then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
