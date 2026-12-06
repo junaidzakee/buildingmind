@@ -26,9 +26,11 @@ def create_app(service: str, version: str, contract_version: str,
                required_capabilities: list[str] | None = None,
                optional_capabilities: list[str] | None = None,
                ready_check: Callable[[], dict[str, str]] | None = None) -> FastAPI:
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s [%(trace_id)s] %(message)s",
-                        defaults={"trace_id": "-"})
+    if not logging.getLogger().handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s [%(trace_id)s] %(message)s",
+                                               defaults={"trace_id": "-"}))
+        logging.basicConfig(level=logging.INFO, handlers=[handler])
     app = FastAPI(title=f"BuildingMind {service}", version=version, docs_url=None, redoc_url=None)
     problems.install(app)
 
