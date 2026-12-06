@@ -24,5 +24,6 @@ BM_DEV_USER_PASSWORD=$(rand)
 # Database logins of the Python services
 BM_INGESTION_DB_PASSWORD=$(rand)
 BM_FORECASTING_DB_PASSWORD=$(rand)
+BM_OCCUPANCY_DB_PASSWORD=$(rand)
 EOF
 echo "Created .env (permissions 600)."

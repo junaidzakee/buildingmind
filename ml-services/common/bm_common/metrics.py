@@ -4,6 +4,7 @@ arrays; NaNs in either are ignored pairwise."""
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 
 
 def _clean(y_true, y_pred) -> tuple[np.ndarray, np.ndarray]:
@@ -67,3 +68,33 @@ def regression_report(y_true, y_pred, y_naive=None) -> dict[str, float]:
     if y_naive is not None:
         out["mase"] = mase(y_true, y_pred, y_naive)
     return {k: (round(v, 6) if isinstance(v, float) and np.isfinite(v) else v) for k, v in out.items()}
+
+
+# ---------------------------------------------------------------- binary classification
+def _binary(y_true, prob) -> tuple[np.ndarray, np.ndarray]:
+    t, p = np.asarray(y_true, dtype=float), np.asarray(prob, dtype=float)
+    keep = ~(np.isnan(t) | np.isnan(p))
+    return t[keep], p[keep]
+
+
+def roc_auc(y_true, prob) -> float:
+    """Area under the ROC curve (Mann-Whitney rank form, ties averaged); NaN with one class."""
+    t, p = _binary(y_true, prob)
+    pos, neg = t == 1, t == 0
+    if not pos.any() or not neg.any():
+        return float("nan")
+    ranks = pd.Series(p).rank(method="average").to_numpy()
+    return float((ranks[pos].sum() - pos.sum() * (pos.sum() + 1) / 2) / (pos.sum() * neg.sum()))
+
+
+def classification_report(y_true, prob, threshold: float = 0.5) -> dict[str, float]:
+    """Accuracy, precision, recall, F1 at the threshold; Brier score and ROC AUC on the probabilities."""
+    t, p = _binary(y_true, prob)
+    pred = p >= threshold
+    tp, fp, fn = float(np.sum(pred & (t == 1))), float(np.sum(pred & (t == 0))), float(np.sum(~pred & (t == 1)))
+    precision = tp / (tp + fp) if tp + fp else float("nan")
+    recall = tp / (tp + fn) if tp + fn else float("nan")
+    f1 = 2 * precision * recall / (precision + recall) if tp else (0.0 if fp + fn else float("nan"))
+    return {"accuracy": float(np.mean(pred == (t == 1))) if len(t) else float("nan"), "precision": precision,
+            "recall": recall, "f1": f1, "brier": float(np.mean((p - t) ** 2)) if len(t) else float("nan"),
+            "auc": roc_auc(t, p), "positive_rate": float(np.mean(t)) if len(t) else float("nan"), "n": float(len(t))}

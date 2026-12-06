@@ -321,3 +321,13 @@ components:
         comfort_score: { type: number, minimum: 0, maximum: 1 }
         violation_zone_h: { type: number, minimum: 0 }
         mean_pmv: { type: [number, 'null'] }
+        assessed_h:
+          type: number
+          minimum: 0
+          description: >
+            Hours scored: steps with an indoor temperature that are not known to be unoccupied.
+            0 means nothing was assessed (comfort_score 1 and mean_pmv null are then not a result).
+        unknown_occupancy_h:
+          type: number
+          minimum: 0
+          description: Part of assessed_h with unknown occupancy (scored as occupied).
