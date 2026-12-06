@@ -1,6 +1,6 @@
 # S2 — Occupancy and thermal comfort: method and evaluation
 
-Status: service `occupancy-comfort` 0.1.0. The numbers come from models stored in `ml.model`, trained and evaluated on 2026-12-06.
+Status: service `occupancy-comfort` 0.1.0. The numbers come from models stored in `ml.model`, retrained and evaluated on 2026-12-07 after the PR #2 review fixes (section 7).
 
 ## 1. Scope
 
@@ -12,6 +12,8 @@ Status: service `occupancy-comfort` 0.1.0. The numbers come from models stored i
 | Constraints and scores | Occupancy-dependent comfort limits; zone comfort score over a window | Any zone with temperature, and occupancy if available |
 
 Synthetic occupancy (the NEST schedule, quality 2) is never read. Only measured points (`occupancy_count`, `occupancy_presence`) are used, and only measured values (quality 0) are targets.
+
+**Presence means "anyone in the zone during the 15-minute step".** Where a count exists at a step, presence is count > 0; elsewhere it is the presence series > 0. The datasets resample counts with max and binary presence with mean, so both read the same way. For example, a ROBOD room occupied for 5 of 15 minutes is present, with a count of at least 1. The prediction, constraints and zone score all use this one definition (`features.occupied`).
 
 ## 2. Occupancy: method
 
@@ -30,10 +32,14 @@ Synthetic occupancy (the NEST schedule, quality 2) is never read. Only measured 
   - validation for model selection and interval calibration
   - test only in a final evaluation
   - a row belongs to a split only if its issue time and target time are both inside it
-- **Baselines on the same rows:**
+- **Baselines:**
   - persistence (occupancy now)
   - same time yesterday
   - training-period profile (mean by zone, weekday or weekend, and time of day)
+- **Rows each baseline is scored on:**
+  - The model and persistence are scored on all rows.
+  - Yesterday and profile are scored on the rows where they exist. Yesterday is missing on Mondays (no weekend data) and after gaps; the profile is missing for slots never seen in training.
+  - The model is also scored on exactly those rows (`…_on_<baseline>_rows`), so every comparison uses the same rows.
 - **Model selection rule, fixed before looking at test:** the lowest mean validation Brier score over the four horizons.
 
 ### ROBOD split (changed in this step)
@@ -58,40 +64,45 @@ The new split is recorded in `contracts/dataset-mappings/robod.yaml`.
 
 ### ROBOD (Brier score; lower is better. Count MAE in people)
 
-Active model: random forest, `WITH_SENSORS`. It had the lowest mean validation Brier score (0.0492).
+Active model: random forest, `CALENDAR_LAGS`. It had the lowest mean validation Brier score (0.0486; random forest with sensors 0.0487, linear 0.0531, XGBoost with sensors 0.0555).
 
-| Test (Dec 2021) | Model | Persistence | Yesterday | Profile |
+| Test (Dec 2021) | Model | Persistence | Yesterday (model on its rows) | Profile |
 | --- | --- | --- | --- | --- |
-| h15 presence Brier | **0.021** | 0.025 | 0.095 | 0.129 |
-| h60 presence Brier | **0.056** | 0.075 | 0.095 | 0.130 |
-| h1440 presence Brier | **0.077** | 0.095 | 0.095 | 0.128 |
-| h15 count MAE | 0.409 | **0.278** | — | 1.837 |
-| h60 count MAE | 1.023 | **0.819** | — | 1.853 |
-| h1440 count MAE | 1.088 | **0.858** | 0.858 | 1.733 |
+| h15 presence Brier | **0.023** | 0.024 | 0.098 (0.024) | 0.131 |
+| h60 presence Brier | **0.063** | 0.074 | 0.098 (0.062) | 0.133 |
+| h1440 presence Brier | **0.075** | 0.098 | 0.098 | 0.129 |
+| h15 count MAE | 0.430 | **0.278** | 0.858 (0.436) | 1.837 |
+| h60 count MAE | 1.031 | **0.819** | 0.858 (1.070) | 1.853 |
+| h1440 count MAE | 1.117 | **0.858** | 0.858 | 1.733 |
 
-- **Presence:** all six ROBOD models beat persistence on Brier at 60 min and 1 day on test. ROC AUC is 0.94–0.99.
-- **Counts:** no count model beats persistence on test MAE at any horizon.
-  - The test weeks are the semester break: occupied share 0.30 on test against 0.51 on validation. Rooms are often empty, and "same as now or yesterday" is hard to beat on MAE.
-  - Squared-error regressors predict fractional counts, which MAE penalises.
-- **Count intervals:** test coverage is 92–96% across models (nominal 90%). They are wide: 1.8–1.9 people at 15 min and 4.5–5.4 people day-ahead.
+At 1 day ahead, "yesterday" is the same value as persistence. Yesterday is missing for 1,380 of 5,220 test rows (Mondays).
+
+- **Presence:**
+  - All six ROBOD models beat persistence on test Brier at 60 min (0.050–0.063 vs 0.074) and 1 day (0.073–0.082 vs 0.098).
+  - At 15 min only linear `CALENDAR_LAGS` (0.021) and the two random forests (0.023) beat persistence (0.024).
+  - Day-ahead ROC AUC is 0.93–0.96.
+  - The active model is not the best on test at 60 min (0.063 vs XGBoost with sensors 0.050). Selection stays on validation.
+- **Counts:** no count model beats persistence on test MAE at any horizon (closest: XGBoost `CALENDAR_LAGS` at 60 min, 0.884 vs 0.819).
+  - On RMSE, five of six models beat persistence at 60 min (2.33–2.69 vs 2.80). The active random forest does not (2.87).
+  - The test weeks are the semester break: occupied share 0.32 on test against 0.53 on validation.
+- **Count intervals:** test coverage is 92–96% across models (nominal 90%). They are wide: 1.8–1.9 people at 15 min and 4.6–5.4 people day-ahead.
 - **Sensor ablation:** sensors give no consistent gain.
-  - Mean validation Brier with calendar-and-lags vs sensors: RF 0.0493 → 0.0492, XGBoost 0.0562 → 0.0549, linear 0.0544 → 0.0561.
-  - Test h60 Brier is mixed: RF 0.060 → 0.056, XGBoost 0.059 → 0.052, linear 0.054 → 0.062.
-  - The zone's own occupancy history already carries most of the signal.
+  - Mean validation Brier with calendar-and-lags vs sensors: RF 0.0486 → 0.0487, XGBoost 0.0561 → 0.0555, linear 0.0531 → 0.0550.
+  - Test h60 Brier is mixed: RF 0.063 → 0.057, XGBoost 0.055 → 0.050, linear 0.054 → 0.060.
 
 ### NEST SolAce (presence only; four years, two zones)
 
-Active model: XGBoost, `CALENDAR_LAGS`. It had the lowest mean validation Brier (0.0356; random forest 0.0364, linear 0.0424).
+Active model: random forest, `CALENDAR_LAGS`. It had the lowest mean validation Brier (0.0488; XGBoost 0.0491, linear 0.0548).
 
-| Test (Jul 2022 – Jun 2023), Brier | linear | random forest | XGBoost (active) | Persistence | Profile |
+| Test (Jul 2022 – Jun 2023), Brier | linear | random forest (active) | XGBoost | Persistence | Profile |
 | --- | --- | --- | --- | --- | --- |
-| h15 | **0.032** | **0.032** | 0.037 | 0.038 | 0.105 |
-| h60 | **0.054** | 0.056 | 0.062 | 0.078 | 0.105 |
-| h1440 | **0.073** | 0.083 | 0.090 | 0.128 | 0.105 |
+| h15 | **0.048** | **0.048** | 0.052 | 0.059 | 0.128 |
+| h60 | **0.075** | 0.076 | 0.077 | 0.108 | 0.128 |
+| h1440 | **0.098** | 0.105 | 0.107 | 0.175 | 0.128 |
 
-- **Models vs baselines:** all three models beat every baseline on test.
-- **The selected model is the worst of the three on test.** The occupied share doubled from 7.5% (validation year) to 14.5% (test year), and the linear model held up best. Selection stays on validation as declared; this is reported, not re-picked.
-- **F1 at threshold 0.5** is below persistence day-ahead for the tree models (XGBoost 0.39, RF 0.43 vs 0.56). Their probabilities are calibrated to the rarer validation-year occupancy.
+- **Models vs baselines:** all three models beat every baseline on test Brier at every horizon. Day-ahead ROC AUC is 0.88–0.89.
+- **The selected model is not the best on test day-ahead** (0.105 vs linear 0.098). The occupied share rose from 11.3% (validation year) to 18.9% (test year). Selection stays on validation as declared; this is reported, not re-picked.
+- **F1 at threshold 0.5 is below persistence** at 60 min (0.64–0.69 vs 0.72) and day-ahead (0.48–0.53 vs 0.54). Probabilities are not recalibrated for the busier test year.
 
 ## 4. Thermal comfort: method
 
@@ -116,8 +127,12 @@ Active model: XGBoost, `CALENDAR_LAGS`. It had the lowest mean validation Brier 
   | Fewer people | OCCUPIED_LOW | ±0.5 | 19–27 °C | 18–28 °C |
   | Empty | UNOCCUPIED | ±1.0 (nominal) | 16–30 °C | 16–30 °C |
 
-  When no count is given, the service uses the measured value at the requested time, else the latest prediction, else the strictest band.
-- **Zone score:** ISO PMV at each 15-min step with a temperature, over occupied steps (all steps if the zone has no occupancy data). `violation_zone_h` counts the hours with |PMV| > 0.5.
+  When no count is given, the service uses the measured value at the requested time. Otherwise it uses the forecast issued last before that time (`issued_at` is the forecast's issue time), else the strictest band.
+- **Zone score:** ISO PMV at each 15-min step with a temperature, except steps known to be unoccupied.
+  - Steps with unknown occupancy are scored as occupied, as the constraints treat unknown occupancy. A zone without occupancy data has every step scored.
+  - `violation_zone_h` counts the hours with |PMV| > 0.5.
+  - `assessed_h` is the hours scored, and `unknown_occupancy_h` the part of them with unknown occupancy.
+  - With nothing to assess, `assessed_h` is 0 and `mean_pmv` is null. The score of 1 is then not a result.
 
 ## 5. Thermal comfort: validation on ASHRAE DB II
 
@@ -168,7 +183,7 @@ So the database applied relative air speed but not the dynamic clothing correcti
 
 1. **ROBOD is small and short:** 13 training days, rooms 1–3 have only 5 validation days, and the test weeks are the semester break. There are no Singapore public holidays in the calendar; Deepavali, 2021-11-04, is in the validation data.
 2. **Count models do not beat persistence on MAE** on ROBOD test. Static count intervals over-cover (92–96%) and are wide.
-3. **SolAce occupancy changed between years.** Presence probabilities are not recalibrated; F1 at 0.5 is below persistence day-ahead for the tree models.
+3. **SolAce occupancy changed between years.** Presence probabilities are not recalibrated; F1 at 0.5 is below persistence at 60 min and day-ahead.
 4. **Defaults drive PMV when inputs are missing,** especially met, clothing and air speed. Most building data lack them, so served PMV relies on those defaults.
 5. **The adaptive model uses the outdoor temperature as the running mean** and applies only to spaces without mechanical cooling.
 6. **The comfort class is the PMV class.** The learned class did not meet the activation rule.
@@ -176,3 +191,20 @@ So the database applied relative air speed but not the dynamic clothing correcti
 8. **Single split and seed;** no cross-validation.
 9. **The comfort-class model is trained by CLI** (`occupancy.experiments comfort`). The job API's `TrainRequest` requires a `building_id`, which survey data lack.
 10. **Not done yet:** deep occupancy models; service-account tokens for backend → S2 calls; CI.
+11. **A missing sensor is imputed silently.** A sensor with no data over the 8-day lookback is a missing model input. It is imputed (linear, random forest) or handled natively (XGBoost), and is not reported in the response.
+
+## 7. Review fixes (PR #2)
+
+An independent review of PR #2 found nine issues, all fixed with regression tests. Each new test fails on the reviewed code.
+
+1. **Presence definition.** Presence was "presence mean > 0.5", which contradicts ROBOD's max-resampled count (count 1, presence false). It is now "anyone present", with the count deciding where it exists. This changes the presence targets, so all occupancy models were retrained (section 3).
+2. **Sensors fixed at training.** Prediction re-derived the sensor list from the requested zones' last 8 days. It could refuse a zone without sensors, or drop columns. The model now keeps its training sensor list.
+3. **No empty forecasts.** A zone accepted on its count, with a gap in its presence series, got an empty forecast. Prediction now uses the same presence definition as the features, and checks that every zone has a feature row.
+4. **Too few counts.** With too few measured counts, training crashed. The count model is now skipped and `fit_h<h>_count_skipped` is recorded; presence is still modelled.
+5. **Zones the model never saw.** Such zones were predicted with an all-zero zone indicator. They now get 409 MODEL_NOT_READY.
+6. **Issue time stored.** Stored predictions recorded the request time as `issued_at`. They now record the forecast's issue time, and the constraints use the forecast issued last before the target.
+7. **Zone score steps.** The zone score ignored counts when the presence series was empty, and dropped steps with unknown occupancy. It now uses one definition; unknown steps are scored and reported.
+8. **Nothing assessed.** A score of 1 with nothing assessed looked like perfect comfort. `assessed_h` and `unknown_occupancy_h` were added to the contract (additive).
+9. **Baseline rows.** Gappy baselines were scored on fewer rows than the model. They are now compared on their own rows (section 2).
+
+**Found while retraining:** model files saved the profile baseline as pandas tables. With the training environment's pyarrow these could not be loaded in the service image, which has no pyarrow. The profile is now stored as plain Python data, and a test checks that a model file references only libraries the image installs.

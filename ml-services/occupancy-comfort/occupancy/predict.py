@@ -54,6 +54,9 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
         missing = [h for h in horizons if h not in bundle["models"]]
         if missing:
             raise ApiError("MODEL_NOT_READY", f"model {row['model_id']} was not trained for horizons {missing}")
+        unseen = [z for z in zone_ids if z not in bundle["zones"]]
+        if unseen:  # a zone indicator the model never saw would be all zeros
+            raise ApiError("MODEL_NOT_READY", f"model {row['model_id']} was not trained on zones {unseen}; retrain it")
         frames = load_zones(conn, building_id, zone_ids, issue - LOOKBACK, issue + pd.Timedelta(minutes=STEP_MIN))
     spec = bundle["spec"]
     has_count = bundle["has_count"]
@@ -61,14 +64,12 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
     for zone in zone_ids:
         f = frames[zone]
         count = f.at[issue, "occupancy_count"] if has_count and "occupancy_count" in f else np.nan
-        presence = f.at[issue, "occupancy_presence"] if "occupancy_presence" in f else np.nan
-        if np.isnan(presence) and not np.isnan(count):
-            presence = float(count > 0)
+        presence = features.occupied(f)[0].at[issue]  # the same definition the model was trained on
         if np.isnan(presence):
             continue
         out[zone] = {"zone_id": zone, "forecast": [], "current": {
-            "count": None if np.isnan(count) else float(count), "presence": bool(presence > 0.5),
-            "source": "MEASURED_COUNT" if has_count and not np.isnan(count) else "MEASURED_PRESENCE"}}
+            "count": None if np.isnan(count) else float(count), "presence": bool(presence > 0),
+            "source": "MEASURED_COUNT" if not np.isnan(count) else "MEASURED_PRESENCE"}}
     absent = [z for z in zone_ids if z not in out]
     if absent:
         raise ApiError("VALIDATION_FAILED", f"no measured occupancy at issue_time {_iso(issue)} for zones {absent}",
@@ -77,6 +78,8 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
     for h in horizons:
         fs = features.build(frames, bundle["zones"], h, spec["feature_set"], bundle["timezone"], has_count, bundle["sensors"])
         at = (fs.meta["issue"] == issue).to_numpy()
+        if sorted(fs.meta["zone"][at]) != sorted(zone_ids):  # every accepted zone has a feature row
+            raise RuntimeError(f"feature rows at {_iso(issue)} do not match zones {zone_ids}")
         part = bundle["models"][h]
         X = fs.X[at].reindex(columns=part["columns"])
         prob = algorithms.presence_prob(part["presence"], X)
@@ -90,7 +93,7 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
                 p.update(count=round(float(cnt[j]), 2), count_lower=round(max(0.0, float(cnt[j] + lo)), 2),
                          count_upper=round(max(0.0, float(cnt[j] + hi)), 2))
             out[zone]["forecast"].append(p)
-            stored.append((str(uuid.uuid4()), zone, row["model_id"], datetime.now(timezone.utc), target.to_pydatetime(),
+            stored.append((str(uuid.uuid4()), zone, row["model_id"], issue.to_pydatetime(), target.to_pydatetime(),
                            p["count"], p["presence_prob"]))
     with db.connect() as conn:
         with conn.cursor() as cur:
@@ -132,12 +135,14 @@ def comfort_constraints(zone_id: str, count: float | None, at: pd.Timestamp | No
         t = at.floor(f"{STEP_MIN}min")
         f = load_zones(conn, zone["building_id"], [zone_id], t, t + pd.Timedelta(minutes=STEP_MIN))[zone_id]
         c = f["occupancy_count"].iloc[0] if "occupancy_count" in f else np.nan
-        p = f["occupancy_presence"].iloc[0] if "occupancy_presence" in f else np.nan
-        if not (np.isnan(c) and np.isnan(p)):
-            return constraints.constraints(zone_id, None if np.isnan(c) else float(c),
-                                           None if np.isnan(p) else bool(p > 0.5), f"measured at {_iso(t)}")
+        p = features.occupied(f)[0].iloc[0]
+        if not np.isnan(p):
+            return constraints.constraints(zone_id, None if np.isnan(c) else float(c), bool(p > 0),
+                                           f"measured at {_iso(t)}")
+        # the forecast issued last before the target time (issued_at is the forecast's issue time)
         pred = conn.execute("""SELECT count, presence_prob FROM occ.prediction WHERE zone_id = %s AND target_ts = %s
-                               ORDER BY issued_at DESC LIMIT 1""", (zone_id, t.to_pydatetime())).fetchone()
+                                 AND issued_at <= %s ORDER BY issued_at DESC, target_ts LIMIT 1""",
+                            (zone_id, t.to_pydatetime(), t.to_pydatetime())).fetchone()
     if pred is not None:
         return constraints.constraints(zone_id, pred["count"], pred["presence_prob"] >= 0.5
                                        if pred["presence_prob"] is not None else None, f"predicted for {_iso(t)}")
@@ -145,9 +150,12 @@ def comfort_constraints(zone_id: str, count: float | None, at: pd.Timestamp | No
 
 
 def zone_score(zone_id: str, start: pd.Timestamp, end: pd.Timestamp) -> dict[str, Any]:
-    """ISO 7730 PMV at each 15-min step with an indoor temperature, over the steps the zone was
-    occupied (all steps when the zone has no occupancy data). violation_zone_h counts the hours
-    with |PMV| > 0.5."""
+    """ISO 7730 PMV at each 15-min step with an indoor temperature, except steps known to be
+    unoccupied. Steps with unknown occupancy are scored (as for the constraints, unknown is
+    treated as occupied); a zone without occupancy data has every step scored.
+    violation_zone_h counts the hours with |PMV| > 0.5; assessed_h is the hours scored and
+    unknown_occupancy_h the part of them with unknown occupancy. With nothing to assess,
+    assessed_h is 0 and mean_pmv null (comfort_score 1, no violation)."""
     with db.connect() as conn:
         zone = zone_info(conn, zone_id)
         f = load_zones(conn, zone["building_id"], [zone_id], start, end)[zone_id]
@@ -155,18 +163,20 @@ def zone_score(zone_id: str, start: pd.Timestamp, end: pd.Timestamp) -> dict[str
         raise ApiError("CAPABILITY_MISSING", f"Zone '{zone_id}' has no air temperature in the window",
                        missing=["zone_air_temperature"])
     f = f[f["zone_air_temperature"].notna()]
-    occ = f["occupancy_presence"] if "occupancy_presence" in f else (
-        (f["occupancy_count"] > 0).astype(float).where(f["occupancy_count"].notna()) if "occupancy_count" in f else None)
-    if occ is not None and occ.notna().any():
-        f = f[occ > 0.5]
+    presence = features.occupied(f)[0]
+    f, presence = f[presence != 0], presence[presence != 0]   # NaN != 0: unknown is kept
+    hours = STEP_MIN / 60
     if f.empty:
-        return {"zone_id": zone_id, "comfort_score": 1.0, "violation_zone_h": 0.0, "mean_pmv": None}
+        return {"zone_id": zone_id, "comfort_score": 1.0, "violation_zone_h": 0.0, "mean_pmv": None,
+                "assessed_h": 0.0, "unknown_occupancy_h": 0.0}
+    nan = pd.Series(np.nan, index=f.index)
     items = [{"ref": str(i), "air_temperature_degc": float(t),
               "relative_humidity_pct": None if pd.isna(rh) else float(rh),
               "outdoor_temperature_degc": None if pd.isna(to) else float(to)}
-             for i, (t, rh, to) in enumerate(zip(f["zone_air_temperature"], f.get("indoor_humidity", pd.Series(np.nan, index=f.index)),
-                                                f.get("outdoor_temperature", pd.Series(np.nan, index=f.index))))]
+             for i, (t, rh, to) in enumerate(zip(f["zone_air_temperature"], f.get("indoor_humidity", nan),
+                                                f.get("outdoor_temperature", nan)))]
     pmv, _ = comfort.pmv_ppd(comfort.fill_defaults(items), "ISO7730_PMV")
     return {"zone_id": zone_id, "comfort_score": round(float(np.mean(comfort.comfort_score(pmv))), 4),
-            "violation_zone_h": round(float(np.sum(np.abs(pmv) > comfort.PMV_LIMIT)) * STEP_MIN / 60, 2),
-            "mean_pmv": round(float(np.mean(pmv)), 3)}
+            "violation_zone_h": round(float(np.sum(np.abs(pmv) > comfort.PMV_LIMIT)) * hours, 2),
+            "mean_pmv": round(float(np.mean(pmv)), 3), "assessed_h": round(len(f) * hours, 2),
+            "unknown_occupancy_h": round(float(presence.isna().sum()) * hours, 2)}

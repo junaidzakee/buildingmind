@@ -18,7 +18,7 @@ from referencing.jsonschema import DRAFT202012
 from bm_common import jobs
 from bm_common.metrics import classification_report, roc_auc
 from bm_common.problems import ApiError
-from occupancy import comfort, comfort_model, constraints, training, worker
+from occupancy import comfort, comfort_model, constraints, features, training, worker
 from tests.conftest import REPO
 
 OPENAPI = REPO / "contracts" / "openapi"
@@ -251,6 +251,145 @@ def test_occupancy_predict_errors(client, trained, body, status, code):
     assert r.status_code == status and r.json()["code"] == code, r.text
 
 
+# ---------------------------------------------------------------- review regressions (PR #2)
+def _frame(**cols):
+    idx = pd.date_range("2022-02-14T00:00:00Z", periods=len(next(iter(cols.values()))), freq="15min")
+    f = pd.DataFrame({k: np.asarray(v, dtype=float) for k, v in cols.items()}, index=idx)
+    for t in ("occupancy_count", "occupancy_presence"):
+        f[f"{t}_measured"] = f[t].notna() if t in f else False
+    return f
+
+
+def test_presence_means_anyone_present_and_count_decides():
+    """ROBOD resamples presence with mean and count with max: 5 of 15 minutes is present (count 1).
+    A gap in the presence series is filled from the count, and vice versa."""
+    f = _frame(occupancy_count=[1, 0, np.nan, 3, np.nan], occupancy_presence=[0.33, 0.0, 0.2, np.nan, np.nan])
+    presence, measured = features.occupied(f)
+    assert presence.tolist()[:4] == [1.0, 0.0, 1.0, 1.0] and np.isnan(presence.iloc[4])
+    assert measured.tolist() == [True, True, True, True, False]
+    only_count = _frame(occupancy_count=[0, 2], occupancy_presence=[np.nan, np.nan])
+    assert features.occupied(only_count)[0].tolist() == [0.0, 1.0]
+
+
+def test_features_use_the_models_sensor_list_as_is():
+    """A zone or window without sensor data is a missing input, never a refusal or a dropped column."""
+    f = _frame(occupancy_count=[0, 1] * 400, occupancy_presence=[np.nan] * 800)
+    fs = features.build({"z": f}, ["z", "other"], 15, "WITH_SENSORS", "UTC", True, ["co2", "wifi_connected_devices"])
+    assert {"co2_now", "co2_change_1h", "wifi_connected_devices_now"} <= set(fs.X.columns)
+    assert fs.X["co2_now"].isna().all() and len(fs.X) == 800
+    with pytest.raises(ApiError) as e:
+        features.available_sensors({"z": f}, ["co2"], "WITH_SENSORS")
+    assert e.value.code == "CAPABILITY_MISSING"
+
+
+def test_predict_refuses_zones_the_model_never_saw_and_stores_issue_time(client, trained, env):
+    model_id = trained[("xgboost", "WITH_SENSORS")]["model_id"]
+    client.post(f"/v1/models/{model_id}/activate")
+    body = {**GOOD, "issue_time": "2022-02-15T02:07:00Z", "horizons_min": [60]}
+    assert client.post("/v1/occupancy/predict", json=body).status_code == 200
+    issued = env.execute("SELECT DISTINCT issued_at FROM occ.prediction WHERE model_id = %s AND target_ts = %s",
+                         (model_id, "2022-02-15T03:00:00Z")).fetchall()
+    assert [r[0] for r in issued] == [pd.Timestamp("2022-02-15T02:00:00Z").to_pydatetime()]
+    env.execute("INSERT INTO core.zone (id, building_id, code) VALUES ('z-new', 'b-room', 'new')")
+    try:
+        pid = env.execute("""INSERT INTO core.point (building_id, zone_id, dataset_id, point_type, unit, kind, source_column)
+                             VALUES ('b-room', 'z-new', 'roomsyn', 'occupancy_count', 'x', 'sensor', 'new') RETURNING id""").fetchone()[0]
+        env.execute("INSERT INTO ts.observation (point_id, ts, value, quality) VALUES (%s, '2022-02-15T02:00:00Z', 2, 0)", (pid,))
+        r = client.post("/v1/occupancy/predict", json={**body, "zone_ids": ["z-new"]})
+        assert r.status_code == 409 and r.json()["code"] == "MODEL_NOT_READY" and "z-new" in r.json()["detail"], r.text
+    finally:
+        env.execute("DELETE FROM ts.observation WHERE point_id IN (SELECT id FROM core.point WHERE zone_id = 'z-new')")
+        env.execute("DELETE FROM core.point WHERE zone_id = 'z-new'")
+        env.execute("DELETE FROM core.zone WHERE id = 'z-new'")
+
+
+def test_predict_accepts_count_when_presence_is_missing(client, trained, env):
+    """Presence gap at the issue time, count present: the zone gets a forecast, not an empty list."""
+    model_id = trained[("xgboost", "WITH_SENSORS")]["model_id"]
+    client.post(f"/v1/models/{model_id}/activate")
+    t = "2022-02-15T03:00:00Z"
+    row = env.execute("""SELECT o.point_id, o.value, o.quality FROM ts.observation o JOIN core.point p ON p.id = o.point_id
+                         WHERE p.zone_id = 'z-a' AND p.point_type = 'occupancy_presence' AND o.ts = %s""", (t,)).fetchone()
+    env.execute("DELETE FROM ts.observation WHERE point_id = %s AND ts = %s", (row[0], t))
+    try:
+        r = client.post("/v1/occupancy/predict", json={**GOOD, "zone_ids": ["z-a"], "issue_time": t, "horizons_min": [15]})
+        za = r.json()["predictions"][0]
+        assert r.status_code == 200 and len(za["forecast"]) == 1 and za["current"]["source"] == "MEASURED_COUNT", r.text
+    finally:
+        env.execute("INSERT INTO ts.observation (point_id, ts, value, quality) VALUES (%s, %s, %s, %s)", (row[0], t, row[1], row[2]))
+
+
+def test_baselines_are_scored_on_the_models_rows(trained, env):
+    """Model and persistence on all rows; a baseline with gaps is compared with the model on its own rows."""
+    m = env.execute("SELECT metrics FROM ml.model WHERE id = %s", (trained[("linear", "CALENDAR_LAGS")]["model_id"],)).fetchone()[0]
+    for h in (15, 1440):
+        n = m[f"val_h{h}_presence_n"]
+        assert m[f"val_h{h}_persistence_presence_n"] == n
+        for name in ("yesterday_presence", "profile_presence"):
+            if m[f"val_h{h}_{name}_n"] < n:
+                assert m[f"val_h{h}_presence_n_on_{name}_rows"] == m[f"val_h{h}_{name}_n"]
+                assert f"val_h{h}_presence_brier_on_{name}_rows" in m
+            else:
+                assert m[f"val_h{h}_{name}_n"] == n
+
+
+def test_gappy_baseline_is_compared_on_its_own_rows():
+    from occupancy import algorithms
+    idx = pd.date_range("2022-02-14T00:00:00Z", periods=8, freq="15min")
+    y = np.array([1, 0, 1, 0, 1, 1, 0, 0], dtype=float)
+    meta = pd.DataFrame({"zone": "z", "issue": idx, "target_time": idx + pd.Timedelta(minutes=15)})
+    naive = pd.DataFrame({"presence_now": y, "presence_yesterday": [np.nan] * 4 + [1, 1, 0, 0],
+                          "count_now": np.nan, "count_yesterday": np.nan})
+    fs = features.FeatureSet(pd.DataFrame({"a": np.zeros(8)}), meta, pd.Series(y), pd.Series(np.full(8, np.nan)), naive)
+    mask = np.ones(8, dtype=bool)
+    bundle = {"models": {15: {"presence": algorithms.ConstantClassifier(0.5), "count": None, "columns": ["a"]}},
+              "profile": {15: training.profile_table(fs, mask, "UTC")}, "timezone": "UTC"}
+    out = training.scores(bundle, 15, fs, mask, "val", with_coverage=False)
+    assert out["val_h15_presence_n"] == 8 and out["val_h15_persistence_presence_n"] == 8
+    assert out["val_h15_yesterday_presence_n"] == 4 and out["val_h15_yesterday_presence_brier"] == 0
+    assert out["val_h15_presence_n_on_yesterday_presence_rows"] == 4
+    assert out["val_h15_presence_brier_on_yesterday_presence_rows"] == pytest.approx(0.25)
+    assert "val_h15_presence_brier_on_persistence_presence_rows" not in out
+
+
+def test_model_bundle_needs_only_the_service_image_libraries(trained, env):
+    """The service image has no pyarrow: a bundle must reference only libraries it installs."""
+    import io
+    import pickle
+
+    from bm_common import registry
+    row = env.execute("SELECT artefact_uri, artefact_sha256 FROM ml.model WHERE id = %s",
+                      (trained[("linear", "CALENDAR_LAGS")]["model_id"],)).fetchone()
+    bundle = registry.load({"artefact_uri": row[0], "artefact_sha256": row[1]})
+    modules = set()
+
+    class Spy(pickle.Unpickler):
+        def find_class(self, module, name):
+            modules.add(module.split(".")[0])
+            return super().find_class(module, name)
+
+    Spy(io.BytesIO(pickle.dumps(bundle))).load()
+    assert modules <= {"builtins", "numpy", "scipy", "sklearn", "xgboost", "occupancy"}, modules  # no pandas, no pyarrow
+
+
+def test_count_model_skipped_without_enough_counts(env, monkeypatch):
+    """Count sensors offline in validation: presence is still modelled, the count model is
+    skipped with a recorded reason instead of the job crashing."""
+    real = training.load_zones
+
+    def no_validation_counts(*args, **kwargs):
+        frames = real(*args, **kwargs)
+        for f in frames.values():
+            f.loc[f.index >= TRAIN_END, ["occupancy_count", "occupancy_count_measured"]] = [np.nan, False]
+        return frames
+
+    monkeypatch.setattr(training, "load_zones", no_validation_counts)
+    m = training.train({"building_id": "b-room", "algorithm": "linear", "config": {"horizons": [60]}})
+    assert m["metrics"]["fit_h60_count_skipped"] == 1 and "val_h60_presence_brier" in m["metrics"]
+    assert "val_h60_count_mae" not in m["metrics"]
+    env.execute("UPDATE ml.model SET status = 'RETIRED' WHERE id = %s", (m["model_id"],))
+
+
 def test_comfort_evaluate_serves_contract(client):
     r = client.post("/v1/comfort/evaluate", json={"items": [
         {"ref": "z-a@t", "air_temperature_degc": 24.0, "mean_radiant_temperature_degc": None, "relative_humidity_pct": None,
@@ -311,8 +450,12 @@ def test_zone_score(client):
     assert r.status_code == 200, body
     assert_contract(body, "occupancy-comfort.v1.yaml#/components/schemas/ZoneComfortScore")
     assert 0 <= body["comfort_score"] <= 1 and body["violation_zone_h"] >= 0
+    assert 0 <= body["assessed_h"] < 24 and body["unknown_occupancy_h"] == 0  # unoccupied steps are not scored
     hot = client.get("/v1/comfort/zones/z-c/score", params={"start": "2022-02-14T00:00:00Z", "end": "2022-02-15T00:00:00Z"}).json()
     assert hot["violation_zone_h"] == 24.0 and hot["mean_pmv"] > 0.5  # 30 degC all day, no occupancy data
+    assert hot["assessed_h"] == 24.0 and hot["unknown_occupancy_h"] == 24.0
+    sunday = client.get("/v1/comfort/zones/z-a/score", params={"start": "2022-02-12T16:00:00Z", "end": "2022-02-13T16:00:00Z"}).json()
+    assert sunday["assessed_h"] == 0 and sunday["mean_pmv"] is None  # nobody there: nothing assessed, said so
     assert client.get("/v1/comfort/zones/z-a/score", params={"start": "2022-02-15T00:00:00Z",
                                                              "end": "2022-02-14T00:00:00Z"}).status_code == 400
     assert client.get("/v1/comfort/zones/z-a/score", params={"start": "2022-02-14"}).status_code == 400

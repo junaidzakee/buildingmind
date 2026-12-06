@@ -8,7 +8,11 @@ A row belongs to a split only if its issue time AND its target time lie inside i
 
 Every score is reported next to three baselines on the same rows: persistence (occupancy now),
 same time yesterday, and the training-period profile (mean by zone, weekday/weekend and time
-of day of the target).
+of day of the target). The model and persistence (known on every row) are scored on all rows.
+A baseline with gaps (no 'yesterday' after a weekend or data gap, no profile for a slot) is
+scored on the rows where it is known, and the model is scored again on exactly those rows
+('<model metric>_on_<baseline>_rows'), so every comparison is on the same rows; each
+candidate's row count is its `_n`.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ log = logging.getLogger("bm.occupancy")
 Progress = Callable[[float, str], None]
 SPLITS = {"default": "validation", "validation": "validation", "test": "test"}
 INTERVAL = (0.05, 0.95)
+MIN_TRAIN_ROWS, MIN_VALIDATION_ROWS = 500, 50
 
 
 def spec(payload: Any) -> dict[str, Any]:
@@ -89,19 +94,30 @@ def _slot(meta: pd.DataFrame, tz: str) -> pd.DataFrame:
 
 
 def profile_table(fs: features.FeatureSet, mask: np.ndarray, tz: str) -> dict[str, Any]:
-    """Training-period mean presence and count by zone, weekday/weekend and time of day."""
+    """Training-period mean presence and count by zone, weekday/weekend and time of day. Kept as
+    plain Python dicts: the model bundle must load wherever the service runs, and pandas objects
+    can pickle optional backends (pyarrow strings) the service image does not have."""
     keys = _slot(fs.meta[mask], tz)
     table = keys.assign(presence=fs.presence[mask].to_numpy(), count=fs.count[mask].to_numpy())
-    return {"by_slot": table.groupby(["zone", "weekend", "slot"])[["presence", "count"]].mean(),
-            "by_zone": table.groupby("zone")[["presence", "count"]].mean()}
+
+    def plain(df: pd.DataFrame) -> dict[Any, tuple[float, float]]:
+        return {(tuple(_py(v) for v in k) if isinstance(k, tuple) else _py(k)): (float(r[0]), float(r[1]))
+                for k, r in zip(df.index, df[["presence", "count"]].to_numpy(dtype=float))}
+
+    return {"by_slot": plain(table.groupby(["zone", "weekend", "slot"])[["presence", "count"]].mean()),
+            "by_zone": plain(table.groupby("zone")[["presence", "count"]].mean())}
+
+
+def _py(v: Any) -> Any:
+    return v.item() if isinstance(v, np.generic) else (str(v) if isinstance(v, str) else v)
 
 
 def profile_predict(profile: dict[str, Any], meta: pd.DataFrame, tz: str) -> pd.DataFrame:
     keys = _slot(meta, tz)
-    idx = pd.MultiIndex.from_frame(keys)
-    out = profile["by_slot"].reindex(idx).reset_index(drop=True)
-    fallback = profile["by_zone"].reindex(keys["zone"]).reset_index(drop=True)
-    return out.fillna(fallback)
+    nan = (np.nan, np.nan)
+    rows = [profile["by_slot"].get((z, bool(w), int(s))) or profile["by_zone"].get(z, nan)
+            for z, w, s in zip(keys["zone"], keys["weekend"], keys["slot"])]
+    return pd.DataFrame(rows, columns=["presence", "count"], dtype=float)
 
 
 def scores(bundle: dict[str, Any], h: int, fs: features.FeatureSet, mask: np.ndarray, prefix: str,
@@ -112,31 +128,41 @@ def scores(bundle: dict[str, Any], h: int, fs: features.FeatureSet, mask: np.nda
     meta, naive = fs.meta[mask], fs.persistence[mask]
     prof = profile_predict(bundle["profile"][h], meta, bundle["timezone"])
     out: dict[str, float] = {}
+    pre = f"{prefix}_h{h}"
     yp = fs.presence[mask].to_numpy()
     has_p = ~np.isnan(yp)
     if has_p.sum():
-        prob = algorithms.presence_prob(part["presence"], X[has_p])
-        candidates = {"presence": prob, "persistence_presence": naive["presence_now"].to_numpy()[has_p],
-                      "yesterday_presence": naive["presence_yesterday"].to_numpy()[has_p],
-                      "profile_presence": prof["presence"].to_numpy()[has_p]}
-        for name, p in candidates.items():
-            for k, v in classification_report(yp[has_p], p).items():
-                out[f"{prefix}_h{h}_{name}_{k}"] = v
+        prob, y = algorithms.presence_prob(part["presence"], X[has_p]), yp[has_p]
+        for k, v in classification_report(y, prob).items():
+            out[f"{pre}_presence_{k}"] = v
+        for name, col in (("persistence_presence", naive["presence_now"]), ("yesterday_presence", naive["presence_yesterday"]),
+                          ("profile_presence", prof["presence"])):
+            b = col.to_numpy(dtype=float)[has_p]
+            known = ~np.isnan(b)
+            for k, v in classification_report(y[known], b[known]).items():
+                out[f"{pre}_{name}_{k}"] = v
+            if not known.all():  # the model on the baseline's rows
+                for k in ("brier", "f1", "n"):
+                    out[f"{pre}_presence_{k}_on_{name}_rows"] = classification_report(y[known], prob[known])[k]
     yc = fs.count[mask].to_numpy()
     has_c = ~np.isnan(yc)
     if part.get("count") is not None and has_c.sum():
-        pred = algorithms.count_pred(part["count"], X[has_c])
-        for name, p in {"count": pred, "persistence_count": naive["count_now"].to_numpy()[has_c],
-                        "yesterday_count": naive["count_yesterday"].to_numpy()[has_c],
-                        "profile_count": prof["count"].to_numpy()[has_c]}.items():
-            out[f"{prefix}_h{h}_{name}_mae"] = mae(yc[has_c], p)
-            out[f"{prefix}_h{h}_{name}_rmse"] = rmse(yc[has_c], p)
-        out[f"{prefix}_h{h}_count_n"] = float(has_c.sum())
+        pred, y = algorithms.count_pred(part["count"], X[has_c]), yc[has_c]
+        out[f"{pre}_count_mae"], out[f"{pre}_count_rmse"], out[f"{pre}_count_n"] = mae(y, pred), rmse(y, pred), float(len(y))
+        for name, col in (("persistence_count", naive["count_now"]), ("yesterday_count", naive["count_yesterday"]),
+                          ("profile_count", prof["count"])):
+            b = col.to_numpy(dtype=float)[has_c]
+            known = ~np.isnan(b)
+            out[f"{pre}_{name}_mae"], out[f"{pre}_{name}_rmse"] = mae(y[known], b[known]), rmse(y[known], b[known])
+            out[f"{pre}_{name}_n"] = float(known.sum())
+            if not known.all():
+                out[f"{pre}_count_mae_on_{name}_rows"] = mae(y[known], pred[known])
+                out[f"{pre}_count_rmse_on_{name}_rows"] = rmse(y[known], pred[known])
         if with_coverage:
             lo, hi = part["count_q"]
             lower, upper = np.clip(pred + lo, 0, None), pred + hi
-            out[f"{prefix}_h{h}_count_coverage"] = float(np.mean((yc[has_c] >= lower) & (yc[has_c] <= upper)))
-            out[f"{prefix}_h{h}_count_interval_width"] = float(np.mean(upper - lower))
+            out[f"{pre}_count_coverage"] = float(np.mean((y >= lower) & (y <= upper)))
+            out[f"{pre}_count_interval_width"] = float(np.mean(upper - lower))
     return {k: (None if isinstance(v, float) and np.isnan(v) else v) for k, v in out.items()}
 
 
@@ -150,22 +176,28 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
         va_start, va_end = window(info.split, "validation")
         frames = load_zones(conn, s["building_id"], info.zones, tr_start - LOOKBACK, va_end)
     report(0.1, f"loaded {len(frames)} zones")
+    train_frames = {z: f[f.index < tr_end] for z, f in frames.items()}
+    sensors = features.available_sensors(train_frames, info.sensors, s["feature_set"])
     bundle: dict[str, Any] = {"spec": s, "zones": info.zones, "timezone": info.timezone, "has_count": info.has_count,
-                              "sensors": info.sensors, "models": {}, "profile": {}}
+                              "sensors": sensors, "models": {}, "profile": {}}
     metrics: dict[str, Any] = {"kind": "occupancy", "has_count": info.has_count, "zones": len(info.zones)}
     for i, h in enumerate(s["horizons"], 1):
-        fs = features.build(frames, info.zones, h, s["feature_set"], info.timezone, info.has_count, info.sensors)
+        fs = features.build(frames, info.zones, h, s["feature_set"], info.timezone, info.has_count, sensors)
         tr, va = rows(fs, tr_start, tr_end), rows(fs, va_start, va_end)
         tr_p, va_p = tr & fs.presence.notna().to_numpy(), va & fs.presence.notna().to_numpy()
-        if tr_p.sum() < 500 or va_p.sum() < 50:
+        if tr_p.sum() < MIN_TRAIN_ROWS or va_p.sum() < MIN_VALIDATION_ROWS:
             raise ApiError("VALIDATION_FAILED", f"too little measured occupancy for horizon {h} min: "
                                                 f"{tr_p.sum()} train, {va_p.sum()} validation rows")
         issue = fs.meta["issue"]
         presence, fit_info = algorithms.fit_presence(s["algorithm"], fs.X[tr_p], fs.presence[tr_p].to_numpy(),
                                                      issue[tr_p].reset_index(drop=True), h, s["hyper"])
         part = {"presence": presence, "count": None, "count_q": None, "columns": list(fs.X.columns)}
-        if info.has_count:
-            tr_c, va_c = tr & fs.count.notna().to_numpy(), va & fs.count.notna().to_numpy()
+        tr_c, va_c = tr & fs.count.notna().to_numpy(), va & fs.count.notna().to_numpy()
+        if info.has_count and (tr_c.sum() < MIN_TRAIN_ROWS or va_c.sum() < MIN_VALIDATION_ROWS):
+            # presence is still modelled; the count model and its interval are not
+            log.warning("h=%s: count model skipped (%s train, %s validation count rows)", h, tr_c.sum(), va_c.sum())
+            fit_info["count_skipped"] = 1
+        elif info.has_count:
             count, count_info = algorithms.fit_count(s["algorithm"], fs.X[tr_c], fs.count[tr_c].to_numpy(),
                                                      issue[tr_c].reset_index(drop=True), h, s["hyper"])
             resid = fs.count[va_c].to_numpy() - algorithms.count_pred(count, fs.X[va_c])
