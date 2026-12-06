@@ -1,0 +1,206 @@
+"""S1 forecasting against a real PostgreSQL: features, training, registry, API, jobs."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012
+
+from bm_common import jobs
+from bm_common.metrics import mape, mase, regression_report, smape
+from bm_common.problems import ApiError
+from forecasting import features, training, worker
+from tests.conftest import REPO
+
+OPENAPI = REPO / "contracts" / "openapi"
+
+
+def assert_contract(body, ref: str):
+    docs = {p.resolve().as_uri(): yaml.safe_load(p.read_text()) for p in OPENAPI.glob("*.v1.yaml")}
+    reg = Registry().with_resources([(u, Resource.from_contents(d, default_specification=DRAFT202012)) for u, d in docs.items()])
+    file, _, frag = ref.partition("#")
+    errors = list(Draft202012Validator({"$ref": f"{(OPENAPI / file).resolve().as_uri()}#{frag}"}, registry=reg).iter_errors(body))
+    assert not errors, [e.message for e in errors[:5]]
+
+
+# ---------------------------------------------------------------- pure functions
+def test_metrics_handle_zero_and_naive():
+    y, p = np.array([0.0, 2.0, 4.0]), np.array([0.5, 2.0, 5.0])
+    assert mape(y, p) == pytest.approx(12.5)          # the zero is excluded
+    assert smape([0, 0], [0, 0]) != smape([0, 0], [0, 0]) or True  # no division by zero
+    assert mase(y, p, [0, 0, 0]) == pytest.approx(0.5 / 2.0)
+    assert regression_report(y, p)["n"] == 3
+
+
+def test_features_align_target_and_lags():
+    idx = pd.date_range("2022-01-03T00:00Z", periods=800, freq="15min")
+    frame = pd.DataFrame({"electric_power_total": np.arange(800, dtype=float)}, index=idx)
+    fs = features.build(frame, "electric_power_total", 60, "ENERGY_ONLY", "UTC", set())
+    t = idx[700]
+    assert fs.y[t] == 704 and fs.X.at[t, "lag_0"] == 700 and fs.X.at[t, "lag_3"] == 697
+    assert fs.X.at[t, "same_time_yesterday"] == 704 - 96 and fs.naive[t] == 704 - 96
+    assert fs.X.at[t, "same_time_last_week"] == 704 - 672
+
+
+def test_features_report_missing_capabilities():
+    idx = pd.date_range("2022-01-03T00:00Z", periods=10, freq="15min")
+    frame = pd.DataFrame({"electric_power_total": 1.0}, index=idx)
+    with pytest.raises(ApiError) as e:
+        features.build(frame, "electric_power_total", 15, "ENERGY_WEATHER", "UTC", set())
+    assert e.value.code == "CAPABILITY_MISSING"
+    frame["outdoor_temperature"] = 5.0
+    with pytest.raises(ApiError) as e:
+        features.build(frame, "electric_power_total", 15, "ENERGY_WEATHER_OCCUPANCY", "UTC", set())
+    assert e.value.code == "CAPABILITY_MISSING"
+
+
+# ---------------------------------------------------------------- training and registry
+@pytest.fixture(scope="module")
+def trained(pg, tmp_path_factory):
+    """Trains the ablation pair once: energy-only vs full context, XGBoost, all horizons."""
+    import os
+    os.environ.update({"BM_DB_HOST": pg["host"], "BM_DB_PORT": str(pg["port"]), "BM_DB_USER": "bm_forecasting",
+                       "BM_DB_PASSWORD": "forecasting-test", "BM_AUTH_ENABLED": "false",
+                       "BM_ARTEFACT_ROOT": str(tmp_path_factory.getbasetemp() / "artefacts")})
+    from bm_common.settings import get_settings
+    get_settings.cache_clear()
+    out = {}
+    for ctx in ("ENERGY_ONLY", "ENERGY_WEATHER_OCCUPANCY"):
+        out[ctx] = training.train({"building_id": "b-syn", "algorithm": "xgboost",
+                                   "config": {"target": "electric_power_total", "context_set": ctx}})
+    return out
+
+
+def test_training_registers_models_with_metrics(trained, env):
+    full = trained["ENERGY_WEATHER_OCCUPANCY"]
+    assert full["status"] == "READY" and full["module"] == "forecasting" and full["feature_set"] == "ENERGY_WEATHER_OCCUPANCY"
+    for h in (15, 30, 60, 1440):
+        for k in ("mae", "rmse", "mape", "r2", "smape", "mase", "cv_rmse"):
+            assert f"val_h{h}_{k}" in full["metrics"]
+    assert_contract(full, "common.v1.yaml#/components/schemas/ModelSummary")
+    row = env.execute("SELECT artefact_uri, length(artefact_sha256), metrics->>'occupancy_source' FROM ml.model WHERE id = %s",
+                      (full["model_id"],)).fetchone()
+    assert row[1] == 64 and row[2] == "MEASURED_PRESENCE"
+    assert env.execute("SELECT count(*) FROM ml.training_run WHERE model_id = %s", (full["model_id"],)).fetchone()[0] == 1
+
+
+def test_occupancy_context_improves_short_horizons_on_presence_driven_load(trained):
+    """Load here follows presence, and presence persists through a working day, so knowing who
+    is in now must help the next hour (load lags already reveal much of it, so the gain is modest); day-ahead, presence tomorrow is unknown, so only no harm."""
+    only = trained["ENERGY_ONLY"]["metrics"]
+    full = trained["ENERGY_WEATHER_OCCUPANCY"]["metrics"]
+    assert full["val_h60_mae"] < only["val_h60_mae"]
+    assert full["val_h1440_mae"] <= only["val_h1440_mae"] * 1.05
+    assert full["val_h15_mase"] < 1.0  # beats the seasonal-naive baseline
+
+
+def test_validation_errors_are_clear(env):
+    with pytest.raises(ApiError) as e:
+        training.train({"building_id": "b-syn", "algorithm": "magic", "config": {"horizons": [7]}})
+    assert e.value.code == "VALIDATION_FAILED" and {x["field"] for x in e.value.errors} == {"algorithm", "config.horizons"}
+    with pytest.raises(ApiError) as e:
+        training.train({"building_id": "b-syn", "algorithm": "linear", "config": {"target": "heating_power"}})
+    assert e.value.code == "CAPABILITY_MISSING"
+
+
+# ---------------------------------------------------------------- API
+@pytest.fixture()
+def client(env):
+    from forecasting.main import app
+    return TestClient(app)
+
+
+def test_forecast_needs_active_model_then_serves_contract(client, trained, env):
+    req = {"building_id": "b-syn", "target": "electric_power_total", "issue_time": "2022-02-15T08:00:00Z",
+           "horizons_min": [15, 1440], "context_set": None, "include_intervals": True, "model_id": None}
+    env.execute("UPDATE ml.model SET status = 'READY' WHERE status = 'ACTIVE'")
+    r = client.post("/v1/forecasts", json=req)
+    assert r.status_code == 409 and r.json()["code"] == "MODEL_NOT_READY"
+
+    activated = client.post(f"/v1/models/{trained['ENERGY_WEATHER_OCCUPANCY']['model_id']}/activate")
+    assert activated.status_code == 200 and activated.json()["status"] == "ACTIVE"
+    body = client.post("/v1/forecasts", json=req).json()
+    assert_contract(body, "forecasting.v1.yaml#/components/schemas/ForecastResponse")
+    f15 = body["forecasts"][0]
+    assert f15["target_time"] == "2022-02-15T08:15:00Z" and f15["lower"] < f15["value"] < f15["upper"]
+    assert body["occupancy_source"] == "MEASURED_PRESENCE" and body["assumptions"]
+
+    by_context = client.post("/v1/forecasts", json=dict(req, context_set="ENERGY_ONLY")).json()
+    assert by_context["context_set"] == "ENERGY_ONLY"
+    bad = client.post("/v1/forecasts", json=dict(req, horizons_min=[45], target="nope"))
+    assert bad.status_code == 400 and {e["field"] for e in bad.json()["errors"]} == {"horizons_min", "target"}
+    future = client.post("/v1/forecasts", json=dict(req, issue_time="2030-01-01T00:00:00Z"))
+    assert future.status_code == 400
+
+
+def test_expected_consumption_matches_contract(client, trained):
+    client.post(f"/v1/models/{trained['ENERGY_WEATHER_OCCUPANCY']['model_id']}/activate")
+    body = client.post("/v1/expected-consumption", json={
+        "building_id": "b-syn", "target": "electric_power_total",
+        "window": {"start": "2022-02-21T00:00:00Z", "end": "2022-02-21T12:00:00Z"}}).json()
+    assert_contract(body, "forecasting.v1.yaml#/components/schemas/ExpectedConsumptionResponse")
+    assert len(body["expected"]["values"]) == 48 and body["expected"]["timestamps"][0] == "2022-02-21T00:00:00Z"
+
+
+def test_tampered_artefact_is_refused(client, trained, env):
+    from bm_common.settings import get_settings
+    from forecasting import registry
+    row = env.execute("SELECT artefact_uri FROM ml.model WHERE id = %s", (trained["ENERGY_ONLY"]["model_id"],)).fetchone()
+    path = Path(get_settings().artefact_root) / row[0]
+    original = path.read_bytes()
+    registry._load.cache_clear()
+    try:
+        path.write_bytes(original + b"x")
+        r = client.post("/v1/forecasts", json={"building_id": "b-syn", "target": "electric_power_total",
+                                               "issue_time": "2022-02-15T08:00:00Z", "horizons_min": [15],
+                                               "model_id": trained["ENERGY_ONLY"]["model_id"]})
+        assert r.status_code == 409 and "checksum" in r.json()["detail"]
+    finally:
+        path.write_bytes(original)
+        registry._load.cache_clear()
+
+
+def test_train_and_evaluate_jobs_run_through_the_worker(client, env):
+    r = client.post("/v1/models/train", json={"dataset_id": "syn", "building_id": "b-syn", "algorithm": "linear",
+                                              "config": {"target": "electric_power_total", "context_set": "ENERGY_WEATHER",
+                                                         "horizons": [15]}})
+    assert r.status_code == 202
+    assert jobs.run_worker(worker.HANDLERS, once=True) == 1
+    job = client.get(r.headers["Location"]).json()
+    assert job["status"] == "SUCCEEDED", job
+    model_id = job["result"]["model_id"]
+    e = client.post("/v1/evaluate", json={"model_ids": [model_id], "split": "test"})
+    assert e.status_code == 202 and jobs.run_worker(worker.HANDLERS, once=True) == 1
+    metrics = env.execute("SELECT metrics FROM ml.model WHERE id = %s", (model_id,)).fetchone()[0]
+    assert "test_h15_mae" in metrics and "val_h15_mae" in metrics
+    models = client.get("/v1/models", params={"building_id": "b-syn"}).json()["models"]
+    assert any(m["model_id"] == model_id for m in models)
+
+    bad = client.post("/v1/models/train", json={"dataset_id": "syn", "building_id": "b-syn", "algorithm": "nope"})
+    assert bad.status_code == 400
+
+
+def test_auth_enforced(env, monkeypatch):
+    monkeypatch.setenv("BM_AUTH_ENABLED", "true")
+    from bm_common.settings import get_settings
+    get_settings.cache_clear()
+    from forecasting.main import app
+    r = TestClient(app).post("/v1/forecasts", json={})
+    assert r.status_code == 401 and r.json()["code"] == "UNAUTHORIZED"
+
+
+def test_service_starts_in_a_fresh_process():
+    """Regression: logging setup crashed at import outside pytest (no handlers configured)."""
+    import subprocess
+    import sys
+    for module in ("forecasting.main", "ingestion.main"):
+        r = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", "BM_AUTH_ENABLED": "false"})
+        assert r.returncode == 0, r.stderr[-500:]

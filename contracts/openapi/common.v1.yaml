@@ -538,7 +538,7 @@ components:
         algorithm: { type: string, examples: [xgboost] }
         config:
           type: object
-          description: Algorithm-specific hyper-parameters and feature options.
+          description: Module-specific options. Forecasting reads target, context_set and horizons from here; the rest are hyper-parameters.
           additionalProperties: true
         split: { $ref: '#/components/schemas/SplitName' }
 

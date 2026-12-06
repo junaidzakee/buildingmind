@@ -128,6 +128,42 @@ services:
         condition: service_healthy
     networks: [data]
 
+  forecasting:
+    profiles: [ml]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/forecasting.Dockerfile
+    restart: unless-stopped
+    environment: &forecasting-env
+      BM_DB_HOST: postgres
+      BM_DB_USER: bm_forecasting
+      BM_DB_PASSWORD: ${BM_FORECASTING_DB_PASSWORD:?run infrastructure/scripts/create-service-logins.sh}
+      BM_JWT_ISSUER: http://localhost:8081/realms/buildingmind
+      BM_JWT_JWKS_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/certs
+    volumes: &forecasting-volumes
+      - ./data/derived:/repo/data/derived
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data, internal]
+
+  forecasting-worker:
+    profiles: [ml]
+    image: buildingmind-forecasting
+    build:
+      context: .
+      dockerfile: infrastructure/docker/forecasting.Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "forecasting.worker"]
+    environment: *forecasting-env
+    volumes: *forecasting-volumes
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data]
+
 volumes:
   pgdata:
   uploads:

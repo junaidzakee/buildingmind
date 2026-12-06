@@ -128,3 +128,11 @@ class PermanentJobError(Exception):
     def __init__(self, message: str, code: str = "VALIDATION_FAILED"):
         super().__init__(message)
         self.code = code
+
+
+def enqueue(conn, job_type: str, payload: dict[str, Any], created_by: str | None = None) -> str:
+    """Queues a job in the caller's transaction and returns its id."""
+    job_id = str(uuid.uuid4())
+    conn.execute("INSERT INTO ops.job (id, job_type, payload, created_by) VALUES (%s, %s, %s, %s)",
+                 (job_id, job_type, Jsonb(payload), created_by))
+    return job_id

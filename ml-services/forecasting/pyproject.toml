@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bm-forecasting"
+version = "0.1.0"
+description = "BuildingMind S1: energy consumption forecasting"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "bm-common",
+  "uvicorn==0.55.0",
+  "scikit-learn==1.9.1",
+  "xgboost==3.4.1",
+  "joblib==1.6.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest==9.2.0", "httpx==0.29.0", "testcontainers[postgres]==4.15.0", "jsonschema==4.26.0", "referencing>=0.36"]
+
+[tool.setuptools.packages.find]
+include = ["forecasting*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

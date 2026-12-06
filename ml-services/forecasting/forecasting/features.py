@@ -1,0 +1,105 @@
+"""Feature construction for direct multi-horizon forecasting.
+
+A row describes issue time t and predicts the target at t + h. Everything used is known
+at t, with one documented assumption: for the weather context, the observed weather at
+t + h stands in for a weather forecast (a "perfect forecast" proxy; real forecasts would
+be less accurate). Occupancy uses what is measured at t; a synthetic occupancy series is
+a fixed schedule, so its value at t + h is known in advance and may be used as an input
+(never as a target, CLAUDE.md).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+
+import numpy as np
+import pandas as pd
+
+from bm_common.problems import ApiError
+from forecasting import STEP_MIN
+
+WEATHER = ("outdoor_temperature", "solar_irradiance", "outdoor_humidity")
+STEPS_PER_DAY = 24 * 60 // STEP_MIN
+STEPS_PER_WEEK = 7 * STEPS_PER_DAY
+
+
+@dataclass
+class FeatureSet:
+    X: pd.DataFrame
+    y: pd.Series              # target at t + h, indexed by issue time t
+    naive: pd.Series          # seasonal-naive forecast of the same target (value one day earlier)
+    occupancy_source: str | None = None
+    assumptions: list[dict] = field(default_factory=list)
+
+
+def occupancy_source(frame: pd.DataFrame) -> str | None:
+    if "occupancy_presence" in frame and frame["occupancy_presence"].notna().any():
+        return "MEASURED_PRESENCE"
+    if "occupancy_count" in frame and frame["occupancy_count"].notna().any():
+        return "MEASURED_COUNT"
+    if "occupancy_synthetic" in frame and frame["occupancy_synthetic"].notna().any():
+        return "SYNTHETIC_SCHEDULE"
+    return None
+
+
+def build(frame: pd.DataFrame, target: str, horizon_min: int, context_set: str, timezone: str,
+          holidays: set[date]) -> FeatureSet:
+    if target not in frame:
+        raise ApiError("CAPABILITY_MISSING", f"no '{target}' data in range", missing=[target])
+    h = horizon_min // STEP_MIN
+    y_now = frame[target]
+    X = pd.DataFrame(index=frame.index)
+    for k in range(4):
+        X[f"lag_{k}"] = y_now.shift(k)
+    X["same_time_yesterday"] = y_now.shift(STEPS_PER_DAY - h) if h <= STEPS_PER_DAY else np.nan
+    X["same_time_last_week"] = y_now.shift(STEPS_PER_WEEK - h)
+    X["roll_mean_1h"] = y_now.rolling(4, min_periods=2).mean()
+    X["roll_mean_24h"] = y_now.rolling(STEPS_PER_DAY, min_periods=STEPS_PER_DAY // 2).mean()
+
+    when = (frame.index + pd.Timedelta(minutes=horizon_min)).tz_convert(timezone)
+    hour = when.hour + when.minute / 60.0
+    X["hour_sin"] = np.sin(2 * np.pi * hour / 24)
+    X["hour_cos"] = np.cos(2 * np.pi * hour / 24)
+    X["dow_sin"] = np.sin(2 * np.pi * when.day_of_week / 7)
+    X["dow_cos"] = np.cos(2 * np.pi * when.day_of_week / 7)
+    X["is_weekend"] = (when.day_of_week >= 5).astype(float)
+    X["is_holiday"] = np.array([d in holidays for d in when.date], dtype=float)
+    X["doy_sin"] = np.sin(2 * np.pi * when.day_of_year / 365.25)
+    X["doy_cos"] = np.cos(2 * np.pi * when.day_of_year / 365.25)
+
+    fs_assumptions: list[dict] = []
+    if context_set in ("ENERGY_WEATHER", "ENERGY_WEATHER_OCCUPANCY"):
+        found = [w for w in WEATHER if w in frame and frame[w].notna().any()]
+        if not found:
+            raise ApiError("CAPABILITY_MISSING", "no weather data for the weather context",
+                           missing=["outdoor_temperature"])
+        for w in found:
+            X[f"{w}_at_target"] = frame[w].shift(-h)
+            X[f"{w}_now"] = frame[w]
+        fs_assumptions.append({"field": "weather", "value": None, "unit": None,
+                               "reason": "observed weather at the target time is used as a perfect weather forecast"})
+        for w in sorted(set(WEATHER) - set(found)):
+            fs_assumptions.append({"field": w, "value": None, "unit": None, "reason": "not available for this building"})
+
+    source = None
+    if context_set == "ENERGY_WEATHER_OCCUPANCY":
+        source = occupancy_source(frame)
+        if source is None:
+            raise ApiError("CAPABILITY_MISSING", "no occupancy data for the occupancy context",
+                           missing=["occupancy_presence", "occupancy_measured"])
+        if "occupancy_presence" in frame and frame["occupancy_presence"].notna().any():
+            X["presence_now"] = frame["occupancy_presence"]
+            X["presence_last_1h"] = frame["occupancy_presence"].rolling(4, min_periods=1).mean()
+            X["presence_same_time_yesterday"] = frame["occupancy_presence"].shift(STEPS_PER_DAY - h) \
+                if h <= STEPS_PER_DAY else np.nan
+        if "occupancy_count" in frame and frame["occupancy_count"].notna().any():
+            X["count_now"] = frame["occupancy_count"]
+        if "occupancy_synthetic" in frame and frame["occupancy_synthetic"].notna().any():
+            X["schedule_at_target"] = frame["occupancy_synthetic"].shift(-h)
+            fs_assumptions.append({"field": "occupancy_synthetic", "value": None, "unit": "count",
+                                   "reason": "synthetic occupancy used only as a known schedule input"})
+
+    y = y_now.shift(-h)
+    naive = y_now.shift(STEPS_PER_DAY - h) if h <= STEPS_PER_DAY else y_now.shift(STEPS_PER_WEEK - h)
+    return FeatureSet(X=X, y=y, naive=naive, occupancy_source=source, assumptions=fs_assumptions)

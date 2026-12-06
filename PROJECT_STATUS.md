@@ -23,13 +23,19 @@ Last updated: 2026-12-05
   - Migration V8 (dataset runs, ingestion grants); `bm_ingestion` login script; nine dataset mappings in `contracts/dataset-mappings/`.
   - Real data loaded through the backend API: NEST ×3 (12.9 M readings), Open-Meteo ×3, ROBOD (123 points), ASHRAE DB II (109,033 records), LBNL (49 runs as Parquet), 45 holidays, 8,760 carbon hours, 315 tariffs.
   - Tests: 22 ingestion tests (real PostgreSQL, run as the least-privilege login), backend 21/21, end-to-end smoke 12/12. Real-data run found and fixed three bugs (empty-bucket sums, run-id sign collision, smoke test touching real data).
+- **Build step 4a — S1 forecasting** (branch `feat/forecasting`):
+  - `ml-services/forecasting`: direct multi-horizon models (15, 30, 60, 1440 min), context sets ENERGY_ONLY / ENERGY_WEATHER / ENERGY_WEATHER_OCCUPANCY, algorithms linear (ridge), random forest, XGBoost; 90% intervals from validation residuals; model registry in `ml.model` with SHA-256-checked artefacts; train/evaluate jobs; `/v1/forecasts`, `/v1/expected-consumption`, model endpoints; ablation CLI; Docker image and compose services.
+  - Assumptions: observed weather at the target time stands in for a weather forecast; synthetic occupancy is used only as a known schedule input.
+  - `bm_common.metrics` (MAE, RMSE, MAPE excluding near-zero loads, sMAPE, MASE, CV(RMSE), R²); migration V9 (ML services queue jobs); `bm_forecasting` login; `run-ml.sh`.
+  - Real data: context ablation on SolAce gross power, 3 algorithms x 3 contexts, validated and tested (36 horizon models, metrics in `ml.model`); best on validation (random forest, full context) is ACTIVE for `b-solace`.
+  - Tests: 12 forecasting tests (real PostgreSQL, least-privilege login, contract checks, tampered-artefact refusal, fresh-process startup); ingestion 22/22. Fixed a startup crash in `bm_common` logging that only appeared outside pytest.
 
 ## Next (build order, ARCHITECTURE §13)
 
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. S1 and S2, then S3 and S4, then optimisation.
+4. ~~S1~~ (done) and S2, then S3 and S4, then optimisation. S1 open: deep models (LSTM, GRU, CNN-LSTM, Transformer), ablation on DFAB/UMAR, service-account tokens so the backend can call it.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
