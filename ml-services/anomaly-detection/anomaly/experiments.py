@@ -98,15 +98,15 @@ def lbnl(args) -> None:
     saved = benchmark.train_all(args.algorithms)
     ranked = sorted(saved, key=lambda m: -(m["metrics"].get("val_mean_run_auc") or 0))
     for m in ranked:
-        log.info("%-17s %-12s val mean run AUC %s  false alarms %s  %s", m["algorithm"], m["feature_set"],
+        log.info("%-17s %-16s val mean run AUC %s  false alarms %s  %s", m["algorithm"], m["feature_set"],
                  _r(m["metrics"].get("val_mean_run_auc")), _r(m["metrics"].get("val_false_alarm_rate")), m["model_id"])
-    best = ranked[0]
+    best = next(m for m in ranked if m["feature_set"] in benchmark.SERVED)   # ablation arms are never candidates
     with db.connect() as conn:   # recorded before test is scored
         conn.execute("UPDATE ml.model SET metrics = metrics || %s WHERE id = %s",
                      (Jsonb({"selected_on_validation": True}), best["model_id"]))
     log.info("selected on validation: %s %s", best["algorithm"], best["feature_set"])
     for r in benchmark.test([m["model_id"] for m in saved]):
-        log.info("%-17s %-12s TEST mean run AUC %s  false alarms %s  day detection %s", r["algorithm"],
+        log.info("%-17s %-16s TEST mean run AUC %s  false alarms %s  day detection %s", r["algorithm"],
                  r["feature_set"], _r(r["metrics"].get("test_mean_run_auc")), _r(r["metrics"].get("test_false_alarm_rate")),
                  _r(r["metrics"].get("test_mean_day_detection_rate")))
 

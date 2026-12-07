@@ -35,7 +35,7 @@ from psycopg.types.json import Jsonb
 from sklearn.metrics import average_precision_score, roc_auc_score
 
 from anomaly import DETECTORS, SERVICE, training
-from anomaly.data import SETPOINT_BAND, Scope
+from anomaly.data import SETPOINT_BAND, Scope, not_recovering
 from anomaly.features import FeatureBuilder
 from anomaly import rules
 from bm_common import db, registry
@@ -70,6 +70,7 @@ def frame(file_uri: str) -> pd.DataFrame:
     cooling = (r["chilled_water_flow"] * RHO_W * (r["chilled_water_return_temperature"] - r["chilled_water_supply_temperature"])).clip(lower=0)
     heating = (r["hot_water_flow"] * RHO_W * (r["hot_water_supply_temperature"] - r["hot_water_return_temperature"])).clip(lower=0)
     t, hsp, csp = r["zone_air_temperature"], r["zone_heating_setpoint"], r["zone_cooling_setpoint"]
+    outside = np.maximum(t - csp, 0) + np.maximum(hsp - t, 0)   # distance outside the deadband, K
     f = pd.DataFrame({
         "load": heating + cooling, "heating_power": heating, "cooling_power": cooling,
         "outdoor_temperature": r["outdoor_temperature"], "outdoor_humidity": r["outdoor_humidity"],
@@ -80,9 +81,19 @@ def frame(file_uri: str) -> pd.DataFrame:
         "outdoor_air_flow": r["outdoor_air_flow"],
         # the FCU has a heating/cooling deadband, not one setpoint: "unmet" = outside it by the band
         "setpoint_error": np.maximum(t - csp, 0) - np.maximum(hsp - t, 0),
-        "setpoint_unmet_zones": ((t > csp + SETPOINT_BAND) | (t < hsp - SETPOINT_BAND)).astype(float),
+        "setpoint_unmet_zones": ((outside > SETPOINT_BAND) & not_recovering(outside, [hsp, csp])).astype(float),
     }, index=r.index)
     return f
+
+
+def _aligned(frames: dict[str, pd.DataFrame], clean_id: str) -> pd.DatetimeIndex:
+    """All runs share the fault-free run's calendar; rows are compared by position, so check it."""
+    index = frames[clean_id].index
+    for run_id, f in frames.items():
+        if not f.index.equals(index):
+            raise ApiError("VALIDATION_FAILED", f"{DATASET}: run {run_id} has different timestamps from the fault-free "
+                                                f"run ({len(f)} vs {len(index)} rows); re-ingest the dataset")
+    return index
 
 
 def folds(index: pd.DatetimeIndex) -> dict[str, np.ndarray]:
@@ -134,19 +145,21 @@ def severity_order(label: str, severity: str | None) -> float | None:
 
 
 def fit(f: pd.DataFrame, split: dict[str, np.ndarray], algorithm: str, context_aware: bool, alarm_rate: float,
-        hyper: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        hyper: dict[str, Any], inputs: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     return training.fit_scope(scope(f), algorithm, context_aware, alarm_rate, hyper, "UTC", split["train"],
-                              split["validation"])
+                              split["validation"], inputs)
 
 
 def score_run(part: dict[str, Any], f: pd.DataFrame, algorithm: str) -> dict[str, Any]:
     result = training.run_scope(part, scope(f), algorithm)
     rule_any = np.zeros(len(f), bool)
+    per_rule = {}
     for name in RULE_NAMES:
         m = result["rule_masks"].get(name)
         if m is not None:
-            rule_any |= _min_duration(m, rules.RULES[name]["min_steps"])
-    return {"scores": result["scores"], "flags": result["flags"], "rules": rule_any}
+            per_rule[name] = _min_duration(m, rules.RULES[name]["min_steps"])
+            rule_any |= per_rule[name]
+    return {"scores": result["scores"], "flags": result["flags"], "rules": rule_any, "per_rule": per_rule}
 
 
 def _min_duration(mask: np.ndarray, steps: int) -> np.ndarray:
@@ -166,6 +179,10 @@ def metrics_on(split_name: str, rows: np.ndarray, index: pd.DatetimeIndex, clean
     out: dict[str, Any] = {f"{p}_false_alarm_rate": float(np.mean(clean["flags"][rows])),
                            f"{p}_false_alarm_days": fa_days, f"{p}_days": n_days,
                            f"{p}_rule_false_alarm_rate": float(np.mean(clean["rules"][rows]))}
+    for name, m in clean["per_rule"].items():   # per rule: false alarms on fault-free steps, recall on faulty steps
+        out[f"{p}_rule_false_alarm_rate_{name}"] = float(np.mean(m[rows]))
+        out[f"{p}_rule_row_recall_{name}"] = float(np.mean([s["per_rule"][name][rows].mean() for _, s in faults])) \
+            if faults else None
     aucs, aps, recalls, day_rates, rule_recalls = [], [], [], [], []
     per_run: dict[str, dict[str, Any]] = {}
     sev_x: dict[str, list[float]] = {}
@@ -214,38 +231,47 @@ def _jsonable(v: Any) -> Any:
     return v
 
 
-def train_all(algorithms: list[str] | None = None, feature_sets: tuple[bool, ...] = (True, False),
+SERVED = ("CONTEXT", "ENERGY_ONLY")                 # the two feature sets the API serves: selection candidates
+ABLATION = ("CONTEXT_NO_HVAC", "HVAC_NO_CONTEXT")   # separate context from extra HVAC channels; never selected
+
+
+def train_all(algorithms: list[str] | None = None, input_sets: tuple[str, ...] = SERVED + ABLATION,
               alarm_rate: float = 0.01, progress=None) -> list[dict[str, Any]]:
-    """Fits every candidate on fault-free training weeks; stores validation metrics only."""
+    """Fits every candidate on fault-free training weeks; stores validation metrics only. Ablation
+    input sets are marked `ablation` and are not selection candidates."""
     report = progress or (lambda f, m: log.info(m))
     with db.connect() as conn:
         all_runs = runs(conn)
     clean_run, fault_runs = all_runs[0], all_runs[1:]
     frames = {r["run_id"]: frame(r["file_uri"]) for r in all_runs}
-    index = frames[clean_run["run_id"]].index
+    index = _aligned(frames, clean_run["run_id"])
     split = folds(index)
     saved = []
-    candidates = [(a, c) for a in (algorithms or list(DETECTORS)) for c in feature_sets]
-    for i, (algorithm, context_aware) in enumerate(candidates, 1):
+    candidates = [(a, s) for a in (algorithms or list(DETECTORS)) for s in input_sets]
+    for i, (algorithm, inputs) in enumerate(candidates, 1):
         started = time.time()
-        part, info = fit(frames[clean_run["run_id"]], split, algorithm, context_aware, alarm_rate, {})
+        context_aware = inputs != "ENERGY_ONLY" and inputs != "HVAC_NO_CONTEXT"
+        part, info = fit(frames[clean_run["run_id"]], split, algorithm, context_aware, alarm_rate, {}, inputs)
         clean = score_run(part, frames[clean_run["run_id"]], algorithm)
         faults = [(r, score_run(part, frames[r["run_id"]], algorithm)) for r in fault_runs]
         val = metrics_on("val", split["validation"], index, clean, faults)
-        version = f"{algorithm}-{'ctx' if context_aware else 'energy'}-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"
-        metrics = {"kind": KIND, "labelled": True, "context_aware": context_aware, "alarm_rate_nominal": alarm_rate,
+        version = f"{algorithm}-{inputs.lower()}-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"
+        metrics = {"kind": KIND, "labelled": True, "context_aware": context_aware, "inputs": inputs,
+                   "ablation": inputs in ABLATION, "alarm_rate_nominal": alarm_rate,
                    **{f"fcu_{k}": v for k, v in info.items() if v is not None}, **val,
                    "train_seconds": round(time.time() - started, 1)}
-        bundle = {"kind": KIND, "spec": {"algorithm": algorithm, "context_aware": context_aware, "alarm_rate": alarm_rate,
-                                         "hyper": {}}, "timezone": "UTC", "version": version, "scopes": {"fcu": part}}
+        bundle = {"kind": KIND, "spec": {"algorithm": algorithm, "context_aware": context_aware, "inputs": inputs,
+                                         "alarm_rate": alarm_rate, "hyper": {}},
+                  "timezone": "UTC", "version": version, "scopes": {"fcu": part}}
         with db.connect() as conn:
             row = registry.save(conn, SERVICE, bundle, building_id=None, dataset_id=DATASET, algorithm=algorithm,
                                 name=f"{DATASET}-{algorithm}", version=version,
-                                feature_set=training.feature_set(context_aware), metrics=_jsonable(metrics),
-                                config={"context_aware": context_aware, "alarm_rate": alarm_rate}, split="validation",
+                                feature_set=inputs, metrics=_jsonable(metrics),
+                                config={"context_aware": context_aware, "inputs": inputs, "alarm_rate": alarm_rate},
+                                split="validation",
                                 job_id=None)
         saved.append(registry.summary(row))
-        report(i / len(candidates), f"{algorithm} {training.feature_set(context_aware)}: "
+        report(i / len(candidates), f"{algorithm} {inputs}: "
                                     f"val mean run AUC {val['val_mean_run_auc']}")
     return saved
 
@@ -261,7 +287,7 @@ def test(model_ids: list[str], progress=None) -> list[dict[str, Any]]:
             raise ApiError("VALIDATION_FAILED", f"model {r['model_id']} is not an LBNL benchmark model")
     clean_run, fault_runs = all_runs[0], all_runs[1:]
     frames = {r["run_id"]: frame(r["file_uri"]) for r in all_runs}
-    index = frames[clean_run["run_id"]].index
+    index = _aligned(frames, clean_run["run_id"])
     split = folds(index)
     out = []
     for i, row in enumerate(rows, 1):

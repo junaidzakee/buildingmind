@@ -30,13 +30,30 @@ POWER_TYPES = ("electric_power_gross", "electric_power_total", "hvac_power", "he
 # mixes in PV generation, and waste is about consumption.
 BUILDING_PRIMARY = ("electric_power_gross", "electric_power_total", "hvac_power", "heating_power", "cooling_power")
 ZONE_LOAD_TYPES = ("lighting_power", "plug_power", "fan_power", "cooling_power")
-WEATHER_TYPES = ("outdoor_temperature", "solar_irradiance", "dew_point_temperature")
-ZONE_STATE_TYPES = ("zone_air_temperature", "zone_setpoint", "valve_position", "cooling_valve_position", "window_state",
+WEATHER_TYPES = ("outdoor_temperature", "solar_irradiance", "dew_point_temperature", "outdoor_humidity")
+# valve_position is a zone valve whose medium the mappings do not state (on DFAB the same valves heat and cool:
+# hvac_power is signed), so it is never read as a heating valve; only heating_valve_position and
+# cooling_valve_position say which medium they carry.
+ZONE_STATE_TYPES = ("zone_air_temperature", "zone_setpoint", "valve_position", "heating_valve_position",
+                    "cooling_valve_position", "window_state",
                     "supply_air_temperature", "fan_speed", "damper_position")
 OCCUPANCY_TYPES = ("occupancy_count", "occupancy_presence", "occupancy_synthetic")
 ALL_TYPES = (*POWER_TYPES, *WEATHER_TYPES, *ZONE_STATE_TYPES, *OCCUPANCY_TYPES)
 LOOKBACK = timedelta(days=2)          # rolling features (1 h) and LSTM sequences (4 h), with margin
 VALVE_SATURATED, SETPOINT_BAND = 0.95, 1.5
+RECOVERY_STEPS = 8   # 2 h after a setpoint change
+
+
+def not_recovering(err: pd.Series, setpoints: list[pd.Series]) -> pd.Series:
+    """True where a setpoint error is not explained by a recent setpoint change (setback end, schedule
+    step): no setpoint changed in the last 2 h. With setpoint_unmet's 2-h minimum, a zone is flagged only
+    if it is still off setpoint 4 h after a change. (A per-step "no progress in the last hour" test was
+    tried and rejected: sensor noise split long runs into more events; research doc section 7.)"""
+    if not setpoints:
+        return pd.Series(True, index=err.index)
+    changed = pd.concat([sp.diff().abs().rolling(RECOVERY_STEPS, min_periods=1).max() for sp in setpoints],
+                        axis=1).max(axis=1) > 0.05
+    return ~changed
 
 
 @dataclass
@@ -205,7 +222,8 @@ def _zone_summary(zones: dict[str, pd.DataFrame], grid: pd.DatetimeIndex) -> pd.
         return pd.concat(cols, axis=1).mean(axis=1) if cols else None
 
     for col, name in (("zone_air_temperature", "zone_temperature"), ("valve_position", "valve_mean"),
-                      ("cooling_valve_position", "cooling_valve"), ("window_state", "window_open"),
+                      ("heating_valve_position", "heating_valve"), ("cooling_valve_position", "cooling_valve"),
+                      ("window_state", "window_open"),
                       ("supply_air_temperature", "supply_air_temperature"), ("fan_speed", "fan_speed"),
                       ("damper_position", "damper_position")):
         s = mean_of(col)
@@ -216,10 +234,11 @@ def _zone_summary(zones: dict[str, pd.DataFrame], grid: pd.DatetimeIndex) -> pd.
         if "zone_air_temperature" in z and "zone_setpoint" in z:
             err = (z["zone_air_temperature"] - z["zone_setpoint"]).abs()
             errors.append(err)
-            valve = z[[c for c in ("valve_position", "cooling_valve_position") if c in z]].max(axis=1) \
-                if any(c in z for c in ("valve_position", "cooling_valve_position")) else None
+            steady = not_recovering(err, [z["zone_setpoint"]])
+            valves = [c for c in ("valve_position", "heating_valve_position", "cooling_valve_position") if c in z]
+            valve = z[valves].max(axis=1) if valves else None
             if valve is not None:
-                unmet.append(((valve >= VALVE_SATURATED) & (err > SETPOINT_BAND)).astype(float).where(
+                unmet.append(((valve >= VALVE_SATURATED) & (err > SETPOINT_BAND) & steady).astype(float).where(
                     valve.notna() & err.notna()))
     if errors:
         out["setpoint_error"] = pd.concat(errors, axis=1).mean(axis=1)

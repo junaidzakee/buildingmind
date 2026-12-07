@@ -6,6 +6,12 @@ Two feature sets (the context ablation the specification asks for):
 - CONTEXT (context_aware = true): the above, plus each signal's residual against the context
   baseline, plus weather, local calendar, occupancy and HVAC state.
 
+Ablation input sets (experiments only, never served; the API has context_aware true/false):
+- CONTEXT_NO_HVAC: energy + residual + weather, calendar, occupancy and schedule (no HVAC state);
+- HVAC_NO_CONTEXT: energy + HVAC state (no residual, weather, calendar, occupancy or schedule).
+They separate the effect of context (what the building does not control) from that of extra HVAC
+sensor channels, which CONTEXT adds at the same time.
+
 Context baseline: expected consumption given only what the building does not control - weather,
 local time, occupancy (or the operating schedule: setpoints, equipment mode). HVAC state
 (valves, temperatures) is deliberately not a baseline input, so HVAC waste is not explained
@@ -34,6 +40,9 @@ HVAC_STATE = ("zone_temperature", "valve_mean", "cooling_valve", "heating_valve"
               "outdoor_air_flow")
 CALENDAR = ("hour_sin", "hour_cos", "dow_sin", "dow_cos", "is_weekend")
 CLIP = 50.0
+# input set -> (residual against the baseline, weather/calendar/occupancy/schedule, HVAC state)
+INPUT_SETS = {"CONTEXT": (True, True, True), "ENERGY_ONLY": (False, False, False),
+              "CONTEXT_NO_HVAC": (True, True, False), "HVAC_NO_CONTEXT": (False, False, True)}
 
 
 def calendar(index: pd.DatetimeIndex, timezone: str) -> pd.DataFrame:
@@ -67,8 +76,11 @@ class Prepared:
 class FeatureBuilder:
     """Fitted on a scope's training rows; stores only numpy arrays, lists and sklearn models."""
 
-    def __init__(self, targets: list[str], context_aware: bool, timezone: str):
+    def __init__(self, targets: list[str], context_aware: bool, timezone: str, inputs: str | None = None):
         self.targets, self.context_aware, self.timezone = list(targets), bool(context_aware), timezone
+        self.inputs = inputs or ("CONTEXT" if context_aware else "ENERGY_ONLY")
+        if self.inputs not in INPUT_SETS:
+            raise ValueError(f"unknown input set {self.inputs}")
         self.baseline_inputs: list[str] = []
         self.baselines: dict[str, Any] = {}
         self.context_columns: list[str] = []
@@ -87,13 +99,19 @@ class FeatureBuilder:
         return pd.DataFrame({t: self.baselines[t].predict(B.to_numpy(dtype=float)) for t in self.targets},
                             index=frame.index)
 
+    def _sets(self) -> tuple[bool, bool, bool]:
+        # models saved before input sets existed carry only context_aware
+        return INPUT_SETS[getattr(self, "inputs", None) or ("CONTEXT" if self.context_aware else "ENERGY_ONLY")]
+
     def _raw(self, frame: pd.DataFrame, expected: pd.DataFrame) -> pd.DataFrame:
+        residual, context, _ = self._sets()
         parts = [_energy(frame, self.targets)]
-        if self.context_aware:
+        if residual:
             parts.append(pd.DataFrame({f"{t}_resid": frame[t] - expected[t] for t in self.targets}, index=frame.index))
-            ctx = {c: frame[c] for c in self.context_columns if c in frame and c not in CALENDAR}
-            parts.append(pd.DataFrame(ctx, index=frame.index).reindex(
-                columns=[c for c in self.context_columns if c not in CALENDAR]))
+        names = [c for c in self.context_columns if c not in CALENDAR]
+        if names:
+            parts.append(pd.DataFrame({c: frame[c] for c in names if c in frame}, index=frame.index).reindex(columns=names))
+        if context:
             parts.append(calendar(frame.index, self.timezone))
         return pd.concat(parts, axis=1)
 
@@ -108,8 +126,10 @@ class FeatureBuilder:
                                                   min_samples_leaf=40, random_state=42)
             self.baselines[t] = model.fit(B.loc[rows, self.baseline_inputs].to_numpy(dtype=float),
                                           frame.loc[rows, t].to_numpy(dtype=float))
-        self.context_columns = [c for c in (*WEATHER, *OCCUPANCY, *SCHEDULE, *HVAC_STATE) if c in frame
-                                and frame.loc[train, c].notna().any()] + list(CALENDAR)
+        _, context, hvac = self._sets()
+        groups = (*((WEATHER, OCCUPANCY, SCHEDULE) if context else ()), *((HVAC_STATE,) if hvac else ()))
+        self.context_columns = [c for g in groups for c in g if c in frame and frame.loc[train, c].notna().any()] + (
+            list(CALENDAR) if context else [])
         expected = self.expected(frame)
         raw = self._raw(frame, expected)
         self.columns = list(raw.columns)
@@ -139,5 +159,5 @@ class FeatureBuilder:
 
     def threshold_columns(self) -> list[int]:
         """Columns the statistical threshold watches: residuals (context) or levels (energy only)."""
-        names = [f"{t}_resid" for t in self.targets] if self.context_aware else list(self.targets)
+        names = [f"{t}_resid" for t in self.targets] if self._sets()[0] else list(self.targets)
         return [self.columns.index(n) for n in names]

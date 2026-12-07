@@ -91,13 +91,13 @@ def mask(index: pd.DatetimeIndex, start: pd.Timestamp, end: pd.Timestamp) -> np.
 
 
 def fit_scope(scope: Scope, algorithm: str, context_aware: bool, alarm_rate: float, hyper: dict[str, Any], tz: str,
-              train: np.ndarray, val: np.ndarray) -> tuple[dict[str, Any], dict[str, Any]]:
+              train: np.ndarray, val: np.ndarray, inputs: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Fits baseline, scaling and detector on training rows; threshold on validation rows."""
     frame = scope.frame
     # a secondary meter with too little training data (e.g. installed later) is left out, not fatal
     targets = ["load"] + [t for t in scope.targets[1:] if (train & frame[t].notna().to_numpy()).sum() >= MIN_TRAIN_ROWS]
     try:
-        builder = FeatureBuilder(targets, context_aware, tz).fit(frame, train)
+        builder = FeatureBuilder(targets, context_aware, tz, inputs).fit(frame, train)
     except ValueError as exc:
         raise ApiError("VALIDATION_FAILED", f"scope {scope.scope_id}: {exc}") from None
     prep = builder.transform(frame)
@@ -184,6 +184,8 @@ def summarise(prefix: str, scored: list[tuple[np.ndarray, np.ndarray]], evs: lis
         out[f"{prefix}_events_{k.lower()}"] = float(v)
     out[f"{prefix}_detector_events"] = float(sum(1 for e in evs if e["source"] == "detector"))
     out[f"{prefix}_rule_events"] = float(sum(1 for e in evs if e["source"] != "detector"))
+    for rule, n in Counter(e["source"][5:] for e in evs if e["source"].startswith("rule:")).items():
+        out[f"{prefix}_rule_events_{rule}"] = float(n)
     out[f"{prefix}_wasted_kwh"] = float(sum(e["wasted_kwh"] or 0 for e in evs))
     return out
 

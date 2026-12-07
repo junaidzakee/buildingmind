@@ -21,10 +21,16 @@ positive, at least a quarter of the mean absolute load):
 Waste (kWh, energy above a reference, never negative): EMPTY_ROOM_LOAD above the scope's median
 empty-room load; UNEXPECTED_CONSUMPTION and HVAC_INEFFICIENCY above expected consumption; none
 for SENSOR_FAULT and OTHER.
+
+Merging (`merge`): one incident seen in several detection windows is one event. Its span is the
+union of the parts, its waste the stored waste plus the new detection's waste outside the stored
+span, observed and expected load are duration-weighted means, the type is the highest-priority
+type of the parts, and the severity is re-rated on the merged event (never lowered).
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -36,6 +42,9 @@ from anomaly.rules import RULES
 HOURS = STEP_MIN / 60
 HVAC_RULES = ("simultaneous_heat_cool", "setpoint_unmet", "season_mismatch")
 SENSOR_RULES = ("negative_or_implausible", "flatline")
+TYPE_PRIORITY = ("SENSOR_FAULT", "HVAC_INEFFICIENCY", "EMPTY_ROOM_LOAD", "UNEXPECTED_CONSUMPTION", "OTHER")
+SEVERITIES = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
+NO_WASTE = ("SENSOR_FAULT", "OTHER")
 LABELS = {"load": "load", "electric_power_total": "electric load", "hvac_power": "HVAC power",
           "heating_power": "heating power", "cooling_power": "cooling power", "lighting_power": "lighting power",
           "plug_power": "plug load", "fan_power": "fan power", "outdoor_temperature": "outdoor temperature",
@@ -145,7 +154,8 @@ def _event(scope, frame: pd.DataFrame, expected: pd.DataFrame, stats: dict[str, 
     diff = None if obs is None or exp is None else obs - exp
     dev = None   # a percentage only against a clearly positive expected load (not near zero or negative net load)
     scale = stats.get("load_scale") or 0.0
-    if diff is not None and exp > max(0.05, 0.25 * scale):
+    dev_floor = max(0.05, 0.25 * scale)
+    if diff is not None and exp > dev_floor:
         dev = diff / exp * 100
     empty_share = float((f["occupied"] == 0).mean()) if "occupied" in f and f["occupied"].notna().any() else 0.0
     if rule is not None:
@@ -192,7 +202,68 @@ def _event(scope, frame: pd.DataFrame, expected: pd.DataFrame, stats: dict[str, 
             "observed_kw": None if obs is None else round(obs, 4), "expected_kw": None if exp is None else round(exp, 4),
             "deviation_pct": None if dev is None else round(dev, 1), "wasted_kwh": None if wasted is None else round(wasted, 3),
             "context": ctx, "explanation": {"summary": summary, "evidence": evidence, "expected_from": expected_from},
-            "source": f"rule:{rule}" if rule else "detector", "rules": fired}
+            "source": f"rule:{rule}" if rule else "detector", "rules": fired,
+            "rating": {"daily_kwh": stats.get("daily_kwh"), "dev_floor": dev_floor}}
+
+
+def _ts(v) -> pd.Timestamp:
+    return pd.Timestamp(v).tz_convert("UTC") if pd.Timestamp(v).tzinfo else pd.Timestamp(v).tz_localize("UTC")
+
+
+def _h(a, b) -> float:
+    return max(0.0, (_ts(b) - _ts(a)).total_seconds() / 3600)
+
+
+def merge(stored: list[dict[str, Any]], new: dict[str, Any]) -> dict[str, Any]:
+    """One event from stored events (disjoint, sorted by start) and a new detection that overlaps or
+    touches them. Returns the fields to write on the first stored event."""
+    spans = [(_ts(r["started_at"]), _ts(r["ended_at"] if r["ended_at"] is not None else r["started_at"])) for r in stored]
+    ns, ne = _ts(new["started_at"]), _ts(new["ended_at"])
+    new_h = _h(ns, ne)
+    out_h = max(0.0, new_h - sum(_h(max(ns, a), min(ne, b)) for a, b in spans))   # new hours outside stored spans
+    parts = [(r["observed_kw"], r["expected_kw"], _h(a, b)) for r, (a, b) in zip(stored, spans)]
+    parts.append((new["observed_kw"], new["expected_kw"], out_h))
+
+    def wmean(i: int) -> float | None:
+        vals = [(p[i], p[2]) for p in parts if p[i] is not None and p[2] > 0]
+        if not vals:
+            vals = [(p[i], 1.0) for p in parts if p[i] is not None]
+        return sum(v * w for v, w in vals) / sum(w for _, w in vals) if vals else None
+
+    obs, exp = wmean(0), wmean(1)
+    kind = min([r["anomaly_type"] for r in stored] + [new["anomaly_type"]], key=TYPE_PRIORITY.index)
+    wasted = None
+    if kind not in NO_WASTE:
+        w = [r["wasted_kwh"] for r in stored if r["wasted_kwh"] is not None]
+        if new["wasted_kwh"] is not None:
+            w.append(new["wasted_kwh"] * (out_h / new_h if new_h else 0.0))
+        wasted = round(sum(w), 3) if w else None
+    rating = new.get("rating") or {}
+    dev = None
+    if obs is not None and exp is not None and exp > rating.get("dev_floor", 0.05):
+        dev = (obs - exp) / exp * 100
+    start, end = min([ns] + [a for a, _ in spans]), max([ne] + [b for _, b in spans])
+    hours = _h(start, end)
+    sev = max([severity(kind, dev, wasted, hours, rating.get("daily_kwh"))] + [r["severity"] for r in stored]
+              + [new["severity"]], key=SEVERITIES.index)
+    first = stored[0]
+    explanation = dict(first["explanation"])
+    evidence = [dict(x) for x in explanation.get("evidence", [])]
+    for x in evidence:
+        if x.get("factor") == "observed_load" and obs is not None:
+            x["value"], x["effect"] = round(obs, 3), f"mean load over {hours:g} h"
+        elif x.get("factor") == "expected_load" and exp is not None:
+            x["value"] = round(exp, 3)
+    seen = {(x.get("factor"), x.get("value")) for x in evidence}
+    for x in new["explanation"]["evidence"]:
+        if x["factor"] in ("rule", "expected_source") and (x["factor"], x["value"]) not in seen:
+            evidence.append(x)
+    explanation["evidence"] = evidence
+    explanation["summary"] = _summary(kind, obs, exp, dev, hours, wasted, first["context"] or {},
+                                      SimpleNamespace(zone_id=new["zone_id"]))
+    return {"started_at": start, "ended_at": end, "anomaly_type": kind, "severity": sev,
+            "observed_kw": None if obs is None else round(obs, 4), "expected_kw": None if exp is None else round(exp, 4),
+            "deviation_pct": None if dev is None else round(dev, 1), "wasted_kwh": wasted, "explanation": explanation}
 
 
 def _summary(kind: str, obs, exp, dev, hours: float, wasted, ctx: dict[str, Any], scope) -> str:

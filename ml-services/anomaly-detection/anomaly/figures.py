@@ -14,12 +14,16 @@ import numpy as np
 from anomaly import DETECTORS, SERVICE, benchmark, training
 from bm_common import db
 
-SERIES = {"CONTEXT": "#257de0", "ENERGY_ONLY": "#f47230"}   # categorical slots 1 and 2, fixed per feature set
+# categorical slots 1-4, fixed per input set (validated: CVD and normal-vision separation pass; contrast is
+# below 3:1 for slots 2-4, so every bar carries a visible value label and the legend names each set)
+SERIES = {"CONTEXT": "#257de0", "ENERGY_ONLY": "#f47230", "CONTEXT_NO_HVAC": "#00b894", "HVAC_NO_CONTEXT": "#f2a600"}
 SINGLE = "#257de0"
 TEXT, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
 NAMES = {"threshold": "Threshold", "isolation_forest": "Isolation Forest", "one_class_svm": "One-Class SVM",
          "autoencoder": "Autoencoder", "lstm_autoencoder": "LSTM autoencoder"}
-FS_NAMES = {"CONTEXT": "Context-aware", "ENERGY_ONLY": "Energy only"}
+FS_NAMES = {"CONTEXT": "Context-aware (context + HVAC state)", "ENERGY_ONLY": "Energy only",
+            "CONTEXT_NO_HVAC": "Context, no HVAC state", "HVAC_NO_CONTEXT": "HVAC state, no context"}
+SERVED = ("CONTEXT", "ENERGY_ONLY")
 
 
 def _plt():
@@ -41,14 +45,14 @@ def _newest(conn, building_id, kind) -> list[dict[str, Any]]:
                                  ORDER BY algorithm, feature_set, trained_at DESC""", (SERVICE, building_id, kind)))
 
 
-def _grouped(ax, rows, key: str, xlabel: str, ref: float | None = None, fmt="{:.2f}"):
+def _grouped(ax, rows, key: str, xlabel: str, ref: float | None = None, fmt="{:.2f}", sets=SERVED):
     algs = [a for a in DETECTORS if any(r["algorithm"] == a for r in rows)]
     y = np.arange(len(algs))
-    h = 0.36
-    for k, fs in enumerate(("CONTEXT", "ENERGY_ONLY")):
+    h = 0.72 / len(sets)
+    for k, fs in enumerate(sets):
         vals = [next((r["metrics"].get(key) for r in rows if r["algorithm"] == a and r["feature_set"] == fs), None)
                 for a in algs]
-        pos = y + (k - 0.5) * (h + 0.04)
+        pos = y + (k - (len(sets) - 1) / 2) * (h + 0.02)
         ax.barh(pos, [v or 0 for v in vals], height=h, color=SERIES[fs], label=FS_NAMES[fs])
         for p, v in zip(pos, vals):
             ax.text((v or 0) + 0.005, p, "n/a" if v is None else fmt.format(v), va="center", fontsize=8, color=TEXT)
@@ -64,7 +68,8 @@ def _grouped(ax, rows, key: str, xlabel: str, ref: float | None = None, fmt="{:.
 def lbnl_detectors(out: Path) -> Path | None:
     plt = _plt()
     with db.connect() as conn:
-        rows = [r for r in _newest(conn, None, benchmark.KIND) if "test_mean_run_auc" in r["metrics"]]
+        rows = [r for r in _newest(conn, None, benchmark.KIND) if "test_mean_run_auc" in r["metrics"]
+                and r["feature_set"] in SERVED]
     if not rows:
         return None
     fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), sharey=True)
@@ -79,6 +84,26 @@ def lbnl_detectors(out: Path) -> Path | None:
                  fontsize=10, color=MUTED)
     fig.tight_layout()
     path = out / "s3_lbnl_detectors.png"
+    fig.savefig(path, dpi=160)
+    plt.close(fig)
+    return path
+
+
+def lbnl_ablation(out: Path) -> Path | None:
+    """Context vs extra HVAC channels: the four input sets on the labelled test weeks."""
+    plt = _plt()
+    with db.connect() as conn:
+        rows = [r for r in _newest(conn, None, benchmark.KIND) if "test_mean_run_auc" in r["metrics"]]
+    if not any(r["feature_set"] in benchmark.ABLATION for r in rows):
+        return None
+    sets = ("ENERGY_ONLY", "CONTEXT_NO_HVAC", "HVAC_NO_CONTEXT", "CONTEXT")
+    fig, ax = plt.subplots(figsize=(8, 5.6))
+    _grouped(ax, rows, "test_mean_run_auc", "Mean ROC AUC per fault run (0.5 = chance)", ref=0.5, sets=sets)
+    ax.set_xlim(0, 1.08)
+    ax.set_title("LABELLED - LBNL FCU (simulated), test weeks\nWhere the context-aware gain comes from", loc="left")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=2, fontsize=8)
+    fig.tight_layout()
+    path = out / "s3_lbnl_ablation.png"
     fig.savefig(path, dpi=160)
     plt.close(fig)
     return path
@@ -143,5 +168,6 @@ def buildings(out: Path, building_ids: list[str]) -> Path | None:
 def draw_all(out: str, building_ids: tuple[str, ...] = ("b-dfab", "b-umar", "b-solace", "b-robod")) -> list[Path]:
     directory = Path(out)
     directory.mkdir(parents=True, exist_ok=True)
-    paths = [lbnl_detectors(directory), lbnl_families(directory), buildings(directory, list(building_ids))]
+    paths = [lbnl_detectors(directory), lbnl_ablation(directory), lbnl_families(directory),
+             buildings(directory, list(building_ids))]
     return [p for p in paths if p is not None]

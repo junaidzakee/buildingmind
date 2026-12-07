@@ -1,17 +1,26 @@
 """Detection on a window, event storage and the event API.
 
-Model choice: `detector` null uses the building's ACTIVE anomaly model; a named detector uses the
-newest READY or ACTIVE model of that detector with the requested context setting. Rows from the
+Model choice: `context_aware` defaults to true (contract). `detector` null uses the building's ACTIVE
+anomaly model when its feature set matches, else the newest model of the active detector with the
+requested feature set; a named detector uses the newest READY or ACTIVE model of that detector with
+the requested context setting. Rows from the
 two days before the window are loaded as history only; events must start inside the window.
 
 Expected consumption: S1 `/v1/expected-consumption` when BM_FORECASTING_URL is set and S1
 covers every step of the building scope's window; otherwise this module's own context baseline.
 `explanation.expected_from` says which was used, and an S1 failure is stated as evidence.
 
-Events are stored once: an event of the same building, zone, type and model that overlaps or
-touches a stored one is the same incident (overlapping or chunked windows cut events at the window
-start), so the stored event is returned with its status and its end extended, and nothing is
-announced twice. A per-(building, model) transaction lock keeps concurrent detections apart. Each new event is announced as ai.buildingmind.anomaly.detected.v1 in the outbox.
+Events are stored once. A detection that overlaps or touches an OPEN or ACKNOWLEDGED event of the
+same building, zone and model is the same incident when it has the same type, or when both are
+detector events (one model's detector runs on one scope never overlap within a window, so an
+overlap across windows is one run cut by a window boundary). The stored event is updated with the
+merged span, waste, loads, type and severity (events.merge) and keeps its id and status; if the
+detection bridges several stored events, the later ones are closed as RESOLVED with a note naming
+the event they were merged into. Events closed by a user (RESOLVED, FALSE_POSITIVE) are never
+reopened or extended: a fault that continues after one is a new OPEN event. A per-(building,
+model) transaction lock keeps concurrent detections apart. Each new event is announced once as
+ai.buildingmind.anomaly.detected.v1 in the outbox, with the values known at that time; GET returns
+the current values.
 """
 
 from __future__ import annotations
@@ -26,7 +35,7 @@ import httpx
 import pandas as pd
 from psycopg.types.json import Jsonb
 
-from anomaly import CONTRACT_VERSION, DETECTORS, SERVICE, STEP_MIN, training
+from anomaly import CONTRACT_VERSION, DETECTORS, SERVICE, STEP_MIN, events, training
 from anomaly.data import LOOKBACK, building_info, layout, load_scopes
 from bm_common import db, outbox, registry, validation
 from bm_common.problems import ApiError
@@ -40,6 +49,7 @@ TRANSITIONS = {"OPEN": {"ACKNOWLEDGED", "RESOLVED", "FALSE_POSITIVE"}, "ACKNOWLE
 EVENT_COLUMNS = """e.id::text AS id, e.building_id, e.zone_id, e.model_id::text AS model_id, e.anomaly_type, e.severity,
                    e.status, e.started_at, e.ended_at, e.observed_kw, e.expected_kw, e.deviation_pct, e.wasted_kwh,
                    e.context, e.explanation, e.note, e.created_at, m.version AS model_version, m.dataset_id"""
+DETECTOR_EVIDENCE = {"evidence": [{"factor": "anomaly_score"}]}
 
 
 def _iso(ts) -> str | None:
@@ -64,24 +74,26 @@ def check_request(body: Any) -> dict[str, Any]:
     detector = body.get("detector")
     if detector is not None and detector not in DETECTORS:
         errors.append({"field": "detector", "message": f"one of {list(DETECTORS)} or null"})
-    context_aware = body.get("context_aware")   # omitted: the ACTIVE model as it is (named detector: true)
-    if context_aware is not None and not isinstance(context_aware, bool):
+    context_aware = body.get("context_aware", True)   # contract default: true
+    if not isinstance(context_aware, bool):
         errors.append({"field": "context_aware", "message": "boolean"})
     validation.raise_if(errors)
     return {"building_id": body["building_id"], "window": {"start": start, "end": end}, "detector": detector,
             "context_aware": context_aware}
 
 
-def pick_model(conn, building_id: str, detector: str | None, context_aware: bool | None) -> dict[str, Any]:
+def pick_model(conn, building_id: str, detector: str | None, context_aware: bool) -> dict[str, Any]:
+    """detector null: the ACTIVE model if its feature set matches context_aware (contract default true), else
+    the newest READY model of the active model's detector with the requested feature set."""
     base = f"SELECT {registry.COLUMNS} FROM ml.model WHERE module = %s AND building_id = %s AND metrics ->> 'kind' = %s"
     if detector is None:
         row = conn.execute(base + " AND status = 'ACTIVE'", (SERVICE, building_id, training.KIND)).fetchone()
         if row is None:
             raise ApiError("MODEL_NOT_READY", f"No active anomaly model for building '{building_id}'")
-        if context_aware is None or (row["feature_set"] == training.feature_set(context_aware)):
+        if row["feature_set"] == training.feature_set(context_aware):
             return row
         detector = row["algorithm"]
-    fs = training.feature_set(True if context_aware is None else context_aware)
+    fs = training.feature_set(context_aware)
     row = conn.execute(base + " AND status IN ('READY', 'ACTIVE') AND algorithm = %s AND feature_set = %s "
                               "ORDER BY trained_at DESC LIMIT 1", (SERVICE, building_id, training.KIND, detector, fs)).fetchone()
     if row is None:
@@ -158,17 +170,32 @@ def store(building_id: str, model: dict[str, Any], found: list[dict[str, Any]], 
     with db.connect() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"anom:{building_id}:{model['model_id']}",))
         for e in found:
-            existing = conn.execute("""SELECT id::text FROM anom.event
-                                        WHERE building_id = %s AND zone_id IS NOT DISTINCT FROM %s AND anomaly_type = %s
-                                          AND model_id = %s AND started_at <= %s AND COALESCE(ended_at, started_at) >= %s
-                                        ORDER BY started_at LIMIT 1""",
-                                    (building_id, e["zone_id"], e["anomaly_type"], model["model_id"],
-                                     e["ended_at"].to_pydatetime(), e["started_at"].to_pydatetime())).fetchone()
+            existing = conn.execute("""SELECT id::text AS id, anomaly_type, severity, started_at, ended_at, observed_kw,
+                                              expected_kw, wasted_kwh, context, explanation FROM anom.event
+                                        WHERE building_id = %s AND zone_id IS NOT DISTINCT FROM %s AND model_id = %s
+                                          AND status IN ('OPEN', 'ACKNOWLEDGED')
+                                          AND started_at <= %s AND COALESCE(ended_at, started_at) >= %s
+                                          AND (anomaly_type = %s OR (%s AND explanation @> %s))
+                                        ORDER BY started_at, id FOR UPDATE""",
+                                    (building_id, e["zone_id"], model["model_id"], e["ended_at"].to_pydatetime(),
+                                     e["started_at"].to_pydatetime(), e["anomaly_type"], e["source"] == "detector",
+                                     Jsonb(DETECTOR_EVIDENCE))).fetchall()
             if existing:
-                conn.execute("UPDATE anom.event SET ended_at = GREATEST(ended_at, %s) WHERE id = %s",
-                             (e["ended_at"].to_pydatetime(), existing["id"]))
-                if existing["id"] not in ids:
-                    ids.append(existing["id"])
+                m = events.merge(existing, e)
+                keep = existing[0]["id"]
+                conn.execute("""UPDATE anom.event SET started_at = %s, ended_at = %s, anomaly_type = %s, severity = %s,
+                                       observed_kw = %s, expected_kw = %s, deviation_pct = %s, wasted_kwh = %s,
+                                       explanation = %s WHERE id = %s""",
+                             (m["started_at"].to_pydatetime(), m["ended_at"].to_pydatetime(), m["anomaly_type"],
+                              m["severity"], m["observed_kw"], m["expected_kw"], m["deviation_pct"], m["wasted_kwh"],
+                              Jsonb(m["explanation"]), keep))
+                for other in existing[1:]:
+                    conn.execute("UPDATE anom.event SET status = 'RESOLVED', note = %s WHERE id = %s",
+                                 (f"merged into {keep}: the same incident", other["id"]))
+                    if other["id"] in ids:
+                        ids.remove(other["id"])
+                if keep not in ids:
+                    ids.append(keep)
                 continue
             event_id = str(uuid.uuid4())
             conn.execute("""INSERT INTO anom.event (id, building_id, zone_id, model_id, anomaly_type, severity, status,
@@ -236,6 +263,8 @@ def update_status(anomaly_id: str, status: str, note: str | None) -> dict[str, A
         row = _get(conn, anomaly_id)
         if status not in TRANSITIONS[row["status"]]:
             raise ApiError("CONFLICT", f"Anomaly '{anomaly_id}' is {row['status']}; cannot change to {status}")
-        conn.execute("UPDATE anom.event SET status = %s, note = COALESCE(%s, note) WHERE id = %s",
-                     (status, note, anomaly_id))
+        changed = conn.execute("UPDATE anom.event SET status = %s, note = COALESCE(%s, note) WHERE id = %s AND status = %s",
+                               (status, note, anomaly_id, row["status"])).rowcount
+        if changed == 0:   # changed by another request since it was read
+            raise ApiError("CONFLICT", f"Anomaly '{anomaly_id}' was changed concurrently; read it again")
         return to_api(_get(conn, anomaly_id))

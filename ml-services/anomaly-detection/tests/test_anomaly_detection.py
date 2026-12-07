@@ -198,6 +198,9 @@ def test_training_registers_models_with_unlabelled_metrics(trained, env):
     assert trained[("isolation_forest", True)]["metrics"]["building_baseline_val_mae_kw"] > 0
     rooms = trained[("rooms", True)]["metrics"]
     assert rooms["scopes"] == 2 and "r1_threshold" in rooms and "building_threshold" not in rooms
+    for m in trained.values():   # rule events are broken down by rule
+        per_rule = sum(v for k, v in m["metrics"].items() if k.startswith("val_rule_events_"))
+        assert per_rule == m["metrics"]["val_rule_events"]
     assert env.execute("SELECT count(*) FROM ml.training_run t JOIN ml.model m ON m.id = t.model_id "
                        "WHERE m.module = 'anomaly-detection' AND t.split = 'validation'").fetchone()[0] >= 7
 
@@ -483,7 +486,7 @@ def test_lbnl_frame_thermal_power_and_severity_order(env):
 
 
 def test_lbnl_benchmark_trains_on_fault_free_and_reports_labelled_metrics(client, env):
-    saved = benchmark.train_all(["threshold", "isolation_forest"], (True,))
+    saved = benchmark.train_all(["threshold", "isolation_forest"], ("CONTEXT",))
     assert len(saved) == 2 and all(m["building_id"] is None and m["dataset_id"] == "lbnl-fdd-fcu" for m in saved)
     for m in saved:
         assert m["metrics"]["val_fault_runs"] == 2 and 0 <= m["metrics"]["val_mean_run_auc"] <= 1
@@ -498,6 +501,9 @@ def test_lbnl_benchmark_trains_on_fault_free_and_reports_labelled_metrics(client
     assert iso["test_false_alarm_rate"] < 0.1 and iso["test_severity_families"] == 0
     stored = env.execute("SELECT metrics FROM ml.model WHERE id = %s", (saved[1]["model_id"],)).fetchone()[0]
     assert stored["kind"] == "lbnl_benchmark" and stored["labelled"] is True and "test_mean_run_auc" in stored
+    assert stored["inputs"] == "CONTEXT" and stored["ablation"] is False
+    # per-rule false alarms (fault-free run) and recall (fault runs) are reported next to the combined rates
+    assert {"test_rule_false_alarm_rate_setpoint_unmet", "test_rule_row_recall_setpoint_unmet"} <= set(iso)
     r = client.post(f"/v1/models/{saved[0]['model_id']}/activate")
     assert r.status_code == 409 and r.json()["code"] == "CONFLICT"
     with pytest.raises(ApiError):
@@ -584,11 +590,17 @@ def test_sparse_secondary_meter_is_left_out_and_fit_errors_are_400(env):
     assert err.value.code == "VALIDATION_FAILED"
 
 
-def test_omitted_context_setting_uses_the_active_model_as_it_is(client, active, env):
+def test_omitted_context_setting_follows_the_contract_default_true(client, active, env):
+    """anomaly-detection.v1.yaml: context_aware defaults to true; an active energy-only model is used only on request."""
     energy = active[("isolation_forest", False)]["model_id"]
     assert client.post(f"/v1/models/{energy}/activate").json()["status"] == "ACTIVE"
     try:
         body = client.post("/v1/anomalies/detect", json={"building_id": "b-unit", "window": window(STEP_SPIKE)}).json()
+        (used,) = {e["provenance"]["model_id"] for e in body["events"]}
+        assert env.execute("SELECT algorithm, feature_set FROM ml.model WHERE id = %s", (used,)).fetchone() == (
+            "isolation_forest", "CONTEXT")
+        body = client.post("/v1/anomalies/detect", json={"building_id": "b-unit", "window": window(STEP_SPIKE),
+                                                         "context_aware": False}).json()
         assert body["events"] and {e["provenance"]["model_id"] for e in body["events"]} == {energy}
     finally:
         client.post(f"/v1/models/{active[('threshold', True)]['model_id']}/activate")
@@ -621,3 +633,173 @@ def test_no_percentage_against_near_zero_or_negative_net_load():
     assert ev["anomaly_type"] == "UNEXPECTED_CONSUMPTION" and ev["deviation_pct"] is None
     assert "2.04 kW higher than expected" in ev["explanation"]["summary"] and "%" not in ev["explanation"]["summary"]
     assert ev["wasted_kwh"] == pytest.approx(2.04 * 2)
+
+
+# ---------------------------------------------------------------- review of PR #3
+def _part(start, hours, kind="UNEXPECTED_CONSUMPTION", obs=5.0, exp=1.0, waste=None, sev="LOW"):
+    s = pd.Timestamp(start)
+    return {"anomaly_type": kind, "severity": sev, "started_at": s, "ended_at": s + pd.Timedelta(hours=hours),
+            "observed_kw": obs, "expected_kw": exp, "wasted_kwh": (obs - exp) * hours if waste is None else waste,
+            "context": {}, "zone_id": None, "source": "detector",
+            "explanation": {"summary": "x", "expected_from": {"module": "anomaly-detection"},
+                            "evidence": [{"factor": "anomaly_score", "value": 9.0, "unit": None, "effect": "e"},
+                                         {"factor": "observed_load", "value": obs, "unit": "kW", "effect": "e"}]},
+            "rating": {"daily_kwh": 240.0, "dev_floor": 0.05}}
+
+
+def test_merge_combines_waste_span_and_severity_of_the_parts():
+    first = _part("2022-03-20T00:00Z", 3)                      # 12 kWh, LOW on its own
+    m = events.merge([first], _part("2022-03-20T03:00Z", 3))   # touching continuation
+    assert m["wasted_kwh"] == pytest.approx(24.0) and m["ended_at"] == pd.Timestamp("2022-03-20T06:00Z")
+    assert m["observed_kw"] == pytest.approx(5.0) and m["deviation_pct"] == pytest.approx(400.0)
+    assert m["severity"] == "CRITICAL" and "6 h" in m["explanation"]["summary"]
+    assert m["explanation"]["evidence"][1]["effect"] == "mean load over 6 h"
+    # an overlapping re-detection adds only the hours outside the stored span; never lowers severity
+    m = events.merge([_part("2022-03-20T00:00Z", 4, sev="HIGH")], _part("2022-03-20T02:00Z", 4, obs=3.0, exp=1.0))
+    assert m["wasted_kwh"] == pytest.approx(16.0 + 4.0) and m["severity"] in ("HIGH", "CRITICAL")
+    assert m["observed_kw"] == pytest.approx((5.0 * 4 + 3.0 * 2) / 6, abs=1e-3)
+    # the higher-priority type wins; a sensor fault carries no waste
+    m = events.merge([_part("2022-03-20T00:00Z", 2, kind="OTHER", obs=1.0, exp=1.0)],
+                     _part("2022-03-20T02:00Z", 2, kind="HVAC_INEFFICIENCY"))
+    assert m["anomaly_type"] == "HVAC_INEFFICIENCY"
+    assert events.merge([_part("2022-03-20T00:00Z", 2)], _part("2022-03-20T02:00Z", 2, kind="SENSOR_FAULT"))[
+        "wasted_kwh"] is None
+
+
+def _spike_events(env):
+    return env.execute("""SELECT id::text, anomaly_type, status, started_at, ended_at, wasted_kwh, severity, note
+                            FROM anom.event WHERE building_id = 'b-unit' AND started_at < %s AND ended_at > %s
+                           ORDER BY started_at""", (STEP_SPIKE[1].to_pydatetime(), STEP_SPIKE[0].to_pydatetime())).fetchall()
+
+
+def _detect(client, start, end):
+    r = client.post("/v1/anomalies/detect", json={"building_id": "b-unit", "window": {"start": start, "end": end}})
+    assert r.status_code == 200, r.text
+    return r.json()["events"]
+
+
+def test_chunked_windows_store_one_incident_with_its_full_waste(client, active, env):
+    env.execute("DELETE FROM anom.event WHERE building_id = 'b-unit'")
+    n_out = env.execute("SELECT count(*) FROM ops.outbox").fetchone()[0]
+    _detect(client, "2022-03-19T20:00:00Z", "2022-03-20T03:00:00Z")
+    (part,) = [r for r in _spike_events(env) if r[1] == "UNEXPECTED_CONSUMPTION"]
+    _detect(client, "2022-03-20T03:00:00Z", "2022-03-20T10:00:00Z")
+    rows = [r for r in _spike_events(env) if r[1] == "UNEXPECTED_CONSUMPTION"]
+    assert len(rows) == 1 and rows[0][0] == part[0]
+    _, _, status, start, end, waste, sev, _ = rows[0]
+    assert status == "OPEN" and start <= STEP_SPIKE[0] + pd.Timedelta(minutes=15) and end >= STEP_SPIKE[1]
+    assert waste > part[5] * 1.6 and waste > 25          # both halves of the 6 kW x 6 h spike
+    assert sev in ("HIGH", "CRITICAL")
+    announced = env.execute("SELECT count(*) FROM ops.outbox WHERE subject = %s", (part[0],)).fetchone()[0]
+    assert announced == 1 and env.execute("SELECT count(*) FROM ops.outbox").fetchone()[0] - n_out >= 1
+
+
+def test_a_continuation_of_another_detector_type_is_the_same_incident(client, active, env):
+    env.execute("DELETE FROM anom.event WHERE building_id = 'b-unit'")
+    _detect(client, "2022-03-19T20:00:00Z", "2022-03-20T03:00:00Z")
+    (part,) = [r for r in _spike_events(env) if r[1] == "UNEXPECTED_CONSUMPTION"]
+    env.execute("UPDATE anom.event SET anomaly_type = 'OTHER' WHERE id = %s", (part[0],))   # typed differently before
+    _detect(client, "2022-03-20T03:00:00Z", "2022-03-20T10:00:00Z")
+    rows = _spike_events(env)
+    assert [r[0] for r in rows if r[2] == "OPEN"] == [part[0]] and rows[0][1] == "UNEXPECTED_CONSUMPTION"
+
+
+def test_closed_events_are_never_extended(client, active, env):
+    env.execute("DELETE FROM anom.event WHERE building_id = 'b-unit'")
+    _detect(client, "2022-03-19T20:00:00Z", "2022-03-20T03:00:00Z")
+    (part,) = [r for r in _spike_events(env) if r[1] == "UNEXPECTED_CONSUMPTION"]
+    assert client.patch(f"/v1/anomalies/{part[0]}", json={"status": "RESOLVED"}).status_code == 200
+    after = _detect(client, "2022-03-20T03:00:00Z", "2022-03-20T10:00:00Z")
+    rows = {r[0]: r for r in _spike_events(env)}
+    assert rows[part[0]][2] == "RESOLVED" and rows[part[0]][4] == part[4]   # unchanged
+    new = [e for e in after if e["anomaly_type"] == "UNEXPECTED_CONSUMPTION" and e["id"] != part[0]]
+    assert new and new[0]["status"] == "OPEN" and pd.Timestamp(new[0]["started_at"]) == pd.Timestamp("2022-03-20T03:00Z")
+
+
+def test_a_detection_bridging_two_events_merges_them(client, active, env):
+    env.execute("DELETE FROM anom.event WHERE building_id = 'b-unit'")
+    _detect(client, "2022-03-19T20:00:00Z", "2022-03-20T01:30:00Z")
+    _detect(client, "2022-03-20T04:00:00Z", "2022-03-20T10:00:00Z")
+    a, b = [r for r in _spike_events(env) if r[1] == "UNEXPECTED_CONSUMPTION"]
+    out = _detect(client, "2022-03-20T01:30:00Z", "2022-03-20T04:00:00Z")
+    rows = {r[0]: r for r in _spike_events(env)}
+    assert rows[a[0]][2] == "OPEN" and rows[a[0]][4] >= STEP_SPIKE[1]
+    assert rows[b[0]][2] == "RESOLVED" and a[0] in rows[b[0]][7]
+    assert rows[a[0]][5] > a[5] + b[5]                       # a's, the bridge's and b's waste
+    assert b[0] not in {e["id"] for e in out}
+    open_ = [r for r in rows.values() if r[2] == "OPEN" and r[1] == "UNEXPECTED_CONSUMPTION"]
+    assert [r[0] for r in open_] == [a[0]]
+
+
+def test_status_change_refuses_a_concurrent_change(client, active, env, monkeypatch):
+    env.execute("DELETE FROM anom.event WHERE building_id = 'b-unit'")
+    (e, *_) = _detect(client, "2022-03-19T20:00:00Z", "2022-03-20T03:00:00Z")
+    stale = detect._get
+    def read_then_someone_else_writes(conn, anomaly_id):
+        row = stale(conn, anomaly_id)
+        env.execute("UPDATE anom.event SET status = 'RESOLVED' WHERE id = %s", (anomaly_id,))
+        return row
+    monkeypatch.setattr(detect, "_get", read_then_someone_else_writes)
+    r = client.patch(f"/v1/anomalies/{e['id']}", json={"status": "FALSE_POSITIVE"})
+    assert r.status_code == 409 and r.json()["code"] == "CONFLICT"
+    assert env.execute("SELECT status FROM anom.event WHERE id = %s", (e["id"],)).fetchone()[0] == "RESOLVED"
+
+
+def test_heating_valves_reach_the_rules_and_shared_valves_are_not_heating():
+    from anomaly.data import WEATHER_TYPES, _zone_summary
+    from anomaly.features import WEATHER
+    assert set(WEATHER) <= set(WEATHER_TYPES)          # every weather input the features use is loaded
+    idx = pd.date_range("2022-01-01", periods=8, freq="15min", tz="UTC")
+    both = pd.DataFrame({"heating_valve_position": 0.6, "cooling_valve_position": 0.7}, index=idx)
+    out = _zone_summary({"z": both}, idx)
+    assert {"heating_valve", "cooling_valve"} <= set(out.columns)
+    f = _frame(8).join(out)
+    assert rules.masks(f, ["load"], {"target_std": {}}, "electric_power_total")["simultaneous_heat_cool"].all()
+    shared = _zone_summary({"z": pd.DataFrame({"valve_position": 0.9}, index=idx)}, idx)
+    assert "heating_valve" not in shared and "valve_mean" in shared
+
+
+def test_benchmark_refuses_runs_with_other_timestamps():
+    idx = pd.date_range("2018-01-01", periods=10, freq="15min", tz="UTC")
+    frames = {"clean": pd.DataFrame({"load": 1.0}, index=idx), "fault": pd.DataFrame({"load": 1.0}, index=idx[:-1])}
+    with pytest.raises(ApiError) as exc:
+        benchmark._aligned(frames, "clean")
+    assert exc.value.code == "VALIDATION_FAILED"
+    assert benchmark._aligned({"clean": frames["clean"], "same": frames["clean"].copy()}, "clean").equals(idx)
+
+
+# ---------------------------------------------------------------- final review of PR #3 (majors)
+def test_ablation_input_sets_separate_context_from_hvac_channels():
+    from anomaly.features import INPUT_SETS
+    idx = pd.date_range("2022-01-01", periods=600, freq="15min", tz="UTC")
+    rng = np.random.default_rng(0)
+    f = pd.DataFrame({"load": rng.normal(2, 0.3, 600), "outdoor_temperature": rng.normal(10, 3, 600),
+                      "occupied": (rng.random(600) > 0.5).astype(float), "valve_mean": rng.random(600),
+                      "zone_temperature": rng.normal(21, 1, 600)}, index=idx)
+    train = np.arange(600) < 400
+    cols = {k: FeatureBuilder(["load"], k != "ENERGY_ONLY", "UTC", k).fit(f, train).columns for k in INPUT_SETS}
+    hvac, ctx = {"valve_mean", "zone_temperature"}, {"outdoor_temperature", "occupied", "hour_sin", "load_resid"}
+    assert hvac | ctx <= set(cols["CONTEXT"]) and not (hvac | ctx) & set(cols["ENERGY_ONLY"])
+    assert ctx <= set(cols["CONTEXT_NO_HVAC"]) and not hvac & set(cols["CONTEXT_NO_HVAC"])
+    assert hvac <= set(cols["HVAC_NO_CONTEXT"]) and not ctx & set(cols["HVAC_NO_CONTEXT"])
+    # the served sets are unchanged by the ablation code: context = energy + residual + context + HVAC + calendar
+    assert cols["CONTEXT"][:4] == ["load", "load_diff", "load_mean_1h", "load_std_1h"] and cols["CONTEXT"][4] == "load_resid"
+    assert FeatureBuilder(["load"], True, "UTC").inputs == "CONTEXT"
+    with pytest.raises(ValueError):
+        FeatureBuilder(["load"], True, "UTC", "WEATHER_ONLY")
+
+
+def test_setpoint_unmet_ignores_recovery_after_a_setback():
+    from anomaly.data import _zone_summary
+    idx = pd.date_range("2022-01-01", periods=48, freq="15min", tz="UTC")
+    setpoint = pd.Series(np.r_[np.full(8, 17.0), np.full(40, 21.0)], index=idx)          # setback ends at step 8
+    recovering = pd.Series(np.r_[np.full(8, 17.0), np.linspace(17.0, 21.0, 8), np.full(32, 21.0)], index=idx)  # 2 h
+    stuck = pd.Series(np.r_[np.full(8, 17.0), np.full(40, 18.5)], index=idx)                # stays 2.5 K short
+    valve = pd.Series(1.0, index=idx)
+    def unmet(temp):
+        z = pd.DataFrame({"zone_air_temperature": temp, "zone_setpoint": setpoint, "valve_position": valve})
+        return _zone_summary({"z": z}, idx)["setpoint_unmet_zones"]
+    # nothing in the 2 h after the setpoint change; afterwards only the zone still off setpoint
+    assert unmet(recovering).sum() == 0
+    flagged = unmet(stuck)
+    assert flagged.iloc[:16].sum() == 0 and flagged.iloc[16:].eq(1).all()

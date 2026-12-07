@@ -6,7 +6,8 @@ really has; a rule whose inputs are missing never fires (it is not assumed false
 | rule                    | type               | condition (per 15-min step)                                         | min. duration |
 | empty_load              | EMPTY_ROOM_LOAD    | measured occupancy 0 and load above the 95th pct of training empty load | 30 min    |
 | simultaneous_heat_cool  | HVAC_INEFFICIENCY  | heating and cooling both > 0.1 kW (or both valves > 5 %)             | 1 h           |
-| setpoint_unmet          | HVAC_INEFFICIENCY  | a zone's valve >= 95 % open and its temperature > 1.5 K from setpoint | 2 h          |
+| setpoint_unmet          | HVAC_INEFFICIENCY  | a zone's valve >= 95 % open, temperature > 1.5 K from setpoint, and   | 2 h          |
+|                         |                    | no setpoint change in the last 2 h (recovery after a setback)         |              |
 | season_mismatch         | HVAC_INEFFICIENCY  | heating with outdoor >= 22 degC, or cooling with outdoor <= 10 degC  | 1 h           |
 | negative_or_implausible | SENSOR_FAULT       | a non-negative meter < -0.05 kW, or zone temperature outside 5..40 degC | 15 min      |
 | flatline                | SENSOR_FAULT       | an energy signal repeats the same value above 0.1 kW for >= 6 h       | 6 h           |
@@ -14,6 +15,10 @@ really has; a rule whose inputs are missing never fires (it is not assumed false
 Signed and net meters are never "negative": electric_power_total is net of PV on NEST units and
 hvac_power is signed (cooling negative) on DFAB, as their dataset mappings state. Idle readings
 (a meter at 0.001 kW for days) are "off", not frozen, so flatline ignores values up to 0.1 kW.
+
+Valves count as heating or cooling valves only where the point type says so (heating_valve_position,
+cooling_valve_position). A plain valve_position serves whichever medium the zone gets (DFAB: one
+valve for heating and cooling), so it feeds setpoint_unmet but never the heat/cool rules.
 
 Synthetic occupancy schedules never drive empty_load: only measured occupancy says a room is empty.
 """
