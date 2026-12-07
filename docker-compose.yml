@@ -200,6 +200,45 @@ services:
         condition: service_healthy
     networks: [data]
 
+  anomaly-detection:
+    profiles: [ml]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/anomaly-detection.Dockerfile
+    restart: unless-stopped
+    environment: &anomaly-env
+      BM_DB_HOST: postgres
+      BM_DB_USER: bm_anomaly
+      BM_DB_PASSWORD: ${BM_ANOMALY_DB_PASSWORD:?run infrastructure/scripts/create-service-logins.sh}
+      BM_JWT_ISSUER: http://localhost:8081/realms/buildingmind
+      BM_JWT_JWKS_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/certs
+      # S1 expected consumption is used only when both are set (no service-account tokens exist yet):
+      # BM_FORECASTING_URL: http://forecasting:8101
+      # BM_FORECASTING_TOKEN: ...
+    volumes: &anomaly-volumes
+      - ./data/derived:/repo/data/derived
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data, internal]
+
+  anomaly-detection-worker:
+    profiles: [ml]
+    image: buildingmind-anomaly-detection
+    build:
+      context: .
+      dockerfile: infrastructure/docker/anomaly-detection.Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "anomaly.worker"]
+    environment: *anomaly-env
+    volumes: *anomaly-volumes
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data]
+
 volumes:
   pgdata:
   uploads:
