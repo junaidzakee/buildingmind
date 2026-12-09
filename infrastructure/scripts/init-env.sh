@@ -26,5 +26,6 @@ BM_INGESTION_DB_PASSWORD=$(rand)
 BM_FORECASTING_DB_PASSWORD=$(rand)
 BM_OCCUPANCY_DB_PASSWORD=$(rand)
 BM_ANOMALY_DB_PASSWORD=$(rand)
+BM_TWIN_DB_PASSWORD=$(rand)
 EOF
 echo "Created .env (permissions 600)."

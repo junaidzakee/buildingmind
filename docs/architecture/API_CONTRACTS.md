@@ -396,6 +396,8 @@ One what-if scenario against a baseline.
 }
 ```
 
+**Energy basis (contract 1.1.0).** `energy_kwh` and `peak_kw` in `baseline` and `result` may be `null`, and each KPI block states `energy_basis`: `HVAC_THERMAL` (heat delivered plus heat removed, modelled from a measured heating/cooling power meter; not electricity, so `cost` and `co2_kg` stay `null` unless a stated conversion is listed in `assumptions`), `HVAC_ELECTRIC`, or `UNAVAILABLE` (no HVAC energy measurement; energy and peak are `null`). `delta.energy_pct` is `null` when energy is unavailable or the baseline is below 0.1 kWh. `BuildingState.building.hvac_power_kw` carries a building-level HVAC meter (signed, heating positive). Of the NEST and ROBOD buildings only DFAB has an HVAC power meter, and it is building-level. Making the four energy numbers nullable is a widening, not a purely additive change: a client that assumes a number must handle `null`. It was accepted within `/v1` because no consumer of these schemas existed yet.
+
 ### `POST /v1/twin/scenarios:batch`
 
 Same request shape with `"candidates": [ { "candidate_id": "c1", "actions": […] }, … ]` instead of `actions`; one shared baseline. Response: `{ "baseline": …, "results": [ { "candidate_id": "c1", … } ] }`. Max 200 candidates per call; above that, `202` + job.

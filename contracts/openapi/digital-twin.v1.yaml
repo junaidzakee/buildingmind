@@ -1,13 +1,21 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S4 Digital Twin
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Building state, what-if scenarios (single and batch) and twin validation, with a
     pluggable simulation backend (data-driven or BOPTEST). Consumers: backend,
     agentic-ai (Digital Twin Agent), optimization. Calls occupancy-comfort
     /v1/comfort/evaluate.
     See docs/architecture/API_CONTRACTS.md section 7.
+
+    1.1.0: energy KPIs may be null and state their basis (energy_basis), because most
+    buildings have no HVAC power measurement and an invented number would mislead;
+    delta.energy_pct is null against a near-zero baseline; BuildingState.building gains
+    hvac_power_kw. Optional properties were added and four required response numbers were
+    widened to number-or-null; no field was removed or renamed. The widening is not purely
+    additive: a client that assumes a number must handle null. No consumer of these schemas
+    was implemented when it was made.
 servers:
   - url: http://digital-twin:8104
 security:
@@ -103,14 +111,28 @@ paths:
                 setpoint:
                   value:
                     scenario_id: s-5521
-                    baseline: { energy_kwh: 4.10, peak_kw: 2.6, comfort_violation_zone_h: 0.0, cost: 0.68, co2_kg: 0.12 }
-                    result: { energy_kwh: 3.57, peak_kw: 2.2, comfort_violation_zone_h: 0.0, cost: 0.59, co2_kg: 0.10 }
+                    baseline: { energy_kwh: 4.10, peak_kw: 2.6, energy_basis: HVAC_ELECTRIC, comfort_violation_zone_h: 0.0, cost: 0.68, co2_kg: 0.12 }
+                    result: { energy_kwh: 3.57, peak_kw: 2.2, energy_basis: HVAC_ELECTRIC, comfort_violation_zone_h: 0.0, cost: 0.59, co2_kg: 0.10 }
                     delta: { energy_kwh: -0.53, energy_pct: -12.9, peak_kw: -0.4 }
                     zones:
                       - { zone_id: z-474, max_abs_pmv: 0.38, min_temp_degc: 22.0, max_temp_degc: 24.0, trajectory_uri: 'artefacts://twin/s-5521/z-474.parquet' }
                     in_distribution: true
                     validity_notes: []
-                    provenance: { module: digital-twin, model_version: rc-2026.12.1, contract_version: 1.0.0 }
+                    provenance: { module: digital-twin, model_version: rc-2026.12.1, contract_version: 1.1.0 }
+                no_energy_meter:
+                  summary: Building without an HVAC energy measurement (temperatures only)
+                  value:
+                    scenario_id: s-5522
+                    baseline: { energy_kwh: null, peak_kw: null, energy_basis: UNAVAILABLE, comfort_violation_zone_h: 0.5, cost: null, co2_kg: null }
+                    result: { energy_kwh: null, peak_kw: null, energy_basis: UNAVAILABLE, comfort_violation_zone_h: 0.0, cost: null, co2_kg: null }
+                    delta: { energy_kwh: null, energy_pct: null, peak_kw: null }
+                    zones:
+                      - { zone_id: z-umar-272, max_abs_pmv: 0.41, min_temp_degc: 21.2, max_temp_degc: 23.0, trajectory_uri: null }
+                    in_distribution: true
+                    validity_notes: []
+                    assumptions:
+                      - { field: energy_kwh, value: null, unit: kWh, reason: 'b-umar has no HVAC power measurement' }
+                    provenance: { module: digital-twin, model_version: rc-2026.12.1, contract_version: 1.1.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
         '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
         '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
@@ -225,6 +247,9 @@ components:
           properties:
             electric_power_kw: { type: [number, 'null'] }
             pv_power_kw: { type: [number, 'null'] }
+            hvac_power_kw:
+              type: [number, 'null']
+              description: Building-level HVAC heating/cooling power where only a building meter exists (signed, heating positive, cooling negative). Null when not measured.
         twin_model:
           type: object
           required: [id, backend, version]
@@ -273,12 +298,27 @@ components:
               minItems: 1
               items: { $ref: 'common.v1.yaml#/components/schemas/Candidate' }
 
+    EnergyBasis:
+      type: string
+      enum: [HVAC_THERMAL, HVAC_ELECTRIC, UNAVAILABLE]
+      description: |
+        What energy_kwh and peak_kw measure. HVAC_THERMAL - heat delivered plus heat removed by
+        the HVAC system (absolute values), modelled from a measured heating/cooling power meter;
+        not electricity, so cost and co2_kg stay null unless a conversion is stated in assumptions.
+        HVAC_ELECTRIC - electricity used by the HVAC system. UNAVAILABLE - the building has no
+        HVAC energy measurement; energy_kwh and peak_kw are null.
+
     Kpis:
       type: object
       required: [energy_kwh, peak_kw, comfort_violation_zone_h]
       properties:
-        energy_kwh: { type: number }
-        peak_kw: { type: number }
+        energy_kwh:
+          type: [number, 'null']
+          description: Null when energy_basis is UNAVAILABLE.
+        peak_kw:
+          type: [number, 'null']
+          description: Null when energy_basis is UNAVAILABLE.
+        energy_basis: { $ref: '#/components/schemas/EnergyBasis' }
         comfort_violation_zone_h: { type: number, minimum: 0 }
         cost: { type: [number, 'null'], description: In the tariff currency. }
         co2_kg: { type: [number, 'null'] }
@@ -305,8 +345,10 @@ components:
           type: object
           required: [energy_kwh, energy_pct]
           properties:
-            energy_kwh: { type: number }
-            energy_pct: { type: number }
+            energy_kwh: { type: [number, 'null'], description: Null when energy is unavailable. }
+            energy_pct:
+              type: [number, 'null']
+              description: Null when energy is unavailable or the baseline energy is below 0.1 kWh (a percentage of a near-zero baseline is meaningless).
             peak_kw: { type: [number, 'null'] }
         zones:
           type: array

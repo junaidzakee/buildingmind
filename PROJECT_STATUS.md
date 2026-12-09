@@ -54,6 +54,22 @@ Last updated: 2026-12-09
   - Scientific validation of a real DFAB scoring run (PR #3): a short detector alarm no longer hides a multi-day rule incident (folded in instead); summaries name the alarm's main driver and state net-meter loads as export and waste as ambiguous net import; waste is the net excess over an event (no accumulated noise). The 40 building models were retrained; alarm rates unchanged, DFAB's `setpoint_unmet` incidents now visible (test waste 695–886 kWh, 8 CRITICAL), resting on an unconfirmed DFAB setpoint.
   - Tests: 62 S3 tests (real PostgreSQL, least-privilege `bm_anomaly` login, contract and event-schema checks, injected-fault detection on seeded data, leakage, storage without duplicates, S1 fallback, jobs, LBNL benchmark, tamper, auth and fresh-process regressions); forecasting 58/58, occupancy-comfort 52/52, ingestion 22/22, backend (Maven) pass, smoke 12/12, contracts 0 failures; S3 image builds and runs healthy.
 
+- **Build step 5 — S4 digital twin, milestone 1 of 6: per-zone RC thermal models** (branch `feat/digital-twin`, not merged); method and all numbers in [`docs/research/S4_DIGITAL_TWIN.md`](docs/research/S4_DIGITAL_TWIN.md):
+  - Contract `digital-twin.v1.yaml` 1.1.0 (approved): `energy_basis` (`HVAC_THERMAL`, `HVAC_ELECTRIC`, `UNAVAILABLE`), nullable energy and peak, `energy_pct` null below a 0.1 kWh baseline, building `hvac_power_kw`; only additions and widening to number-or-null; contracts 10 files, 22 examples, 0 failures. Comfort will come from S2 `/v1/comfort/*` through its contract (no copied comfort logic).
+  - `ml-services/digital-twin` (service 0.1.0): data loading on the 15-min grid with plausibility and quality filtering counted per split; 1R1C and 2R2C grey-box models per zone driven by outdoor temperature, sun and valve (mixed valves heat or cool by the 24-h outdoor running mean); output-error fit of 24-h runs with screened starts; causal 72-h warm-up for the mass state; baselines persistence, ARX and direct linear; selection on validation (mean RMSE of 1 h, 6 h and 24 h runs, plausible first, parsimony 2 %); test scored once per model (409 on a second try); `twin.twin_model` rows with training envelope; service envelope, model lifecycle API, job worker, CLI; `bm_twin` login. Twin endpoints, Docker and compose come in later milestones.
+  - Real data (test year, RMSE): DFAB 6 h 0.55 K vs persistence 0.81 K, 24 h 0.75 vs 0.87 K, level with direct linear regression; SolAce 6 h 0.97 vs 1.59 K; UMAR no better than persistence at 1 h and 24 h. 12 of 14 zones physically plausible; DFAB valve-mode sign agrees with the HVAC meter in 98.9 % (validation) and 99.4 % (test) of steps. ROBOD not modelled (weekday-only data: 5 complete runs per room, 20 needed).
+  - Data handling: UMAR's implausible readings (temperatures to 49.8 °C, setpoints 35–48 °C) are already quality 4 and excluded; zone temperatures are used only where measured (gap-filled flags are row-wide: 15.6 % of DFAB's test temperatures excluded).
+  - Tests: 26 S4 tests (real PostgreSQL, least-privilege `bm_twin` login; parameter recovery from synthetic 1R1C and 2R2C zones, split-bounded runs, missing inputs, cooling-only bounds, plausibility, selection rule, filtering counts, gap-filled targets excluded, test-once including a concurrent attempt, same-second trainings (versions carry a random suffix), tamper, contract example, API validation and worker).
+
+### S4 limitations still open (milestone 1)
+
+- DFAB `zone_setpoint` meaning unconfirmed; setpoints are not a model input yet, and no result verifies setpoint behaviour.
+- Open loop: measured valve drives the model; controller (setpoint to valve) and HVAC power models are milestone 2.
+- Zones independent (no inter-zone heat flow); constant internal gains; horizontal irradiance only.
+- UMAR poorly captured (2 of 5 zones implausible); ROBOD not modelled.
+- Direct linear regression is as accurate; the twin's case is structure and plausibility. BOPTEST deferred.
+- Shared registry (`bm_common.registry.save`, all ML services): a failed or rolled-back model insert leaves an unreferenced artefact file on disk; harmless to results, fix belongs in a shared-registry change.
+
 ### S3 limitations still open
 
 - The only labels are simulated, run-level and from one fan-coil unit; no real-building accuracy is known. NEST and ROBOD events are candidates for review.
