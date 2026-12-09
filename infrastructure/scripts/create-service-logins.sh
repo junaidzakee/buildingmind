@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 # login role | group role | .env variable
-SERVICES="bm_ingestion:bm_r_ingestion:BM_INGESTION_DB_PASSWORD bm_forecasting:bm_r_forecasting:BM_FORECASTING_DB_PASSWORD bm_occupancy:bm_r_occupancy:BM_OCCUPANCY_DB_PASSWORD"
+SERVICES="bm_ingestion:bm_r_ingestion:BM_INGESTION_DB_PASSWORD bm_forecasting:bm_r_forecasting:BM_FORECASTING_DB_PASSWORD bm_occupancy:bm_r_occupancy:BM_OCCUPANCY_DB_PASSWORD bm_anomaly:bm_r_anomaly:BM_ANOMALY_DB_PASSWORD"
 
 rand() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24; }
 

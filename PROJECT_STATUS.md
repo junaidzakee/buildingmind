@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-06
+Last updated: 2026-12-09
 
 ## Done
 
@@ -43,6 +43,27 @@ Last updated: 2026-12-06
   - Review of PR #2: nine findings fixed with regression tests (presence = anyone present, consistent everywhere; sensor list fixed at training; issue time stored; unseen zones refused; count model skipped when counts are too few; zone score reports `assessed_h`; baselines compared on their own rows). Model files no longer need pyarrow. All occupancy models retrained (research doc section 7).
   - Tests: 52 S2 tests (real PostgreSQL, least-privilege `bm_occupancy` login, contract checks, ISO 7730 reference values, malformed-input, leakage, tamper and fresh-process regressions); forecasting 58/58, ingestion 22/22, backend 21/21, smoke 12/12, contracts 0 failures.
 
+- **Build step 4c — S3 anomaly and waste detection** (branch `feat/anomaly-detection`); method and all numbers in [`docs/research/S3_ANOMALY_DETECTION.md`](docs/research/S3_ANOMALY_DETECTION.md):
+  - `ml-services/anomaly-detection`: five detectors (statistical threshold, Isolation Forest, One-Class SVM, PyTorch autoencoder and LSTM autoencoder), each with context-aware or energy-only features; context baseline (expected load from weather, time, occupancy or schedule; HVAC state deliberately excluded); waste, HVAC and sensor rules (empty-room load, simultaneous heating and cooling, setpoint unmet with a saturated valve, season mismatch, implausible and frozen readings); events with type, severity, waste estimate and explanation; storage without duplicates, outbox event, status workflow; all contract endpoints, train/evaluate/detect jobs, Docker image (CPU PyTorch) and compose services; optional S1 expected consumption with stated fallback. S1 and S2 unchanged.
+  - Labelled (LBNL fan-coil unit, simulated; fitted on fault-free weeks, selected on validation weeks, test weeks scored once): context-aware autoencoder selected, test mean per-run AUC 0.70 at 1.3% false alarms. An ablation shows the gain over energy-only features (+0.04 to +0.18 AUC) comes from the HVAC-state channels, not from weather/schedule context (HVAC state alone: 0.69–0.73). Valve, control and damper faults are detected; coil fouling and filter faults are not (AUC ≈ 0.5).
+  - Unlabelled (NEST DFAB, UMAR, SolAce; ROBOD): 40 models, alarm rates, events by type and severity, waste estimates, baseline error and detector agreement; no precision or recall (no labels exist). No model activated; recommendation in the research doc.
+  - Fixes found on real data before recording results: signed and net-of-PV meters and idle meters no longer raise sensor faults; SolAce load is gross consumption; robust scaling floored for sparse signals.
+  - First review: seven findings fixed (scoring uses exactly the model's meters; omitted `context_aware` no longer overrides the ACTIVE model; overlapping windows and chunks report an incident once; storage lock against concurrent detection; sparse secondary meters left out; S1 source stated; benchmark rule grouping as in the service).
+  - Second and final reviews (PR #3): 8 + 4 findings fixed — incidents merged across windows with combined waste and severity; closed events never extended; heating valves only from typed points; humidity loaded; conditional status update; timestamps checked in the benchmark; `context_aware` follows the contract default `true`; LBNL ablation separating context from HVAC channels; rule events counted per rule and `setpoint_unmet` ignores the 2 h after a setpoint change. All 60 models (20 LBNL incl. 10 ablation, 40 buildings) retrained; served LBNL results reproduce exactly.
+  - Container check on real DFAB data found percentages against near-zero or negative net-of-PV load; fixed (kW difference instead; absolute load scale), building models retrained.
+  - Scientific validation of a real DFAB scoring run (PR #3): a short detector alarm no longer hides a multi-day rule incident (folded in instead); summaries name the alarm's main driver and state net-meter loads as export and waste as ambiguous net import; waste is the net excess over an event (no accumulated noise). The 40 building models were retrained; alarm rates unchanged, DFAB's `setpoint_unmet` incidents now visible (test waste 695–886 kWh, 8 CRITICAL), resting on an unconfirmed DFAB setpoint.
+  - Tests: 62 S3 tests (real PostgreSQL, least-privilege `bm_anomaly` login, contract and event-schema checks, injected-fault detection on seeded data, leakage, storage without duplicates, S1 fallback, jobs, LBNL benchmark, tamper, auth and fresh-process regressions); forecasting 58/58, occupancy-comfort 52/52, ingestion 22/22, backend (Maven) pass, smoke 12/12, contracts 0 failures; S3 image builds and runs healthy.
+
+### S3 limitations still open
+
+- The only labels are simulated, run-level and from one fan-coil unit; no real-building accuracy is known. NEST and ROBOD events are candidates for review.
+- Coil fouling and filter faults are not detected; `setpoint_unmet` cannot tell a slow recovery from a fault. Rules have no alarm budget and dominate event counts on SolAce and ROBOD.
+- The labelled context-aware gain comes from HVAC channels; no labelled data tests occupancy or weather context for detection.
+- DFAB has no gross meter (load is net of PV, so its waste is ambiguous net import); its `zone_setpoint` meaning is unconfirmed, and `setpoint_unmet` holds through most of the summer there. SolAce "empty" means both monitored rooms were empty.
+- Rolling features lag a spike by up to 45 min; hourly humidity and dew point are imputed between hours (small minute-of-hour effect).
+- S1 expected consumption is wired but unused until service-account tokens exist; the outbox announcement keeps an event's first values (GET returns current ones).
+- Single split and seed; Isolation Forest and One-Class SVM explanations are approximate (no SHAP).
+
 ### S2 limitations still open
 
 - ROBOD is small (13 training days) and its test weeks are the semester break; no Singapore holidays in the calendar.
@@ -67,7 +88,7 @@ Last updated: 2026-12-06
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. ~~S1~~ and ~~S2~~ (done; open items under their limitations sections), then S3 and S4, then optimisation.
+4. ~~S1~~, ~~S2~~ and ~~S3~~ (done; open items under their limitations sections), then S4, then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
