@@ -64,7 +64,7 @@ Last updated: 2026-12-09
   - Tests: 26 S4 tests (real PostgreSQL, least-privilege `bm_twin` login; parameter recovery from synthetic 1R1C and 2R2C zones, split-bounded runs, missing inputs, cooling-only bounds, plausibility, selection rule, filtering counts, gap-filled targets excluded, test-once including a concurrent attempt, same-second trainings (versions carry a random suffix), tamper, contract example, API validation and worker).
   - Post-merge regression on `main` at `5749095` (2026-12-09): forecasting 58/58, occupancy-comfort 52/52, anomaly-detection 62/62, digital-twin 26/26, ingestion 22/22, contracts 0 failures (10 files, 22 examples), backend 21/21 (incl. Spring Modulith boundary check), smoke 12/12.
 
-- **Build step 5 — S4 digital twin, milestone 2 of 6: zone controllers, closed loop and HVAC thermal power** (branch `feat/twin-controller`, not merged); method and all numbers in section 9 of [`docs/research/S4_DIGITAL_TWIN.md`](docs/research/S4_DIGITAL_TWIN.md):
+- **Build step 5 — S4 digital twin, milestone 2 of 6: zone controllers, closed loop and HVAC thermal power** (PR #7, branch `feat/twin-controller`; approved with documented limitations, awaiting merge); method and all numbers in section 9 of [`docs/research/S4_DIGITAL_TWIN.md`](docs/research/S4_DIGITAL_TWIN.md):
   - `twin/control.py`, `twin/control_training.py`: P/PI valve controller per zone (mode from the frozen thermal model's switch-over; conditional-integration anti-windup, |ki I| <= 1, reset on mode change; gain sign fixed by physics); closed loop with the frozen milestone-1 thermal model from the same start state, weather, setpoint and horizon as the open loop; DFAB HVAC thermal power P = sum C_z q_z / 0.25 h + p0 (`HVAC_THERMAL`, never electricity); setpoint evidence test; extrapolated what-ifs (setpoint 1 K, valve halved, valve off) checked for direction only. Trained through `POST /v1/models/train` with `algorithm: pi`; no contract change.
   - Milestone-1 thermal models frozen: metrics and artefacts byte-identical after milestone 2; control models store their thermal model id and are not activated (one ACTIVE model per module and building).
   - Real data (test year, scored once): closed-loop air temperature at 24 h beats the open loop in all three buildings (DFAB 0.72 vs 0.75 K) and persistence in the building means; every zone selected P; all 12 controllers stable and plausible; valve prediction worse than valve persistence in DFAB and SolAce; SolAce and UMAR gains near zero. DFAB setpoint evidence consistent with a room setpoint in 7/7 zones (validation) and 6/7 (test) — evidence, not confirmation. DFAB power: 15-min RMSE 0.96 kW vs 1.01 weather-only; 24-h energy RMSE 15.2 kWh vs 9.8 for yesterday's energy (worse).
@@ -75,7 +75,9 @@ Last updated: 2026-12-09
 - No intervention ground truth: what-if sizes are extrapolations; DFAB setpoint meaning still unconfirmed.
 - Valve prediction weak; SolAce and UMAR controllers near-zero gain; PI/anti-windup validated only on synthetic data.
 - DFAB 24-h energy worse than yesterday's energy on test; constant offset remains with valves closed.
-- How scenarios pick a control model (not activated) is a milestone-3 decision.
+- Regression on the PR #7 merge candidate (`feat/twin-controller`, PR #6 folded in; 2026-12-09): forecasting 58/58, occupancy-comfort 52/52, anomaly-detection 62/62, digital-twin 40/40, ingestion 22/22, contracts 0 failures (10 files, 22 examples), backend 21/21 (incl. Spring Modulith boundary check), smoke 12/12. Milestone-1 thermal models byte-identical.
+- Review (section 9.8 of the research doc): controllers stable (no oscillatory modes), but the twin's valve reacts at once where real valves lag 2–28 h; DFAB power offset (0.39 kW) is not physical (meter ~0 kW with valves closed) and understates HVAC_OFF savings by up to ~9.3 kWh/day.
+- Milestone 3 rules (section 9.9): models chosen by explicit thermal and controller ids, not the ACTIVE flag; DFAB setpoint scenarios assumption-dependent; SolAce and UMAR setpoint what-ifs not usable; UMAR 275/276 and ROBOD excluded.
 
 ### S4 limitations still open (milestone 1)
 
@@ -120,7 +122,7 @@ Last updated: 2026-12-09
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 on `feat/twin-controller`, awaiting review; milestone 3 scenario engine next), then optimisation.
+4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 approved, PR #7 awaiting merge; milestone 3 scenario engine next, architecture awaiting approval), then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
@@ -131,5 +133,5 @@ Last updated: 2026-12-09
 - Carbon: Electricity Maps free CSVs were discontinued (Mar 2026); using the UNIGE typical-year hourly Swiss CO2 file in `data/raw/carbon/` instead. Optional: apply for Electricity Maps academic access for dated hourly series.
 - Confirm licences for NEST raw data and ROBOD.
 - Claude API key for the agentic-ai service (needed from S5 onward).
-- Git: GitHub repository `junaidzakee/buildingmind` (remote `origin`); S1, S2 and S3 merged into `main` through PRs #1–#3 (status record PR #4); S4 milestone 1 merged through PR #5. No CI is configured; checks are run locally.
+- Git: GitHub repository `junaidzakee/buildingmind` (remote `origin`); S1, S2 and S3 merged into `main` through PRs #1–#3 (status record PR #4); S4 milestone 1 merged through PR #5 (status record PR #6, folded into PR #7); S4 milestone 2 is PR #7. No CI is configured; checks are run locally.
 - End-to-end smoke test: when the ingestion worker is running it can claim the smoke test's ingestion job (which fails by design on a missing file) before the "job is QUEUED" check, failing that check and the following 409 check. Not a backend defect; the test should tolerate a claimed job.

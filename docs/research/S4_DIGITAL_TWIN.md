@@ -1,8 +1,8 @@
 # S4 — Digital twin and what-if simulation: method and evaluation
 
 Status: **milestones 1 and 2 of 6**. Milestone 1 (per-zone RC thermal models, sections 1–8) is merged
-(PR #5). Milestone 2 (zone controllers, closed loop and HVAC thermal power, section 9) is on branch
-`feat/twin-controller`. Service `digital-twin` 0.1.0, contract `digital-twin.v1.yaml` 1.1.0 (unchanged
+(PR #5). Milestone 2 (zone controllers, closed loop and HVAC thermal power, section 9) is approved with its
+documented limitations (PR #7, awaiting merge). Service `digital-twin` 0.1.0, contract `digital-twin.v1.yaml` 1.1.0 (unchanged
 by milestone 2). All numbers come from the models stored in `ml.model` (module `digital-twin`) and
 `twin.twin_model`, trained, selected and evaluated on 2026-12-09. Later milestones (scenario engine,
 baseline comparison and batch, API and Docker integration, scientific validation of what-if runs) are
@@ -538,5 +538,63 @@ Through the API: `POST /v1/models/train` with `"algorithm": "pi"` and optional
 8. Integral state from the start valve is ambiguous when the valve starts saturated.
 9. Mode from the outdoor running mean only; runs crossing the switch-over keep the start mode's
    setpoint shift.
-10. Control models are not activated (one ACTIVE model per module and building); scenario selection
-    of control models is a milestone-3 decision.
+10. Control models are not activated (one ACTIVE model per module and building). Milestone 3 selects
+    models by explicit ids (section 9.9), never by the ACTIVE flag of a control model.
+
+### 9.8 Review before milestone 3 (2026-12-09)
+
+A read-only review after the test scoring. Its analyses used training and validation rows only (no
+test rows loaded) and saved nothing; the models above are unchanged. Approved by the project owner
+with the limitations of 9.7; no model was refitted as a result.
+
+**Controller (P selected everywhere; PI fitted for comparison).**
+- Gain sign: right in all 24 fits (sign fixed by the mode, gains bounded at 0); none on a bound.
+- Stability: largest eigenvalue of the linearised loop 0.980–0.999 for the selected P controllers,
+  0.998–0.99999 for the PI fits, in heating and cooling. Eigenvalue angles 0.000–0.024 rad: no
+  oscillatory modes. The saturated valve and the open-loop-stable thermal model keep every run
+  bounded (simulated air temperature 17.5–33.7 °C on validation).
+- Weak margin: SolAce office's PI fit has radius 0.99999 (passes the < 1 check; effectively marginal).
+  Not selected. A stability margin would be a reasonable later addition.
+- Integral: anti-windup, mode reset and start state are validated on synthetic data only; the real PI
+  fits have integral times of 10–98 h or no integral, and none was selected.
+- Steady-state offset to hold the zone's mean valve: DFAB 0.3–0.6 K (zone 476: 3.1 K), a plausible
+  proportional thermostat; UMAR −1.6 to −3.1 K and SolAce −0.4 to +0.9 K with gains of 0.04–0.14 per K,
+  so a 1 K setpoint change moves their valve by 4–14 %.
+- Part of the closed loop's 24-h advantage over the open loop is feedback correcting the thermal
+  model's drift, not evidence that the valve law is right.
+- Valve dynamics: measured valves move slowly (DFAB closed for 9–16 h at a time; SolAce nearly
+  continuous). A diagnostic first-order valve lag (time constant 2.4–28 h, fitted on training) beat
+  valve persistence on validation in every zone, without improving 24-h air temperature. **The twin's
+  valve reacts at once to an action; real valves take hours. Within-day intervention effects are
+  likely overstated in timing.** Not adopted in milestone 2.
+
+**DFAB HVAC power (P = 5.08 kWh/K × valve heat + 0.39 kW).**
+- With every DFAB valve closed (19 % of training and validation steps) the meter reads 0.03 kW on
+  average (median 0); the model adds the 0.39 kW offset anyway. The offset absorbs a seasonal error
+  (under-prediction 0.3–0.6 kW in winter, over-prediction 0.3–0.7 kW in spring) that comes from
+  different heat per valve opening in heating and cooling.
+- Extrapolation risks: (1) HVAC_OFF leaves about 9.3 kWh/day of offset energy, so its saving is
+  understated by up to that amount; (2) with energy counted as |P|, a positive offset shrinks cooling,
+  so cutting cooling can show more energy (86 % right direction for HVAC_OFF); (3) daily energy carries
+  the seasonal bias and is worse than yesterday's energy on test.
+- A diagnostic with separate heating and cooling capacities and no offset (6.72 / 3.91 kWh/K, fitted on
+  training) gave validation RMSE 0.753 kW (selected model 0.786) and zero power with valves closed.
+  Not adopted in milestone 2; a candidate for later work.
+
+### 9.9 Scenario scope for milestone 3 (approved rules)
+
+- **Model selection by explicit ids.** A scenario names (or resolves to) a thermal model id and a
+  controller model id (the DFAB power model lives in the controller model), checked to belong
+  together (`thermal_model_id`) and to the building; never the single-ACTIVE flag of a control model.
+- **Supported buildings and zones** (all intervention outcomes are extrapolations):
+
+| Building | Zones | HVAC_REDUCE / HVAC_OFF | SET_SETPOINT | Energy |
+| --- | --- | --- | --- | --- |
+| DFAB | 371, 472, 474, 476, 571, 573, 574 | temperature and energy | **assumption-dependent** (setpoint meaning unconfirmed) | HVAC_THERMAL, offset caveat |
+| SolAce | living, office | temperature only | **not usable** (near-zero gain) | UNAVAILABLE |
+| UMAR | 272, 273, 274 | temperature only, weak (thermal model no better than persistence at 1 h and 24 h) | **not usable** | UNAVAILABLE |
+| UMAR | 275, 276 | excluded (implausible thermal models) | excluded | — |
+| ROBOD | all | excluded | excluded | — |
+
+- Every scenario result keeps measured, fitted, synthetic and extrapolated results apart, and states
+  that no intervention accuracy is known (no intervention ground truth).
