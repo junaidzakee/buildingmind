@@ -573,10 +573,13 @@ with the limitations of 9.7; no model was refitted as a result.
   average (median 0); the model adds the 0.39 kW offset anyway. The offset absorbs a seasonal error
   (under-prediction 0.3–0.6 kW in winter, over-prediction 0.3–0.7 kW in spring) that comes from
   different heat per valve opening in heating and cooling.
-- Extrapolation risks: (1) HVAC_OFF leaves about 9.3 kWh/day of offset energy, so its saving is
-  understated by up to that amount; (2) with energy counted as |P|, a positive offset shrinks cooling,
-  so cutting cooling can show more energy (86 % right direction for HVAC_OFF); (3) daily energy carries
-  the seasonal bias and is worse than yesterday's energy on test.
+- Extrapolation risks (energy is the sum of |P|; C q is the valve term, p0 = 0.39 kW):
+  (1) **heating differences are unaffected**: (C q + p0) − p0 = C q, so the offset cancels between a
+  baseline and an intervention run; (2) **cooling differences are biased**: |C q + p0| − p0 = |C q| − 2 p0
+  while |C q| ≥ p0, so a cooling saving is understated by up to 2 p0 = 0.77 kW (about 18.6 kWh/day) and
+  changes sign when |C q| < p0 (86 % right direction for HVAC_OFF); (3) **absolute energy and peak** carry
+  the offset in both runs (about +9.3 kWh/day in heating), which dilutes percentage changes; (4) daily
+  energy carries the seasonal bias and is worse than yesterday's energy on test.
 - A diagnostic with separate heating and cooling capacities and no offset (6.72 / 3.91 kWh/K, fitted on
   training) gave validation RMSE 0.753 kW (selected model 0.786) and zero power with valves closed.
   Not adopted in milestone 2; a candidate for later work.

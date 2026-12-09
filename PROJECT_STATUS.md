@@ -76,7 +76,7 @@ Last updated: 2026-12-09
 - Valve prediction weak; SolAce and UMAR controllers near-zero gain; PI/anti-windup validated only on synthetic data.
 - DFAB 24-h energy worse than yesterday's energy on test; constant offset remains with valves closed.
 - Regression on the PR #7 merge candidate (`feat/twin-controller`, PR #6 folded in; 2026-12-09): forecasting 58/58, occupancy-comfort 52/52, anomaly-detection 62/62, digital-twin 40/40, ingestion 22/22, contracts 0 failures (10 files, 22 examples), backend 21/21 (incl. Spring Modulith boundary check), smoke 12/12. Milestone-1 thermal models byte-identical.
-- Review (section 9.8 of the research doc): controllers stable (no oscillatory modes), but the twin's valve reacts at once where real valves lag 2–28 h; DFAB power offset (0.39 kW) is not physical (meter ~0 kW with valves closed) and understates HVAC_OFF savings by up to ~9.3 kWh/day.
+- Review (section 9.8 of the research doc): controllers stable (no oscillatory modes), but the twin's valve reacts at once where real valves lag 2–28 h; DFAB power offset (0.39 kW) is not physical (meter ~0 kW with valves closed) and, with energy as |P|, cancels in heating differences but understates cooling savings by up to 2 × 0.39 kW (~18.6 kWh/day, sign can flip) and adds ~9.3 kWh/day to absolute energy.
 - Milestone 3 rules (section 9.9): models chosen by explicit thermal and controller ids, not the ACTIVE flag; DFAB setpoint scenarios assumption-dependent; SolAce and UMAR setpoint what-ifs not usable; UMAR 275/276 and ROBOD excluded.
 
 ### S4 limitations still open (milestone 1)
