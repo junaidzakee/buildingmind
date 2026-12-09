@@ -40,19 +40,26 @@ def control_table(building: str) -> None:
         row = newest(conn, building, "control")
     b = registry.load(row)
     m = row["metrics"]
-    print(f"control model {row['model_id']} {row['version']} status {row['status']}, thermal model {b['thermal_model_id']}")
+    print(f"control model {row['model_id']} {row['version']} status {row['status']}, thermal model {b['thermal_model_id']}, "
+          f"protocol {b['spec'].get('protocol', 'm2')}")
     for z, p in b["zones"].items():
         pl, c = p["plausibility"], p["controller"]
         print(f"\n{z}: {p['structure']} kp={c['kp']:.3f} ki={c['ki']:.4f} u0={c['u0']:.3f} plausible={pl['plausible']} "
               f"radius={pl['closed_loop_spectral_radius']} Ti_h={pl['integral_time_h']} evidence={p['setpoint_evidence']}")
+        if p.get("lag"):
+            lg = p["lag"]
+            print("  valve lag (m2.1):", {"selected": lg["selected"], "plausible": lg["plausible"], "alpha": round(lg["alpha"], 4),
+                                          "tau_h": round(lg["valve_time_constant_h"], 2),
+                                          "criterion": {k: round(v, 4) if v is not None else None for k, v in lg["closed_loop_criterion"].items()},
+                                          "valve_rmse": {k: round(v, 4) if v is not None else None for k, v in lg["valve_replay_rmse"].items()}})
         print("  selection:", {k: (round(v, 3) if v is not None else None) for k, v in p["selection"]["values"].items()},
               "plausible:", p["selection"]["plausible"])
         for split in ("val", "test"):
             for h in rc.HORIZONS:
                 cells = [f"{x} {m[k]:.3f}" if isinstance(m.get(k := f"{z}_{split}_{x}_rmse_{h}"), float) else f"{x} -"
-                         for x in ("closed_loop", "open_loop", "persistence", "closed_loop_constant_ref")]
+                         for x in ("closed_loop", "closed_loop_instant", "open_loop", "persistence", "closed_loop_constant_ref")]
                 print(f"  {split:4s} {h:>3s} T RMSE: " + " | ".join(cells))
-            vals = {x: m.get(f"{z}_{split}_valve_{x}_rmse") for x in ("controller", "constant_ref", "persistence",
+            vals = {x: m.get(f"{z}_{split}_valve_{x}_rmse") for x in ("controller", "controller_instant", "constant_ref", "persistence",
                                                                       "controller_departure", "constant_ref_departure")}
             print(f"  {split:4s} valve RMSE:", {k: (round(v, 3) if v is not None else None) for k, v in vals.items()},
                   "departure steps", m.get(f"{z}_{split}_valve_departure_steps"))

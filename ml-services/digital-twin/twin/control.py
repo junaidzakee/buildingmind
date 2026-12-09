@@ -34,6 +34,17 @@ HVAC power (buildings with a meter only, DFAB): P[k] = sum_z C_z q_z[k] / DT_H +
 frozen thermal model's valve heat (K per step into its node) and C_z >= 0 an effective heat capacity
 (kWh/K) of that node. 'pooled' uses one C for all zones, 'per_zone' one per zone. The result is
 thermal power (HVAC_THERMAL): never converted to electricity.
+
+Milestone 2.1 (after the milestone-2 review; the milestone-2 behaviour is unchanged and reproducible):
+- Valve lag ('p_lag', 'pi_lag'): the delivered valve follows the controller's command with a first-order
+  lag, u[k] = u[k-1] + alpha (clip(v[k], 0, 1) - u[k-1]), alpha in (0, 1], starting from the measured
+  valve at the run start (the convention of integral_start and valve persistence). alpha = 1 is the
+  instant valve of milestone 2 exactly. The integral's anti-windup acts on the command, as before.
+  Interventions scale the delivered heat (HVAC_REDUCE: u_scale x valve; HVAC_OFF: no heat); the valve
+  state itself keeps following the controller.
+- Power 'split': P = C_heat H_heat + C_cool H_cool with H_heat (H_cool) the summed valve heat of zones
+  heating (cooling), per hour, and no constant offset: with every valve closed the model gives 0 kW,
+  as the meter does (0.03 kW mean, median 0, on training and validation; milestone-2 review).
 """
 
 from __future__ import annotations
@@ -50,7 +61,10 @@ from twin import rc
 
 DT_H = rc.DT_H
 STRUCTURES = ("p", "pi")
-BOUNDS = {"kp": (0.0, 5.0), "ki": (0.0, 2.0), "u0": (0.0, 1.0), "ref": (10.0, 30.0)}
+LAG_STRUCTURES = ("p_lag", "pi_lag")             # milestone 2.1
+BOUNDS = {"kp": (0.0, 5.0), "ki": (0.0, 2.0), "u0": (0.0, 1.0), "ref": (10.0, 30.0),
+          "alpha": (0.005, 1.0)}                 # alpha 0.005: valve time constant ~50 h; 1: instant valve
+ALPHA_STARTS = (0.03, 0.3, 1.0)
 GRID = [{"kp": kp, "ki": ki, "u0": u0} for kp in (0.1, 0.5, 2.0) for ki in (0.0, 0.05, 0.5) for u0 in (0.05, 0.5)
         if not (ki > 0 and u0 != 0.05)]
 REFINE_STARTS = 3
@@ -60,9 +74,26 @@ MIN_DEPARTURE_STEPS = 96            # one day of departure steps needed for a se
 EVIDENCE_MARGIN = 0.02
 
 
+def base(structure: str) -> str:
+    """Controller law without the valve lag: 'p' or 'pi'."""
+    return structure.removesuffix("_lag")
+
+
+def has_lag(structure: str) -> bool:
+    return structure.endswith("_lag")
+
+
 def names(structure: str, variant: str) -> list[str]:
-    out = ["kp", "ki"] if structure == "pi" else ["kp", "u0"]
+    out = ["kp", "ki"] if base(structure) == "pi" else ["kp", "u0"]
+    if has_lag(structure):
+        out.append("alpha")
     return out + (["ref"] if variant == "constant_ref" else [])
+
+
+def lagged(ctrl: dict[str, float], command: np.ndarray, u_prev: np.ndarray) -> np.ndarray:
+    """Delivered valve after the first-order lag; the command itself when alpha is 1 or absent."""
+    alpha = ctrl.get("alpha", 1.0)
+    return command if alpha >= 1.0 else u_prev + alpha * (command - u_prev)
 
 
 def full(structure: str, x: np.ndarray, free: list[str]) -> dict[str, float]:
@@ -164,8 +195,11 @@ def replay(ctrl: dict[str, float], kind: str, thermal: dict[str, float], r: Runs
     I, prev = integral_start(ctrl, kind, thermal, r, sp[:, 0])
     m = mode(kind, thermal, r.seg.Trm)
     out = np.empty_like(sp)
+    uv = r.seg.u[:, 0].astype(float).copy() if len(r) else np.zeros(0)
     for k in range(sp.shape[1]):
-        out[:, k], I = step(ctrl, m[:, k], prev, sp[:, k], r.Tr[:, k], I)
+        cmd, I = step(ctrl, m[:, k], prev, sp[:, k], r.Tr[:, k], I)
+        uv = lagged(ctrl, cmd, uv)
+        out[:, k] = uv
         prev = m[:, k]
     return out
 
@@ -187,14 +221,16 @@ def closed_loop(structure: str, thermal: dict[str, float], kind: str, ctrl: dict
         I, prev = integral_start(ctrl, kind, p, r, sp[:, 0])        # state from the unchanged start
         sp = sp + np.reshape(np.asarray(sp_delta, dtype=float), (-1, 1))
         m = mode(kind, p, seg.Trm)
+        uv = seg.u[:, 0].astype(float).copy()                      # valve state (lag) from the start valve
     T_out, u_out = np.empty((S, H)), np.empty((S, H))
     for k in range(H):
         if measured_valve:
             u = seg.u[:, k]
         else:
-            u, I = step(ctrl, m[:, k], prev, sp[:, k], T, I)
+            cmd, I = step(ctrl, m[:, k], prev, sp[:, k], T, I)
             prev = m[:, k]
-            u = np.zeros_like(u) if valve_off else u * u_scale
+            uv = lagged(ctrl, cmd, uv)
+            u = np.zeros_like(uv) if valve_off else uv * u_scale
         q = u * (p["c"] + p["d"] * seg.Trm[:, k])
         if structure == "1r1c":
             T = T + p["a"] * (seg.To[:, k] - T) + p["b"] * seg.I[:, k] + q + p["e"]
@@ -217,7 +253,8 @@ def fit(structure: str, variant: str, kind: str, thermal: dict[str, float], r: R
         return (replay(full(structure, x, free), kind, thermal, r) - target).ravel()
 
     ref0 = float(np.median(r.sp)) if len(r) else 21.0
-    starts = [{**g, "ref": ref0} for g in GRID if structure == "pi" or g["ki"] == 0.0]
+    alphas = ALPHA_STARTS if has_lag(structure) else (1.0,)
+    starts = [{**g, "ref": ref0, "alpha": a} for g in GRID if base(structure) == "pi" or g["ki"] == 0.0 for a in alphas]
     x0s = [np.clip(np.array([s[n] for n in free]), lo + 1e-6, hi - 1e-6) for s in starts]
     costs = [float(np.sum(f(x) ** 2)) for x in x0s]
     best = None
@@ -232,7 +269,10 @@ def fit(structure: str, variant: str, kind: str, thermal: dict[str, float], r: R
 
 def closed_loop_matrix(structure: str, thermal: dict[str, float], ctrl: dict[str, float], m: float,
                        Trm: float) -> np.ndarray:
-    """Linearised closed loop (unsaturated valve) at a running mean Trm in mode m. State [T, (Tm), (I)]."""
+    """Linearised closed loop (unsaturated valve) at a running mean Trm in mode m. State [T, (Tm), (I)],
+    plus the delivered valve when the valve lags (alpha < 1)."""
+    if ctrl.get("alpha", 1.0) < 1.0:
+        return _closed_loop_matrix_lag(structure, thermal, ctrl, m, Trm)
     p = thermal
     gv = p["c"] + p["d"] * Trm
     kp, ki = ctrl["kp"], ctrl["ki"]
@@ -249,12 +289,50 @@ def closed_loop_matrix(structure: str, thermal: dict[str, float], ctrl: dict[str
     return np.array(A, dtype=float)
 
 
+def _closed_loop_matrix_lag(structure: str, thermal: dict[str, float], ctrl: dict[str, float], m: float,
+                            Trm: float) -> np.ndarray:
+    """State [T, (Tm), (I), u_prev] (I only when ki > 0, as in the instant matrix);
+    u[k] = (1 - alpha) u[k-1] + alpha (-kp m T + ki I) (+ constants), and q[k] = gv u[k]."""
+    p = thermal
+    gv = p["c"] + p["d"] * Trm
+    kp, ki, al = ctrl["kp"], ctrl["ki"], ctrl["alpha"]
+    two = structure != "1r1c"
+    integral = ki > 0
+    names = ["T"] + (["Tm"] if two else []) + (["I"] if integral else []) + ["u"]
+    ix = {n: i for i, n in enumerate(names)}
+    A = np.zeros((len(names), len(names)))
+    du = {"T": -al * kp * m, "u": 1.0 - al}                       # derivatives of the delivered valve
+    if integral:
+        du["I"] = al * ki
+    heated = "Tm" if two else "T"                                 # the node the valve heat enters
+    if two:
+        A[ix["T"], ix["T"]] = 1 - p["a"] - p["f"]
+        A[ix["T"], ix["Tm"]] = p["f"]
+        A[ix["Tm"], ix["T"]] = p["g"]
+        A[ix["Tm"], ix["Tm"]] = 1 - p["g"]
+    else:
+        A[ix["T"], ix["T"]] = 1 - p["a"]
+    for n, d in du.items():
+        A[ix[heated], ix[n]] += gv * d
+        A[ix["u"], ix[n]] += d
+    if integral:
+        A[ix["I"], ix["T"]] = -m * DT_H
+        A[ix["I"], ix["I"]] = 1.0
+    return A
+
+
+def valve_time_constant_h(ctrl: dict[str, float]) -> float:
+    """First-order valve time constant (h): -DT / ln(1 - alpha); 0 for an instant valve."""
+    alpha = ctrl.get("alpha", 1.0)
+    return 0.0 if alpha >= 1.0 else float(-DT_H / np.log(1.0 - alpha))
+
+
 def plausibility(structure: str, kind: str, thermal_structure: str, thermal: dict[str, float],
                  ctrl: dict[str, float], at_bounds: list[str]) -> dict[str, Any]:
     """Checks fixed before fitting: feedback of the right sign is present (gain above GAIN_MIN, not
     on its lower bound), no gain on its upper bound, integral time finite, and the linearised closed
     loop stable in every mode the valve has (heating at Trm 0 degC, cooling at Trm 25 degC)."""
-    gain_ok = ctrl["kp"] > GAIN_MIN or (structure == "pi" and ctrl["ki"] > GAIN_MIN)
+    gain_ok = ctrl["kp"] > GAIN_MIN or (base(structure) == "pi" and ctrl["ki"] > GAIN_MIN)
     upper = [n for n in at_bounds if n in ("kp", "ki") and ctrl[n] >= BOUNDS[n][1] - 1e-6]
     modes = {"mixed": [(1.0, rc.MODE_CHECK_TRM[0]), (-1.0, rc.MODE_CHECK_TRM[1])],
              "heating": [(1.0, rc.MODE_CHECK_TRM[0])], "cooling": [(-1.0, rc.MODE_CHECK_TRM[1])]}[kind]
@@ -267,7 +345,15 @@ def plausibility(structure: str, kind: str, thermal_structure: str, thermal: dic
                            "integral_time_h": round(ctrl["kp"] / ctrl["ki"], 3) if ctrl["ki"] > GAIN_MIN else None,
                            "anti_windup": "conditional integration, |ki I| <= 1, reset on mode change",
                            "closed_loop_spectral_radius": radius, "closed_loop_stable": bool(stable)}
-    out["plausible"] = bool(gain_ok and not upper and stable)
+    plausible = gain_ok and not upper and stable
+    if has_lag(structure):
+        # a valve lag on its lower bound (time constant ~50 h or more) means the valve is not following
+        # the controller at all: no controller is visible in the data
+        frozen = ctrl["alpha"] <= BOUNDS["alpha"][0] + 1e-6
+        out.update({"valve_alpha": round(float(ctrl["alpha"]), 6), "valve_time_constant_h": round(valve_time_constant_h(ctrl), 3),
+                    "valve_frozen": bool(frozen)})
+        plausible = plausible and not frozen
+    out["plausible"] = bool(plausible)
     return out
 
 
@@ -301,27 +387,47 @@ def evidence(err_sp: dict[str, float], err_ref: dict[str, float]) -> str:
 
 # ---------------------------------------------------------------- HVAC thermal power
 
-POWER_STRUCTURES = ("pooled", "per_zone")
+POWER_STRUCTURES = ("pooled", "per_zone")           # milestone 2
+POWER_STRUCTURES_M21 = ("split", "pooled")           # milestone 2.1: 'split' first, 'pooled' the comparison
+OFFSET_FREE = ("split",)
+ZERO_VALVE_KW = 0.1           # milestone 2.1: |power with every valve closed| above this is implausible
 
 
 def power_design(q: np.ndarray, structure: str) -> np.ndarray:
-    """q [n, Z] valve heat (K/step) -> design matrix of P = sum C q / DT + p0."""
+    """q [n, Z] valve heat (K/step) -> design matrix of P = sum C q / DT + p0 ('split': heating and
+    cooling heat in two columns, no offset column)."""
     heat = q / DT_H
+    if structure == "split":
+        return np.column_stack([np.clip(heat, 0.0, None).sum(axis=1), np.clip(heat, None, 0.0).sum(axis=1)])
     cols = heat.sum(axis=1, keepdims=True) if structure == "pooled" else heat
     return np.column_stack([cols, np.ones(len(q))])
 
 
 def fit_power(q: np.ndarray, P: np.ndarray, structure: str) -> dict[str, Any]:
     X = power_design(q, structure)
-    lo = np.r_[np.zeros(X.shape[1] - 1), -np.inf]
-    res = lsq_linear(X, P, bounds=(lo, np.full(X.shape[1], np.inf)))
-    C = [float(v) for v in res.x[:-1]]
-    return {"C_kwh_per_k": C, "p0_kw": float(res.x[-1]),
-            "at_zero": [i for i, v in enumerate(C) if v <= 1e-9]}
+    if structure in OFFSET_FREE:
+        res = lsq_linear(X, P, bounds=(np.zeros(X.shape[1]), np.full(X.shape[1], np.inf)))
+        C, p0 = [float(v) for v in res.x], 0.0
+    else:
+        lo = np.r_[np.zeros(X.shape[1] - 1), -np.inf]
+        res = lsq_linear(X, P, bounds=(lo, np.full(X.shape[1], np.inf)))
+        C, p0 = [float(v) for v in res.x[:-1]], float(res.x[-1])
+    out = {"C_kwh_per_k": C, "p0_kw": p0, "at_zero": [i for i, v in enumerate(C) if v <= 1e-9]}
+    if structure == "split":
+        out["C_labels"] = ["heating", "cooling"]
+    return out
 
 
 def predict_power(model: dict[str, Any], q: np.ndarray, structure: str) -> np.ndarray:
-    return power_design(q, structure) @ np.array([*model["C_kwh_per_k"], model["p0_kw"]])
+    X = power_design(q, structure)
+    if structure in OFFSET_FREE:
+        return X @ np.array(model["C_kwh_per_k"])
+    return X @ np.array([*model["C_kwh_per_k"], model["p0_kw"]])
+
+
+def zero_valve_kw(model: dict[str, Any]) -> float:
+    """Modelled power with every valve closed (q = 0): the constant offset, 0 for 'split'."""
+    return float(model["p0_kw"])
 
 
 def fit_weather_power(X: np.ndarray, P: np.ndarray) -> list[float]:
