@@ -62,6 +62,18 @@ Last updated: 2026-12-09
   - Real data (test year, RMSE): DFAB 6 h 0.55 K vs persistence 0.81 K, 24 h 0.75 vs 0.87 K, level with direct linear regression; SolAce 6 h 0.97 vs 1.59 K; UMAR no better than persistence at 1 h and 24 h. 12 of 14 zones physically plausible; DFAB valve-mode sign agrees with the HVAC meter in 98.9 % (validation) and 99.4 % (test) of steps. ROBOD not modelled (weekday-only data: 5 complete runs per room, 20 needed).
   - Data handling: UMAR's implausible readings (temperatures to 49.8 °C, setpoints 35–48 °C) are already quality 4 and excluded; zone temperatures are used only where measured (gap-filled flags are row-wide: 15.6 % of DFAB's test temperatures excluded).
   - Tests: 26 S4 tests (real PostgreSQL, least-privilege `bm_twin` login; parameter recovery from synthetic 1R1C and 2R2C zones, split-bounded runs, missing inputs, cooling-only bounds, plausibility, selection rule, filtering counts, gap-filled targets excluded, test-once including a concurrent attempt, same-second trainings (versions carry a random suffix), tamper, contract example, API validation and worker).
+- **Build step 5 — S4 digital twin, milestone 2 of 6: zone controllers, closed loop and HVAC thermal power** (branch `feat/twin-controller`, not merged); method and all numbers in section 9 of [`docs/research/S4_DIGITAL_TWIN.md`](docs/research/S4_DIGITAL_TWIN.md):
+  - `twin/control.py`, `twin/control_training.py`: P/PI valve controller per zone (mode from the frozen thermal model's switch-over; conditional-integration anti-windup, |ki I| <= 1, reset on mode change; gain sign fixed by physics); closed loop with the frozen milestone-1 thermal model from the same start state, weather, setpoint and horizon as the open loop; DFAB HVAC thermal power P = sum C_z q_z / 0.25 h + p0 (`HVAC_THERMAL`, never electricity); setpoint evidence test; extrapolated what-ifs (setpoint 1 K, valve halved, valve off) checked for direction only. Trained through `POST /v1/models/train` with `algorithm: pi`; no contract change.
+  - Milestone-1 thermal models frozen: metrics and artefacts byte-identical after milestone 2; control models store their thermal model id and are not activated (one ACTIVE model per module and building).
+  - Real data (test year, scored once): closed-loop air temperature at 24 h beats the open loop in all three buildings (DFAB 0.72 vs 0.75 K) and persistence in the building means; every zone selected P; all 12 controllers stable and plausible; valve prediction worse than valve persistence in DFAB and SolAce; SolAce and UMAR gains near zero. DFAB setpoint evidence consistent with a room setpoint in 7/7 zones (validation) and 6/7 (test) — evidence, not confirmation. DFAB power: 15-min RMSE 0.96 kW vs 1.01 weather-only; 24-h energy RMSE 15.2 kWh vs 9.8 for yesterday's energy (worse).
+  - Tests: 14 new (40 S4 in all): PI recovery with anti-windup, mode reset, plausibility and instability flags, evidence rule, power recovery, closed loop on the measured valve equal to the open loop, synthetic controller and meter recovery, leakage, test-once, thermal model untouched, activation refused, request validation.
+
+### S4 limitations still open (milestone 2)
+
+- No intervention ground truth: what-if sizes are extrapolations; DFAB setpoint meaning still unconfirmed.
+- Valve prediction weak; SolAce and UMAR controllers near-zero gain; PI/anti-windup validated only on synthetic data.
+- DFAB 24-h energy worse than yesterday's energy on test; constant offset remains with valves closed.
+- How scenarios pick a control model (not activated) is a milestone-3 decision.
 
 ### S4 limitations still open (milestone 1)
 
@@ -106,7 +118,7 @@ Last updated: 2026-12-09
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 of 6 in PR #5, not merged; milestone 2 awaits approval), then optimisation.
+4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 on `feat/twin-controller`, awaiting review; milestone 3 scenario engine next), then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 

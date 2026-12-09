@@ -193,3 +193,20 @@ def trained(pg, tmp_path_factory):
     get_settings.cache_clear()
     os.environ.pop("BM_AUTH_ENABLED", None)
     return summary
+
+
+@pytest.fixture(scope="session")
+def control_trained(pg, trained, tmp_path_factory):
+    """One controller/power model of b-twin, fitted against the session's thermal model."""
+    mp = pytest.MonkeyPatch()
+    for k, v in _settings(pg, tmp_path_factory.getbasetemp() / "artefacts").items():
+        mp.setenv(k, v)
+    from bm_common.settings import get_settings
+    get_settings.cache_clear()
+    from twin import training
+    summary = training.train({"building_id": "b-twin", "algorithm": "pi",
+                              "config": {"thermal_model_id": trained["model_id"]}})
+    mp.undo()
+    get_settings.cache_clear()
+    os.environ.pop("BM_AUTH_ENABLED", None)
+    return summary

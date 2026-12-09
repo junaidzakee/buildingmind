@@ -2,9 +2,10 @@
 
     uvicorn twin.main:app --port 8104
 
-Milestone 1 serves the service envelope and the model lifecycle (train, list, activate,
-evaluate). The twin endpoints (state, scenarios, batch, validate) arrive with the scenario
-engine (milestones 3-5) and are not routed yet.
+Milestones 1-2 serve the service envelope and the model lifecycle (train, list, activate,
+evaluate) for thermal models (algorithm 'rc') and controller/power models (algorithm 'pi'). The
+twin endpoints (state, scenarios, batch, validate) arrive with the scenario engine (milestones 3-5)
+and are not routed yet.
 """
 
 from __future__ import annotations
@@ -59,10 +60,7 @@ def train_model(body: Any = Body(...)):
 @app.post("/v1/models/{model_id}/activate", tags=["models"], dependencies=[TRAIN])
 def activate(model_id: str):
     with db.connect() as conn:
-        row = registry.get(conn, SERVICE, model_id)
-        if (row["metrics"] or {}).get("kind") != training.KIND:
-            raise ApiError("CONFLICT", f"Model {model_id} is not a thermal twin model")
-        return registry.activate(conn, SERVICE, model_id)
+        return training.activate(conn, model_id)
 
 
 @app.post("/v1/evaluate", tags=["models"], status_code=202, dependencies=[TRAIN])
