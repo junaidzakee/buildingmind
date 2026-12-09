@@ -1,6 +1,6 @@
 # S4 — Digital twin and what-if simulation: method and evaluation
 
-Status: **milestone 1 of 6** (per-zone RC thermal models). Service `digital-twin` 0.1.0, contract
+Status: **milestone 1 of 6** (per-zone RC thermal models), merged into `main` on 2026-12-09 (PR #5). Service `digital-twin` 0.1.0, contract
 `digital-twin.v1.yaml` 1.1.0. All numbers below come from the models stored in `ml.model` (module
 `digital-twin`) and `twin.twin_model`, trained, selected and evaluated on 2026-12-09. Later milestones
 (HVAC power and controller models, scenario engine, baseline comparison and batch, API and Docker
