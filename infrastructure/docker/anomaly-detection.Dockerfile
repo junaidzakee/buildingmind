@@ -12,7 +12,14 @@ RUN pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
 COPY ml-services/common ml-services/common
 COPY ml-services/anomaly-detection/pyproject.toml ml-services/anomaly-detection/pyproject.toml
 COPY ml-services/anomaly-detection/anomaly ml-services/anomaly-detection/anomaly
-RUN pip install ./ml-services/common ./ml-services/anomaly-detection
+# Docker Desktop's VM network can stall well past pip's 15-s default read timeout, and a failed build
+# discarded every download. A BuildKit cache mount keeps pip's downloads across attempts and rebuilds
+# (outside the image); the longer timeout and retries ride out stalls. pip treats any non-empty
+# PIP_NO_CACHE_DIR, even 0, as "no cache", so it is unset for this step only. Same pinned packages,
+# same resolution: build-time only.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    env -u PIP_NO_CACHE_DIR PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=10 \
+    pip install ./ml-services/common ./ml-services/anomaly-detection
 RUN useradd --system --uid 10001 app && mkdir -p /repo/data && chown app /repo/data
 USER app
 EXPOSE 8103
