@@ -803,3 +803,52 @@ def test_setpoint_unmet_ignores_recovery_after_a_setback():
     assert unmet(recovering).sum() == 0
     flagged = unmet(stuck)
     assert flagged.iloc[:16].sum() == 0 and flagged.iloc[16:].eq(1).all()
+
+
+# ---------------------------------------------------------------- scientific validation of the DFAB scoring run
+def _rule_case(n=96, flagged=(40, 41), rule_steps=slice(0, 96), resid=None):
+    idx = pd.date_range("2022-08-01", periods=n, freq="15min", tz="UTC")
+    exp = pd.DataFrame({"load": np.full(n, -4.0)}, index=idx)
+    f = pd.DataFrame({"load": exp["load"] + (0.1 if resid is None else resid)}, index=idx)
+    scope = Scope("building", None, "electric_power_total", ["load"], None, f)
+    stats = {"daily_kwh": 24.0, "load_scale": 1.0, "target_std": {"load": 1.0}, "negative_share": 0.3}
+    rule = np.zeros(n, bool)
+    rule[rule_steps] = True
+    flags = np.zeros(n, bool)
+    flags[list(flagged)] = True
+    cols = ["hvac_power_diff", "hvac_power_std_1h", "load_resid"]
+    contrib = np.tile([0.5, 0.3, 0.2], (n, 1))
+    raw = pd.DataFrame(0.0, index=idx, columns=cols)
+    return events.build(scope=scope, frame=f, expected=exp, rule_masks={"setpoint_unmet": rule}, stats=stats,
+                        flags=flags, scores=np.where(flags, 3.0, 0.1), threshold=1.0, contributions=contrib,
+                        scaled=np.zeros((n, 3)), columns=cols, raw=raw, detector="autoencoder",
+                        expected_from={"module": "anomaly-detection"}, window_start=idx[0])
+
+
+def test_a_short_alarm_never_hides_a_multi_day_rule_incident():
+    """DFAB 2022-08-03: a 30-min detector alarm inside a 108-h setpoint_unmet run used to drop the run."""
+    (ev,) = _rule_case()
+    assert ev["source"] == "rule:setpoint_unmet" and ev["anomaly_type"] == "HVAC_INEFFICIENCY"
+    assert (ev["ended_at"] - ev["started_at"]) == pd.Timedelta(hours=24) and ev["severity"] == "HIGH"
+    factors = [x["factor"] for x in ev["explanation"]["evidence"]]
+    assert "anomaly_score" in factors and "main_driver" in factors   # the alarm is evidence of the incident
+    # a detector event that spans the whole rule run reports it alone, with the rule as evidence
+    (ev,) = _rule_case(flagged=range(30, 50), rule_steps=slice(32, 44))
+    assert ev["source"] == "detector" and ev["rules"] == ["setpoint_unmet"]
+
+
+def test_summary_names_the_main_driver_and_net_meter_waste():
+    """The 12:00 DFAB alarm was the cooling stopping, not net load; waste on a net-of-PV meter is ambiguous."""
+    (ev,) = _rule_case(rule_steps=slice(0, 0))
+    s = ev["explanation"]["summary"]
+    assert "reacted mainly to HVAC power (80% of the anomaly score: step change, 1-h variability)" in s
+    assert "net export 3.90 kW observed vs 4.00 kW expected" in s
+    assert "more net import than the reference" in s and "cannot tell them apart" in s
+    assert ev["explanation"]["evidence"][1]["factor"] == "main_driver"
+
+
+def test_waste_is_net_over_the_event_so_noise_does_not_accumulate():
+    """Summing only positive residuals made a zero-mean residual look like waste growing with duration."""
+    noise = np.tile([0.5, -0.5], 48)
+    (ev,) = _rule_case(flagged=(), resid=noise)
+    assert ev["wasted_kwh"] in (None, 0.0) and ev["severity"] == "HIGH"   # HIGH from the 24-h HVAC rule alone

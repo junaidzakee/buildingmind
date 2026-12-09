@@ -55,7 +55,10 @@ def training_stats(frame: pd.DataFrame, targets: list[str], train: np.ndarray) -
     # absolute load: on net-of-PV or signed meters the plain mean is near zero and meaningless as a scale
     load_scale = float(np.nanmean(np.abs(f["load"]))) if f["load"].notna().any() else None
     stats: dict[str, Any] = {"daily_kwh": None if load_scale is None else load_scale * 24, "load_scale": load_scale,
-                             "target_std": {t: float(np.nanstd(f[t])) for t in targets}}
+                             "target_std": {t: float(np.nanstd(f[t])) for t in targets},
+                             # share of negative training load: > 1 % marks a net meter (e.g. net of PV), whose
+                             # "waste" cannot separate extra consumption from lower on-site generation
+                             "negative_share": float((f["load"] < 0).mean()) if f["load"].notna().any() else 0.0}
     if "occupied" in f:
         empty = f.loc[f["occupied"] == 0, "load"].dropna()
         if len(empty) >= 50:

@@ -18,9 +18,16 @@ positive, at least a quarter of the mean absolute load):
   blips are expected false alarms.)
 - LOW: otherwise.
 
-Waste (kWh, energy above a reference, never negative): EMPTY_ROOM_LOAD above the scope's median
-empty-room load; UNEXPECTED_CONSUMPTION and HVAC_INEFFICIENCY above expected consumption; none
-for SENSOR_FAULT and OTHER.
+Waste (kWh, net energy above a reference over the event, floored at zero): EMPTY_ROOM_LOAD above
+the scope's median empty-room load; UNEXPECTED_CONSUMPTION and HVAC_INEFFICIENCY above expected
+consumption; none for SENSOR_FAULT and OTHER. Steps below the reference offset steps above it:
+summing only the positive steps would count residual noise as waste and grow with the event's
+length. On a net meter (more than 1 % negative training load, e.g. net of PV) waste is "more net
+import than the reference": extra consumption and lower on-site generation cannot be separated.
+
+Rule incidents (`build`): a rule run longer than the detector events inside it is the incident;
+those detector events are folded into it (their score and main driver become evidence), so a short
+alarm never hides a multi-day condition. A detector event spanning the whole run reports it alone.
 
 Merging (`merge`): one incident seen in several detection windows is one event. Its span is the
 union of the parts, its waste the stored waste plus the new detection's waste outside the stored
@@ -122,25 +129,44 @@ def build(*, scope, frame: pd.DataFrame, expected: pd.DataFrame, rule_masks: dic
     """Events of one scope whose start lies at or after window_start (earlier rows are history)."""
     events: list[dict[str, Any]] = []
     in_window = (frame.index >= window_start)
-    covered: dict[str, np.ndarray] = {}
+    detected: list[tuple[int, int, dict[str, Any]]] = []
     if flags is not None:
         for a, b in runs(flags & in_window):
             rows = slice(a, b + 1)
             fired = [r for r, m in rule_masks.items() if m[rows].any()]
             ev = _event(scope, frame, expected, stats, rows, fired, None, expected_from)
             _explain_detector(ev, rows, detector, scores, threshold, contributions, scaled, columns, raw)
-            events.append(ev)
-            covered.setdefault(ev["anomaly_type"], np.zeros(len(frame), bool))[rows] = True
+            detected.append((a, b, ev))
+    folded: set[int] = set()
     for rule, m in rule_masks.items():
         spec = RULES[rule]
         for a, b in runs(m & in_window, gap=1, min_steps=spec["min_steps"]):
-            rows = slice(a, b + 1)
-            if covered.get(spec["type"], np.zeros(len(frame), bool))[rows].any():
-                continue   # the same incident, already reported by the detector with this rule as evidence
-            ev = _event(scope, frame, expected, stats, rows, [rule], rule, expected_from)
+            inside = [i for i, (da, db, ev) in enumerate(detected)
+                      if ev["anomaly_type"] == spec["type"] and da <= b and db >= a]
+            if any(detected[i][0] <= a and detected[i][1] >= b for i in inside):
+                continue   # the detector event spans the whole run and lists this rule as evidence
+            # A longer rule run is the incident: detector events inside it are folded into it, so a short
+            # detector alarm never hides a multi-day rule condition (or its severity).
+            fold = [i for i in inside if i not in folded]
+            lo, hi = min([a] + [detected[i][0] for i in fold]), max([b] + [detected[i][1] for i in fold])
+            rows = slice(lo, hi + 1)
+            fired = sorted({rule} | {r for i in fold for r in detected[i][2]["rules"]})
+            ev = _event(scope, frame, expected, stats, rows, fired, rule, expected_from)
             ev["explanation"]["evidence"].insert(0, {"factor": "rule", "value": rule, "unit": None,
                                                      "effect": spec["effect"]})
+            for i in fold:
+                ev["explanation"]["evidence"] += [dict(x, effect=f"{x['effect']} (detector alarm at "
+                                                                 f"{detected[i][2]['started_at']:%Y-%m-%d %H:%M} UTC)")
+                                                  for x in detected[i][2]["explanation"]["evidence"]
+                                                  if x["factor"] in ("anomaly_score", "main_driver")]
+                folded.add(i)
+            if fold:
+                ev["explanation"]["summary"] = _summary(ev["anomaly_type"], ev["observed_kw"], ev["expected_kw"],
+                                                        ev["deviation_pct"], (hi - lo + 1) * HOURS, ev["wasted_kwh"],
+                                                        ev["context"], scope, ev["rules"], ev["rating"],
+                                                        _driver(ev["explanation"]["evidence"]))
             events.append(ev)
+    events += [ev for i, (_, _, ev) in enumerate(detected) if i not in folded]
     return sorted(events, key=lambda e: e["started_at"])
 
 
@@ -173,9 +199,9 @@ def _event(scope, frame: pd.DataFrame, expected: pd.DataFrame, stats: dict[str, 
         kind = "OTHER"
     wasted = None
     if kind == "EMPTY_ROOM_LOAD" and "empty_median_kw" in stats:
-        wasted = float(np.nansum(np.clip(f["load"] - stats["empty_median_kw"], 0, None)) * HOURS)
+        wasted = max(0.0, float(np.nansum(f["load"] - stats["empty_median_kw"])) * HOURS)
     elif kind in ("UNEXPECTED_CONSUMPTION", "HVAC_INEFFICIENCY") and "load" in e:
-        wasted = float(np.nansum(np.clip(f["load"] - e["load"], 0, None)) * HOURS)
+        wasted = max(0.0, float(np.nansum(f["load"] - e["load"])) * HOURS)
     sev = severity(kind, dev, wasted, hours, stats.get("daily_kwh"))
     ctx = context(f, scope.occupancy_source)
     evidence: list[dict[str, Any]] = []
@@ -196,14 +222,17 @@ def _event(scope, frame: pd.DataFrame, expected: pd.DataFrame, stats: dict[str, 
     for r in fired:
         if r != rule:
             evidence.append({"factor": "rule", "value": r, "unit": None, "effect": RULES[r]["effect"]})
-    summary = _summary(kind, obs, exp, dev, hours, wasted, ctx, scope)
+    rating = {"daily_kwh": stats.get("daily_kwh"), "dev_floor": dev_floor,
+              "net": bool(stats.get("negative_share", 0.0) > 0.01 or (obs is not None and obs < 0)
+                          or (exp is not None and exp < 0))}
+    summary = _summary(kind, obs, exp, dev, hours, wasted, ctx, scope, fired, rating)
     return {"zone_id": scope.zone_id, "anomaly_type": kind, "severity": sev,
             "started_at": frame.index[rows.start], "ended_at": frame.index[rows.stop - 1] + pd.Timedelta(minutes=STEP_MIN),
             "observed_kw": None if obs is None else round(obs, 4), "expected_kw": None if exp is None else round(exp, 4),
             "deviation_pct": None if dev is None else round(dev, 1), "wasted_kwh": None if wasted is None else round(wasted, 3),
             "context": ctx, "explanation": {"summary": summary, "evidence": evidence, "expected_from": expected_from},
             "source": f"rule:{rule}" if rule else "detector", "rules": fired,
-            "rating": {"daily_kwh": stats.get("daily_kwh"), "dev_floor": dev_floor}}
+            "rating": rating}
 
 
 def _ts(v) -> pd.Timestamp:
@@ -256,38 +285,79 @@ def merge(stored: list[dict[str, Any]], new: dict[str, Any]) -> dict[str, Any]:
             x["value"] = round(exp, 3)
     seen = {(x.get("factor"), x.get("value")) for x in evidence}
     for x in new["explanation"]["evidence"]:
-        if x["factor"] in ("rule", "expected_source") and (x["factor"], x["value"]) not in seen:
+        if x["factor"] in ("rule", "expected_source", "main_driver") and (x["factor"], x["value"]) not in seen:
             evidence.append(x)
     explanation["evidence"] = evidence
+    rules = sorted({x["value"] for x in evidence if x.get("factor") == "rule"} | set(new.get("rules") or []))
+    rating = dict(rating, net=bool(rating.get("net")) or any((r["observed_kw"] or 0) < 0 or (r["expected_kw"] or 0) < 0
+                                                              for r in stored))
     explanation["summary"] = _summary(kind, obs, exp, dev, hours, wasted, first["context"] or {},
-                                      SimpleNamespace(zone_id=new["zone_id"]))
+                                      SimpleNamespace(zone_id=new["zone_id"]), rules, rating, _driver(evidence))
     return {"started_at": start, "ended_at": end, "anomaly_type": kind, "severity": sev,
             "observed_kw": None if obs is None else round(obs, 4), "expected_kw": None if exp is None else round(exp, 4),
             "deviation_pct": None if dev is None else round(dev, 1), "wasted_kwh": wasted, "explanation": explanation}
 
 
-def _summary(kind: str, obs, exp, dev, hours: float, wasted, ctx: dict[str, Any], scope) -> str:
+def _driver(evidence: list[dict[str, Any]]) -> str | None:
+    """The main-driver phrase of the first detector alarm in the evidence, if any."""
+    for x in evidence:
+        if x.get("factor") == "main_driver":
+            return x["effect"]
+    return None
+
+
+def _summary(kind: str, obs, exp, dev, hours: float, wasted, ctx: dict[str, Any], scope, rules=(), rating=None,
+             driver: str | None = None) -> str:
     where = f"zone {scope.zone_id}" if scope.zone_id else "the building"
-    loads = (f" ({obs:.2f} kW observed vs {exp:.2f} kW expected)" if obs is not None and exp is not None else "")
-    waste = f"; about {wasted:.1f} kWh above the reference" if wasted else ""
+    net = bool((rating or {}).get("net"))
+    loads = ""
+    if obs is not None and exp is not None:
+        if net and obs < 0 and exp < 0:
+            loads = f" (net export {-obs:.2f} kW observed vs {-exp:.2f} kW expected)"
+        elif net:
+            loads = f" (net load {obs:.2f} kW observed vs {exp:.2f} kW expected; negative is export)"
+        else:
+            loads = f" ({obs:.2f} kW observed vs {exp:.2f} kW expected)"
+    if not wasted:
+        waste = ""
+    elif net:
+        waste = (f"; about {wasted:.1f} kWh more net import than the reference (extra consumption or lower on-site "
+                 f"generation: a net meter cannot tell them apart)")
+    else:
+        waste = f"; about {wasted:.1f} kWh above the reference"
+    tail = f" The detector reacted mainly to {driver}." if driver else ""
     if kind == "SENSOR_FAULT":
-        return f"A sensor in {where} reported implausible or frozen values for {hours:g} h; treat its readings as unreliable."
+        return f"A sensor in {where} reported implausible or frozen values for {hours:g} h; treat its readings as unreliable.{tail}"
     if kind == "EMPTY_ROOM_LOAD":
-        return f"Energy use in {where} stayed high for {hours:g} h while measured occupancy was zero{loads}{waste}."
+        return f"Energy use in {where} stayed high for {hours:g} h while measured occupancy was zero{loads}{waste}.{tail}"
     if kind == "HVAC_INEFFICIENCY":
-        return f"HVAC in {where} operated inefficiently for {hours:g} h{loads}{waste}."
+        why = "; ".join(RULES[r]["effect"] for r in rules if r in HVAC_RULES)
+        return f"Possible HVAC inefficiency in {where} for {hours:g} h{f' ({why})' if why else ''}{loads}{waste}.{tail}"
+    what = "Net load" if net else "Energy use"
     if kind == "UNEXPECTED_CONSUMPTION" and dev is not None:
-        return (f"Energy use in {where} was {dev:.0f}% higher than expected for the weather, time and occupancy "
-                f"for {hours:g} h{loads}{waste}.")
+        return (f"{what} in {where} was {dev:.0f}% higher than expected for the weather, time and occupancy "
+                f"for {hours:g} h{loads}{waste}.{tail}")
     if kind == "UNEXPECTED_CONSUMPTION" and obs is not None and exp is not None:
-        return (f"Energy use in {where} was {obs - exp:.2f} kW higher than expected for the weather, time and "
-                f"occupancy for {hours:g} h{loads}{waste}.")
+        return (f"{what} in {where} was {obs - exp:.2f} kW higher than expected for the weather, time and "
+                f"occupancy for {hours:g} h{loads}{waste}.{tail}")
     if dev is not None and dev < 0:
-        return f"Energy use in {where} was {abs(dev):.0f}% lower than expected for {hours:g} h{loads}; unusual, not waste."
+        return f"{what} in {where} was {abs(dev):.0f}% lower than expected for {hours:g} h{loads}; unusual, not waste.{tail}"
     if obs is not None and exp is not None and obs < exp:
-        return (f"Energy use in {where} was {exp - obs:.2f} kW lower than expected for {hours:g} h{loads}; "
-                f"unusual, not waste.")
-    return f"Unusual operating pattern in {where} for {hours:g} h{loads}."
+        return (f"{what} in {where} was {exp - obs:.2f} kW lower than expected for {hours:g} h{loads}; "
+                f"unusual, not waste.{tail}")
+    return f"Unusual operating pattern in {where} for {hours:g} h{loads}.{tail}"
+
+
+SUFFIXES = (("_resid", "deviation from expected"), ("_diff", "step change"), ("_std_1h", "1-h variability"),
+            ("_mean_1h", "1-h mean"))
+
+
+def _signal(column: str) -> tuple[str, str]:
+    """(signal, aspect) of a feature column, e.g. hvac_power_diff -> (hvac_power, step change)."""
+    for suffix, aspect in SUFFIXES:
+        if column.endswith(suffix):
+            return column[: -len(suffix)], aspect
+    return column, "level"
 
 
 def _explain_detector(ev: dict[str, Any], rows: slice, detector: str, scores, threshold, contributions, scaled,
@@ -300,6 +370,24 @@ def _explain_detector(ev: dict[str, Any], rows: slice, detector: str, scores, th
         return
     share = np.nanmean(contributions[rows], axis=0)
     total = np.nansum(share)
+    if total > 0:
+        by_signal: dict[str, list[tuple[float, str]]] = {}
+        for j, c in enumerate(np.nan_to_num(share)):
+            if c > 0:
+                sig, aspect = _signal(columns[j])
+                by_signal.setdefault(sig, []).append((float(c), aspect))
+        sig, parts = max(by_signal.items(), key=lambda kv: sum(c for c, _ in kv[1]))
+        pct = sum(c for c, _ in parts) / total * 100
+        aspects = ", ".join(a for c, a in sorted(parts, reverse=True) if c / total >= 0.05) or "level"
+        label = LABELS.get(sig, sig.replace("_", " "))
+        if sig == "load" and (ev.get("rating") or {}).get("net"):
+            label = "net load"
+        phrase = f"{label} ({pct:.0f}% of the anomaly score: {aspects})"
+        ev["explanation"]["evidence"].insert(1, {"factor": "main_driver", "value": sig, "unit": None, "effect": phrase})
+        h = (rows.stop - rows.start) * HOURS
+        ev["explanation"]["summary"] = _summary(ev["anomaly_type"], ev["observed_kw"], ev["expected_kw"],
+                                                ev["deviation_pct"], h, ev["wasted_kwh"], ev["context"],
+                                                SimpleNamespace(zone_id=ev["zone_id"]), ev["rules"], ev["rating"], phrase)
     for j in np.argsort(-np.nan_to_num(share))[:3]:
         if not np.isfinite(share[j]) or share[j] <= 0:
             continue

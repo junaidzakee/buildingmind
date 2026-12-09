@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-07
+Last updated: 2026-12-09
 
 ## Done
 
@@ -51,14 +51,16 @@ Last updated: 2026-12-07
   - First review: seven findings fixed (scoring uses exactly the model's meters; omitted `context_aware` no longer overrides the ACTIVE model; overlapping windows and chunks report an incident once; storage lock against concurrent detection; sparse secondary meters left out; S1 source stated; benchmark rule grouping as in the service).
   - Second and final reviews (PR #3): 8 + 4 findings fixed — incidents merged across windows with combined waste and severity; closed events never extended; heating valves only from typed points; humidity loaded; conditional status update; timestamps checked in the benchmark; `context_aware` follows the contract default `true`; LBNL ablation separating context from HVAC channels; rule events counted per rule and `setpoint_unmet` ignores the 2 h after a setpoint change. All 60 models (20 LBNL incl. 10 ablation, 40 buildings) retrained; served LBNL results reproduce exactly.
   - Container check on real DFAB data found percentages against near-zero or negative net-of-PV load; fixed (kW difference instead; absolute load scale), building models retrained.
-  - Tests: 59 S3 tests (real PostgreSQL, least-privilege `bm_anomaly` login, contract and event-schema checks, injected-fault detection on seeded data, leakage, storage without duplicates, S1 fallback, jobs, LBNL benchmark, tamper, auth and fresh-process regressions); forecasting 58/58, occupancy-comfort 52/52, ingestion 22/22, backend (Maven) pass, smoke 12/12, contracts 0 failures; S3 image builds and runs healthy.
+  - Scientific validation of a real DFAB scoring run (PR #3): a short detector alarm no longer hides a multi-day rule incident (folded in instead); summaries name the alarm's main driver and state net-meter loads as export and waste as ambiguous net import; waste is the net excess over an event (no accumulated noise). The 40 building models were retrained; alarm rates unchanged, DFAB's `setpoint_unmet` incidents now visible (test waste 695–886 kWh, 8 CRITICAL), resting on an unconfirmed DFAB setpoint.
+  - Tests: 62 S3 tests (real PostgreSQL, least-privilege `bm_anomaly` login, contract and event-schema checks, injected-fault detection on seeded data, leakage, storage without duplicates, S1 fallback, jobs, LBNL benchmark, tamper, auth and fresh-process regressions); forecasting 58/58, occupancy-comfort 52/52, ingestion 22/22, backend (Maven) pass, smoke 12/12, contracts 0 failures; S3 image builds and runs healthy.
 
 ### S3 limitations still open
 
 - The only labels are simulated, run-level and from one fan-coil unit; no real-building accuracy is known. NEST and ROBOD events are candidates for review.
 - Coil fouling and filter faults are not detected; `setpoint_unmet` cannot tell a slow recovery from a fault. Rules have no alarm budget and dominate event counts on SolAce and ROBOD.
 - The labelled context-aware gain comes from HVAC channels; no labelled data tests occupancy or weather context for detection.
-- DFAB has no gross meter (load is net of PV); SolAce "empty" means both monitored rooms were empty.
+- DFAB has no gross meter (load is net of PV, so its waste is ambiguous net import); its `zone_setpoint` meaning is unconfirmed, and `setpoint_unmet` holds through most of the summer there. SolAce "empty" means both monitored rooms were empty.
+- Rolling features lag a spike by up to 45 min; hourly humidity and dew point are imputed between hours (small minute-of-hour effect).
 - S1 expected consumption is wired but unused until service-account tokens exist; the outbox announcement keeps an event's first values (GET returns current ones).
 - Single split and seed; Isolation Forest and One-Class SVM explanations are approximate (no SHAP).
 

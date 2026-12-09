@@ -1,6 +1,6 @@
 # S3 — Context-aware, explainable energy anomaly and waste detection: method and evaluation
 
-Status: service `anomaly-detection` 0.1.0. All numbers below come from models stored in `ml.model` (module `anomaly-detection`), trained and evaluated on 2026-12-07. Figures are drawn from those stored metrics by `anomaly.experiments figures`.
+Status: service `anomaly-detection` 0.1.0. All numbers below come from models stored in `ml.model` (module `anomaly-detection`), trained and evaluated on 2026-12-07 (LBNL) and 2026-12-09 (buildings). Figures are drawn from those stored metrics by `anomaly.experiments figures`.
 
 **Labelled and unlabelled results are kept apart throughout.**
 - **Labelled:** only the LBNL fan-coil-unit fault dataset (`lbnl-fdd-fcu`) has anomaly labels. It is a **simulation**: one fault per run, labelled per run, not per step. Its results measure detection of simulated HVAC faults (section 4).
@@ -87,9 +87,15 @@ Rules use only signals the scope really has; a rule whose inputs are missing nev
 
 A valve counts as a heating or cooling valve only where its point type says so (`heating_valve_position`, `cooling_valve_position`). NEST's `valve_position` is a zone valve whose medium the mapping does not state; on DFAB the same valves heat and cool (its `hvac_power` is signed). So these valves feed `setpoint_unmet` and the HVAC-state features, but never the heating/cooling rules. DFAB has no heating or cooling meter either, so heating or cooling against the season cannot be checked there.
 
+**DFAB's setpoint is unconfirmed.** In summer DFAB's zones sit at 26–28 °C against a `zone_setpoint` of 21.3–22.0 °C, with the shared valves fully open while the unit cools (`hvac_power` about −3 kW). So `setpoint_unmet` holds on 94–100% of June–August test steps and on 99% of the week of 1–8 August 2022. Either the cooling cannot reach the setpoint, or the mapped setpoint is a heating setpoint that is not the cooling target; the dataset does not say which. We report the rule as it is and do not tune it to remove these events: on DFAB in summer it describes a persistent state that an operator must confirm, not a short fault, and it is what types DFAB's summer detector alarms as HVAC inefficiency (section 8).
+
 ### 2.5 Events, severity, waste and explanation
 
-**Grouping.** Flagged steps with at most one unflagged step between them form one event. A rule event overlapping a detector event of the same type is not reported twice; the rule becomes evidence of the detector event. Events must start inside the requested window (two days before it are loaded as history).
+**Grouping.** Flagged steps with at most one unflagged step between them form one event. Rule runs and detector events of the same type are one incident, reported once:
+- a detector event spanning the whole rule run reports it, with the rule as evidence;
+- a rule run longer than the detector events inside it is the incident; those events are folded into it, and their score and main driver become its evidence. A short alarm therefore never hides a multi-day rule condition or its severity. (Before the final validation the run was dropped instead: on DFAB a 30-min alarm hid a 108-h `setpoint_unmet` run, section 7.)
+
+Events must start inside the requested window (two days before it are loaded as history).
 
 **Type.** The first that applies:
 1. SENSOR_FAULT (a sensor rule fired);
@@ -109,10 +115,14 @@ A valve counts as a heating or cooling valve only where its point type says so (
 
 SENSOR_FAULT is HIGH from 24 h, otherwise MEDIUM. A deviation percentage is given only when the expected load is clearly positive (at least a quarter of the mean absolute load). Otherwise the summary states the difference in kW, since a percentage against a near-zero or negative net load is meaningless. A single 15-min step stays LOW unless its waste is large: at a 1% alarm rate such blips are expected false alarms.
 
-**Waste (kWh).** Energy above a reference, never negative. The reference is:
+**Waste (kWh).** Net energy above a reference over the event, floored at zero: steps below the reference offset steps above it. The reference is:
 - the scope's median empty-room load, for EMPTY_ROOM_LOAD;
 - the expected load, for UNEXPECTED_CONSUMPTION and HVAC_INEFFICIENCY;
 - none for SENSOR_FAULT and OTHER.
+
+Summing only the steps above the reference (the earlier definition) counts residual noise as waste, and the error grows with the event's length: on the 60-h DFAB incident of section 7 it gave 15.7 kWh against a net 10.2 kWh.
+
+On a **net meter** (more than 1% negative load in training, e.g. DFAB net of PV) waste means "more net import than the reference". Extra consumption and lower on-site generation cannot be separated, and the summary says so; it also states the loads as net export when both are negative.
 
 **Explanation.** A summary sentence with the numbers, and evidence:
 - the detector score against its threshold;
@@ -120,7 +130,10 @@ SENSOR_FAULT is HIGH from 24 h, otherwise MEDIUM. A deviation percentage is give
 - occupancy with its source;
 - empty-room reference load;
 - the rules that fired;
-- the three features contributing most to the score, each with its share and its robust-SD distance from the training median.
+- the three features contributing most to the score, each with its share and its robust-SD distance from the training median;
+- the **main driver**: the signal whose features (level, step change, 1-h variability, 1-h mean, deviation from expected) carry the largest share of the score. The summary names it, e.g. "The detector reacted mainly to HVAC power (79% of the anomaly score: 1-h variability, step change, deviation from expected)", so a summary never attributes an alarm to the load when another signal caused it.
+
+HVAC summaries say "possible HVAC inefficiency" and name the rule condition behind the type.
 
 Contributions are per-feature squared reconstruction errors (autoencoders), absolute robust z (threshold), or absolute scaled values (Isolation Forest, One-Class SVM; an approximation, not an exact attribution).
 
@@ -273,19 +286,19 @@ Selected rows; all 40 models are in `ml.model`. "Detector" and "rule" events are
 
 | Building (test period) | Detector, features | Events | Detector / rule events | Unexpected consumption | Empty-room load | HVAC inefficiency | Sensor fault | Other | Severity L/M/H/C | Estimated waste (kWh) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| SolAce (1 year) | Autoencoder, context | 386 | 113 / 273 | 33 | 147 | 169 | 17 | 20 | 68/252/56/10 | 97 |
-| SolAce | Isolation Forest, context | 399 | 140 / 259 | 17 | 139 | 220 | 19 | 4 | 93/232/64/10 | 99 |
-| UMAR (1 year) | Autoencoder, context | 235 | 137 / 98 | 59 | — | 141 | 1 | 34 | 88/123/23/1 | 46 |
-| UMAR | Isolation Forest, context | 520 | 438 / 82 | 97 | — | 222 | 8 | 193 | 319/166/34/1 | 78 |
-| DFAB (1 year) | Autoencoder, context | 218 | 208 / 10 | 119 | — | 64 | 0 | 35 | 182/26/9/1 | 103 |
-| DFAB | Isolation Forest, context | 446 | 436 / 10 | 165 | — | 266 | 0 | 15 | 364/61/20/1 | 226 |
-| ROBOD (23 days, 5 rooms) | Autoencoder, context | 81 | 22 / 59 | 6 | 66 | — | — | 9 | 6/53/21/1 | 1,282 |
-| ROBOD | Isolation Forest, context | 78 | 30 / 48 | 3 | 67 | — | — | 8 | 18/43/16/1 | 1,049 |
+| SolAce (1 year) | Autoencoder, context | 371 | 66 / 305 | 33 | 147 | 154 | 17 | 20 | 44/249/65/13 | 124 |
+| SolAce | Isolation Forest, context | 332 | 27 / 305 | 17 | 139 | 155 | 17 | 4 | 13/241/65/13 | 129 |
+| UMAR (1 year) | Autoencoder, context | 228 | 96 / 132 | 59 | — | 134 | 1 | 34 | 57/146/25/0 | 29 |
+| UMAR | Isolation Forest, context | 432 | 300 / 132 | 97 | — | 141 | 1 | 193 | 227/171/33/1 | 54 |
+| DFAB (1 year) | Autoencoder, context | 171 | 154 / 17 | 119 | — | 17 | 0 | 35 | 131/23/9/8 | 740 |
+| DFAB | Isolation Forest, context | 197 | 180 / 17 | 165 | — | 17 | 0 | 15 | 130/47/12/8 | 815 |
+| ROBOD (23 days, 5 rooms) | Autoencoder, context | 81 | 18 / 63 | 6 | 66 | — | — | 9 | 5/53/22/1 | 1,344 |
+| ROBOD | Isolation Forest, context | 78 | 17 / 61 | 3 | 67 | — | — | 8 | 11/46/20/1 | 1,267 |
 
 What the events show:
-- **HVAC inefficiency on NEST** comes mostly from `setpoint_unmet` (valve ≥ 95% open with the zone > 1.5 K from setpoint for ≥ 2 h, not within 2 h of a setpoint change). Detector events are typed HVAC when a rule fires inside them. On DFAB the condition lasts weeks at a time (18 runs covering about 124 days of the test year): a persistent state, not short faults. Without labels we cannot say how many are real faults.
+- **HVAC inefficiency on NEST** comes mostly from `setpoint_unmet` (valve ≥ 95% open with the zone > 1.5 K from setpoint for ≥ 2 h, not within 2 h of a setpoint change). Detector events are typed HVAC when a rule fires inside them, and are folded into a longer rule incident (2.5). On DFAB the condition lasts weeks at a time (17 incidents covering about 124 days of the test year): a persistent state, not short faults, resting on an unconfirmed setpoint (2.4). These incidents are the same for every DFAB model and carry most of DFAB's estimated waste (695–886 kWh across the ten models) and its 8 CRITICAL events. Without labels we cannot say how many are real faults.
 - **Empty-room load on SolAce** means "both monitored rooms showed no presence". The flat has other rooms, so these are weaker than ROBOD's room-level events.
-- **ROBOD** produces 64–69 empty-room events in 23 test days (semester break), with about 1,050–1,330 kWh above the rooms' usual empty load. Rule events are identical across detectors, and most detectors flag largely the same steps (mean Jaccard 0.50–0.61; Isolation Forest 0.11–0.21 is the exception). This is the most consistent unlabelled signal in the data: rooms cooled and ventilated while empty. It is still unconfirmed.
+- **ROBOD** produces 64–69 empty-room events in 23 test days (semester break), with about 1,270–1,360 kWh above the rooms' usual empty load. Rule events are identical across detectors, and most detectors flag largely the same steps (mean Jaccard 0.50–0.61; Isolation Forest 0.11–0.21 is the exception). This is the most consistent unlabelled signal in the data: rooms cooled and ventilated while empty. It is still unconfirmed.
 - **Sensor faults** are rare after the rule fixes in section 7. Before them, net-of-PV and signed meters, and meters idling at 0.001 kW, produced several hundred false sensor-fault events per year.
 
 ### 5.4 Operator load: detector events against rule events
@@ -294,12 +307,12 @@ Detector alarms are bounded by the 1% alarm rate set on validation. **Rules have
 
 | Building | Detector events / week | Rule events / week | Rule events by rule (test period) |
 | --- | --- | --- | --- |
-| SolAce (52 weeks) | 1.0–3.3 | 5.0–5.7 | `setpoint_unmet` 108–139, `empty_load` 135–137, `negative_or_implausible` 8–15, `season_mismatch` 4 |
-| UMAR (52 weeks) | 1.5–12.3 | 1.6–2.3 | `setpoint_unmet` 82–117, `flatline` 0–1 |
-| DFAB (52 weeks) | 0.9–9.1 | 0.1–0.3 | `setpoint_unmet` 6–13 |
-| ROBOD (3.3 weeks, 5 rooms) | 5.5–10.3 | 14–19 | `empty_load` 46–61 |
+| SolAce (52 weeks) | 0.4–2.1 | 5.8–5.9 | `setpoint_unmet` 148, `empty_load` 135–138, `negative_or_implausible` 14–17, `season_mismatch` 4 |
+| UMAR (52 weeks) | 1.2–11.2 | 2.5 | `setpoint_unmet` 131, `flatline` 1 |
+| DFAB (52 weeks) | 0.4–7.1 | 0.3 | `setpoint_unmet` 17 |
+| ROBOD (3.3 weeks, 5 rooms) | 2.7–8.8 | 18–20 | `empty_load` 60–64 |
 
-- On SolAce and ROBOD, rule events outnumber detector events. Choosing a detector does not change them.
+- On SolAce and ROBOD, rule events outnumber detector events. Choosing a detector barely changes them: rule incidents no longer depend on whether a detector alarm happens to overlap them (2.5), so their counts are now nearly the same across models.
 - Their false-positive rate is unknown on the real buildings. On the labelled LBNL unit, rules flag 2.2% of fault-free steps, all from `season_mismatch`; `setpoint_unmet` and `simultaneous_heat_cool` flag none (4.3).
 - Rule events of 2 h or more are at least MEDIUM by the duration rule, so they also dominate the MEDIUM count.
 
@@ -344,7 +357,7 @@ The first independent code review then found seven issues, all fixed before the 
 
 A check of the final container on real DFAB data then showed a summary of "535% higher than expected (1.66 kW observed vs −0.38 kW expected)". On the net-of-PV load, both the percentage and the waste share against a near-zero mean were meaningless. Percentages are now given only against a clearly positive expected load, and E_day uses absolute energy (section 2.5). The 40 building models were retrained once more; the DFAB rows of 5.3 changed slightly.
 
-**Second code review (8 findings) and final review (4 major findings).** All fixed with regression tests (59 S3 tests in total):
+**Second code review (8 findings) and final review (4 major findings).** All fixed with regression tests (59 S3 tests at that point; 62 after the final validation):
 1. A merged incident kept the waste and severity of its first part. Merges now combine span, waste, loads, type and severity (2.5).
 2. The valve-based heat/cool rules read a column that building data never produced. Heating and cooling valves now come only from point types that name the medium; NEST's mode-agnostic `valve_position` feeds `setpoint_unmet` only (2.4).
 3. Detections were merged into events a user had closed. Closed events are never extended; a continuing fault is a new OPEN event.
@@ -359,6 +372,13 @@ A check of the final container on real DFAB data then showed a summary of "535% 
 
 All 60 models (20 LBNL, of which 10 are ablation models, and 40 buildings) were retrained and re-evaluated with the final code; earlier models are RETIRED. The served LBNL results are identical to the earlier run; only the rule recall changed (4.3). The building results changed through the humidity input, the valve and rule fixes; section 5 shows the final values.
 
+**Scientific validation of a real-data scoring run (DFAB, 1–8 August 2022, test period).** The stored context-aware autoencoder flagged 3 of 672 steps (0.45%; the test-year median week is 0.60%). They form 2 runs: 23:00 UTC on 2 August, and 12:00–12:15 on 3 August. The threshold (1.326) is the 99th percentile of validation scores; training loads no data after June 2022. A refit with the stored settings reproduced the threshold and every score exactly, and the artefact checksum matched the registry. The check found three defects, now fixed:
+1. **A short alarm hid a multi-day rule incident.** A rule run overlapping any same-type detector step was dropped. Two `setpoint_unmet` runs (60 h and 108 h, each HIGH by the 24-h HVAC rule) were reported as two LOW events of 15 and 30 min. Longer rule runs are now the incident, with the alarms folded in (2.5).
+2. **A summary named the wrong cause.** The 12:00 alarm was the cooling stopping (`hvac_power` −3.0 → 0 kW at 34 °C outdoors; HVAC-power features 79% of the score over the event), but the summary spoke only of net load ("−4.14 kW observed vs −4.52 kW expected"; less export, not negative consumption). Summaries now name the main driver and state net-meter loads as export (2.5).
+3. **Waste grew with event length from noise.** Fixed by the net definition (2.5). Folding the rule incidents in made this visible.
+
+Two findings are documented, not changed: DFAB's setpoint semantics (2.4), and the 23:00 alarm's localisation (section 8, item 16). No threshold or rule condition was changed. The 40 building models were retrained (alarm rates and agreement are unchanged; events and waste changed as in 5.3–5.4). On DFAB the visible effect is large: the `setpoint_unmet` incidents that short alarms used to hide now appear, so DFAB's estimated test waste rose from 103–226 kWh to 695–886 kWh and it has 8 CRITICAL events; both rest on the unconfirmed setpoint. The rescored week now gives two incidents, 1 Aug 00:00 – 3 Aug 11:45 (60 h, HIGH, 10.2 kWh) and 3 Aug 12:00 – 8 Aug (108 h, CRITICAL, 25.0 kWh, 106% of E_day), each with its detector alarm as evidence. LBNL results are unaffected (they do not use events).
+
 ## 8. Limitations (S3)
 
 1. **The only labels are simulated, run-level and from one fan-coil unit.**
@@ -368,7 +388,7 @@ All 60 models (20 LBNL, of which 10 are ablation models, and 40 buildings) were 
 3. **No precision or recall on NEST or ROBOD.** Events are candidates. FALSE_POSITIVE feedback through the API is the path to real labels.
 4. **DFAB has no gross meter.** Its load is net of PV, so its baseline and waste are PV-affected.
 5. **SolAce "empty"** means both monitored rooms were empty, not the whole flat.
-6. **`setpoint_unmet` cannot tell a slow recovery from a fault.** It ignores the 2 h after a setpoint change only. Many HVAC events may be normal operation, and on DFAB the condition holds for weeks.
+6. **`setpoint_unmet` cannot tell a slow recovery from a fault.** It ignores the 2 h after a setpoint change only. Many HVAC events may be normal operation. On DFAB the condition holds for weeks in summer, and the meaning of DFAB's setpoint is unconfirmed (2.4), so DFAB's summer HVAC incidents and their HIGH/CRITICAL ratings rest on that unconfirmed setpoint.
 7. **The ROBOD test period is the semester break,** with only 18 training days. Its test alarm rates exceed the nominal rate.
 8. **Feature contributions for Isolation Forest and One-Class SVM are approximate.** They use absolute scaled values, not SHAP.
 9. **One split and one seed.** Differences of about 0.02 AUC between the learned detectors are not shown to be significant.
@@ -378,3 +398,7 @@ All 60 models (20 LBNL, of which 10 are ablation models, and 40 buildings) were 
 13. **The context-aware gain on the labelled data comes from HVAC channels** (4.1). No labelled data tests the value of occupancy or weather context for detection.
 14. **Detectors train on in-sample baseline residuals** (5.1). Out-of-fold residuals would give a truer "normal" for the residual features and the explanations.
 15. **Not built yet:** degradation tracking for slow faults; SHAP explanations; per-building alarm-rate tuning; CI.
+16. **Rolling features lag a spike.** On DFAB a 3.86 kW spike at 22:15 (0.60 kW expected) scored below the threshold; its 1-h variability crossed it at 23:00, when the load was nearly normal. The event then reports the 23:00 values, not the spike's.
+17. **Hourly weather inputs.** Outdoor humidity and dew point exist on the hour only; the other three steps of each hour take the median. Test-year mean scores are 0.333 on the hour against 0.29 at other minutes; flags are 80 on the hour against 69–85 at other minutes.
+18. **Net-meter waste is ambiguous** (DFAB): more net import can be extra consumption or lower PV output (2.5).
+19. **One scored week is not a sample of a year.** The DFAB week above has 3 alarms: Poisson uncertainty alone spans roughly 1–9 per week. It covers summer cooling only, and DFAB's daytime net load is export. Weekly test alarm rates range from 0% to 6.85% (5 of 52 weeks have none); monthly rates from 0.20% (October) to 2.64% (February).
