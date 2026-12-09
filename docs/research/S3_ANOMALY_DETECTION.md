@@ -1,6 +1,6 @@
 # S3 — Context-aware, explainable energy anomaly and waste detection: method and evaluation
 
-Status: service `anomaly-detection` 0.1.0. All numbers below come from models stored in `ml.model` (module `anomaly-detection`), trained and evaluated on 2026-12-07 (LBNL) and 2026-12-09 (buildings). Figures are drawn from those stored metrics by `anomaly.experiments figures`.
+Status: service `anomaly-detection` 0.1.0, merged into `main` on 2026-12-09 (PR #3). All numbers below come from models stored in `ml.model` (module `anomaly-detection`), trained and evaluated on 2026-12-07 (LBNL) and 2026-12-09 (buildings). Figures are drawn from those stored metrics by `anomaly.experiments figures`.
 
 **Labelled and unlabelled results are kept apart throughout.**
 - **Labelled:** only the LBNL fan-coil-unit fault dataset (`lbnl-fdd-fcu`) has anomaly labels. It is a **simulation**: one fault per run, labelled per run, not per step. Its results measure detection of simulated HVAC faults (section 4).
