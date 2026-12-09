@@ -1,10 +1,12 @@
 # S4 — Digital twin and what-if simulation: method and evaluation
 
-Status: **milestone 1 of 6** (per-zone RC thermal models). Service `digital-twin` 0.1.0, contract
-`digital-twin.v1.yaml` 1.1.0. All numbers below come from the models stored in `ml.model` (module
-`digital-twin`) and `twin.twin_model`, trained, selected and evaluated on 2026-12-09. Later milestones
-(HVAC power and controller models, scenario engine, baseline comparison and batch, API and Docker
-integration, scientific validation of what-if runs) are not built yet.
+Status: **milestones 1 and 2 of 6**. Milestone 1 (per-zone RC thermal models, sections 1–8) is merged
+(PR #5). Milestone 2 (zone controllers, closed loop and HVAC thermal power, section 9) is approved with its
+documented limitations (PR #7, awaiting merge). Service `digital-twin` 0.1.0, contract `digital-twin.v1.yaml` 1.1.0 (unchanged
+by milestone 2). All numbers come from the models stored in `ml.model` (module `digital-twin`) and
+`twin.twin_model`, trained, selected and evaluated on 2026-12-09. Later milestones (scenario engine,
+baseline comparison and batch, API and Docker integration, scientific validation of what-if runs) are
+not built yet.
 
 **What milestone 1 shows and what it does not.** It shows how well a physically constrained thermal
 model of each zone reproduces measured zone temperatures over 1-, 6- and 24-hour simulations, driven
@@ -319,3 +321,283 @@ laptop: 6–26 s per building. Commands, run as the service's own `bm_twin` logi
     id), so results are unaffected; it only wastes disk space. A fix (write to a temporary path and
     move it after commit, or delete on failure) belongs in a shared-registry change covering all
     services.
+
+## 9. Milestone 2: zone controllers, closed loop and HVAC thermal power
+
+**What milestone 2 shows and what it does not.** It shows how well a fitted valve controller, run in
+closed loop with the frozen milestone-1 thermal model, reproduces measured zone temperatures, measured
+valve openings and (DFAB only) the measured HVAC thermal power, on the held-out test year. It does
+**not** measure the accuracy of any intervention: the data hold no setpoint experiments or HVAC
+reductions, so every what-if number below is a model **extrapolation**, checked only for direction.
+DFAB's `zone_setpoint` meaning **remains unconfirmed**; section 9.4 gives empirical evidence, never
+verification.
+
+Result types, kept apart throughout:
+- **measured** — sensor and meter readings (the targets);
+- **fitted** — model outputs scored against measured data (closed-loop temperatures, valve replay,
+  power, energy);
+- **synthetic** — the test suite's simulated buildings, used only to check the method (parameter
+  recovery, anti-windup, closed-loop identity); never reported as building results;
+- **extrapolated** — what-if interventions without ground truth (section 9.5).
+
+### 9.1 Frozen thermal models
+
+The controllers and the power model are fitted against the three ACTIVE milestone-1 thermal models
+(DFAB `2445844f…`, UMAR `cc35eef7…`, SolAce `3ee761f4…`), read from the registry (SHA-256 checked) and
+never refitted, replaced or re-scored. Checked after milestone 2: their metrics and artefact hashes are
+byte-identical to before, statuses and `test_scored_at` stamps unchanged. A control model stores the
+thermal model id it belongs to.
+
+Control models are not activated. The database allows one ACTIVE model per module and building
+(`model_one_active_idx`), and activating a control model would demote the frozen thermal model. How
+scenarios pick a control model is a milestone-3 decision.
+
+### 9.2 Models
+
+**Controller** per zone (`twin/control.py`), 15-min step. Mode m = +1 heating, −1 cooling, from the
+frozen thermal model's switch-over (mixed valves: heating while the outdoor running mean is below
+−c/d).
+- e = m (setpoint − T); v = u0 + kp e + ki I; valve u = clip(v, 0, 1).
+- **Anti-windup**: the integral grows only while the valve is unsaturated, or when the error drives it
+  back into range (conditional integration); |ki I| ≤ 1; I = 0 after a mode change.
+- Structures: **P** (ki = 0, bias u0) and **PI** (u0 = 0: the integral carries any offset; with both,
+  u0 and the integral state could not be told apart on synthetic data).
+- Bounds: kp 0–5 per K, ki 0–2 per K·h, u0 0–1. The gain sign is fixed by physics; a gain on its lower
+  bound means the data show no feedback.
+- Integral state at a run's start: read from the measured valve at the start (the controller's state,
+  as the measured air temperature is the zone's). Starting a pure integrator at zero hours earlier left
+  a lasting offset on synthetic data.
+- Fit: valve **replay** error over 24-h training runs every 12 h, driven by the measured air
+  temperature and setpoint, from a screened grid of starting points.
+
+**Closed loop**: the frozen thermal model and the controller simulated together. Closed-loop,
+open-loop (measured valve) and persistence runs share the same starts, start state (measured air
+temperature, mass warm-up, integral from the start valve), weather, setpoint, internal-gain term and
+horizon; only the valve differs. A unit test checks that the closed loop driven by the measured valve
+reproduces the milestone-1 open-loop simulation exactly, and the DFAB test-year open-loop 1-h RMSE
+reproduces milestone 1's (0.23756 K).
+
+**HVAC thermal power** (DFAB only; the only HVAC meter): P = Σ C_z q_z / 0.25 h + p0, where q_z is the
+frozen thermal model's valve heat (K per step into its node) and C_z ≥ 0 an effective heat capacity of
+that node (kWh/K). **pooled**: one C; **per_zone**: one per zone. Thermal power and energy
+(`HVAC_THERMAL`: heat delivered plus heat removed); never converted to electricity, cost or CO2.
+UMAR and SolAce have no HVAC meter: `UNAVAILABLE`.
+
+### 9.3 Protocol (fixed before the real-data run)
+
+- Train only for fitting; validation for selection; the test year scored once per control model
+  (same lock and 409 as milestone 1).
+- Zones get a controller only where the frozen thermal model is plausible, has a valve and the zone
+  has a setpoint. UMAR 275 and 276 (implausible thermal models) are excluded; ROBOD stays out.
+- Controller selection: mean validation RMSE of the **closed-loop** air temperature at 1, 6 and 24 h;
+  plausible first; P unless PI is at least 2 % better.
+- Controller plausibility: feedback of the right sign (gain above 0.001); no gain on its upper bound;
+  finite integral time; linearised closed loop stable (spectral radius < 1) in heating (running mean
+  0 °C) and cooling (25 °C).
+- Power selection: validation RMSE of 15-min power from measured valves; plausible (every C > 0)
+  first; pooled unless per-zone is at least 2 % better.
+- Baselines on the same runs: temperature — open loop (measured valve) and persistence; valve —
+  persistence (valve held at its start value) and the constant-reference controller; power — a
+  weather-only linear regression; 24-h energy — yesterday's measured energy and the weather-only
+  regression.
+- Decided on synthetic data before the real-data run: PI without bias; integral from the start valve;
+  synthetic test zone resized so its valve regulates (an undersized one sat saturated 79 % of the time,
+  which leaves the integral state ambiguous).
+
+### 9.4 Results (test year unless stated; RMSE in K or valve fraction)
+
+Per zone: controller structure, gain kp (per K), bias u0, largest closed-loop spectral radius,
+switch-over (outdoor running mean, °C), setpoint evidence (validation / test), valve replay RMSE
+(controller / valve persistence, validation and test), and air temperature RMSE at 1, 6 and 24 h
+(closed loop / open loop / persistence):
+
+| Zone | Ctrl | kp | u0 | Radius | Switch | Setpoint evidence | Valve val | Valve test | 1 h | 6 h | 24 h |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| z-dfab-371 | P | 0.765 | 0.17 | 0.9869 | 13.8 | consistent / consistent | 0.33 / 0.32 | 0.49 / 0.27 | 0.26 / 0.26 / 0.28 | 0.67 / 0.67 / 0.88 | 0.87 / 0.89 / 0.96 |
+| z-dfab-472 | P | 0.742 | 0.13 | 0.9846 | 12.2 | consistent / not_consistent | 0.33 / 0.36 | 0.42 / 0.28 | 0.25 / 0.25 / 0.27 | 0.55 / 0.55 / 0.70 | 0.66 / 0.67 / 0.78 |
+| z-dfab-474 | P | 0.983 | 0.19 | 0.9799 | 12.2 | consistent / consistent | 0.34 / 0.40 | 0.44 / 0.33 | 0.22 / 0.22 / 0.24 | 0.47 / 0.47 / 0.75 | 0.65 / 0.70 / 0.83 |
+| z-dfab-476 | P | 0.101 | 0.18 | 0.9971 | 11.7 | consistent / consistent | 0.37 / 0.32 | 0.28 / 0.26 | 0.23 / 0.23 / 0.26 | 0.50 / 0.50 / 0.82 | 0.69 / 0.71 / 0.85 |
+| z-dfab-571 | P | 0.691 | 0.21 | 0.9849 | 15.7 | consistent / consistent | 0.32 / 0.42 | 0.25 / 0.33 | 0.23 / 0.23 / 0.24 | 0.60 / 0.60 / 0.78 | 0.73 / 0.77 / 0.85 |
+| z-dfab-573 | P | 0.675 | 0.24 | 0.9820 | 11.8 | consistent / consistent | 0.35 / 0.38 | 0.45 / 0.33 | 0.24 / 0.24 / 0.27 | 0.51 / 0.51 / 0.81 | 0.71 / 0.74 / 0.91 |
+| z-dfab-574 | P | 1.047 | 0.19 | 0.9814 | 13.4 | consistent / consistent | 0.31 / 0.35 | 0.37 / 0.30 | 0.23 / 0.23 / 0.27 | 0.54 / 0.55 / 0.90 | 0.72 / 0.81 / 0.95 |
+| z-solace-living | P | 0.143 | 0.40 | 0.9978 | 12.4 | not_consistent / inconclusive | 0.36 / 0.28 | 0.33 / 0.25 | 0.34 / 0.34 / 0.41 | 0.87 / 0.87 / 1.51 | 1.03 / 1.08 / 1.25 |
+| z-solace-office | P | 0.087 | 0.41 | 0.9983 | 15.8 | consistent / not_consistent | 0.36 / 0.36 | 0.41 / 0.33 | 0.49 / 0.49 / 0.51 | 1.07 / 1.07 / 1.68 | 1.14 / 1.18 / 1.18 |
+| z-umar-272 | P | 0.052 | 0.37 | 0.9962 | 12.7 | consistent / consistent | 0.39 / 0.51 | 0.41 / 0.44 | 0.40 / 0.39 / 0.41 | 1.05 / 1.05 / 1.15 | 1.28 / 1.43 / 1.43 |
+| z-umar-273 | P | 0.044 | 0.26 | 0.9960 | 12.9 | not_consistent / not_consistent | 0.33 / 0.33 | 0.37 / 0.30 | 0.49 / 0.49 / 0.50 | 1.42 / 1.43 / 1.51 | 1.62 / 1.67 / 1.52 |
+| z-umar-274 | P | 0.104 | 0.40 | 0.9987 | 14.4 | not_consistent / consistent | 0.40 / 0.49 | 0.42 / 0.45 | 0.53 / 0.53 / 0.44 | 1.12 / 1.12 / 1.29 | 1.37 / 1.39 / 1.56 |
+
+Building means (zones weighted equally), test year, closed loop / open loop / persistence:
+
+| Building | 1 h | 6 h | 24 h | Valve: controller / persistence / constant reference |
+| --- | --- | --- | --- | --- |
+| DFAB (7 zones) | 0.238 / 0.238 / 0.261 | 0.548 / 0.549 / 0.806 | **0.720** / 0.755 / 0.875 | 0.39 / **0.30** / 0.41 |
+| SolAce (2) | 0.416 / 0.416 / 0.462 | 0.967 / 0.969 / 1.594 | **1.085** / 1.128 / 1.217 | 0.37 / **0.29** / 0.37 |
+| UMAR (3 plausible) | 0.473 / 0.470 / **0.449** | **1.196** / 1.199 / 1.314 | **1.424** / 1.498 / 1.501 | 0.40 / 0.40 / 0.41 |
+
+**Reading the controller results.**
+- **Temperature**: the closed loop is as accurate as the open loop at 1 h and 6 h and better at 24 h
+  in all three buildings (DFAB 0.72 vs 0.75 K), although it no longer sees the measured valve. Its building means
+  beat persistence at 6 h and 24 h (not every zone: UMAR 273 at 24 h); at 1 h UMAR persistence is better.
+- **Valve**: the controller does **not** predict the valve well. On test it is worse than simply
+  holding the valve at its start value in DFAB (6 of 7 zones) and SolAce, and level in UMAR. The valve
+  changes slowly, and a P law on the measured temperature catches its direction more than its timing.
+  The closed-loop temperature is still good because the heavy buildings filter the valve.
+- **Every zone selected P**; PI never won on validation. The integral and anti-windup behaviour is
+  therefore validated on synthetic data only (unit tests), not exercised by the selected real models.
+- **SolAce and UMAR gains are very small** (kp 0.04–0.14 per K, bias 0.26–0.41): the valve there
+  mostly does not follow the zone temperature. DFAB's are 0.68–1.05 per K except zone 476 (0.10).
+- **Stability and plausibility**: all 12 controllers pass (gain positive, none at an upper bound,
+  spectral radius 0.980–0.999 < 1). A radius near 1 means a slow loop (the heavy mass), not an
+  unstable one.
+
+**Setpoint evidence** (valve replay where the setpoint is at least 1 K from its training median;
+"consistent" if the measured setpoint predicts the valve at least 2 % better than a fitted constant
+reference, "not consistent" if 2 % worse, otherwise inconclusive; at least one day of such steps):
+- **DFAB: consistent in all 7 zones on validation, 6 of 7 on test** (zone 472 not consistent on test).
+  The valves respond to the recorded `zone_setpoint` as a room setpoint would. This is **evidence,
+  not confirmation**: the meaning of DFAB's setpoint is still unconfirmed, and setpoint what-ifs for
+  DFAB keep a stated assumption.
+- SolAce: mixed (living not consistent / inconclusive; office consistent / not consistent). UMAR:
+  mixed (272 consistent; 273 not; 274 flips between splits). No conclusion for either building.
+- Departure counts are run-steps (overlapping 24-h runs every hour count a step up to 24 times).
+
+**DFAB HVAC thermal power** (pooled selected; per-zone pinned two zones at C = 0, implausible):
+C = 5.08 kWh/K, p0 = 0.39 kW.
+
+| Measure | Validation | Test |
+| --- | --- | --- |
+| 15-min power RMSE (kW): model from measured valves / weather-only | 0.79 / 0.89 | 0.96 / 1.01 |
+| 24-h thermal energy, meter mean (kWh) | 32.2 | 25.2 |
+| 24-h energy RMSE (kWh): model, closed-loop valves | 10.0 | 15.2 |
+| … model, measured valves | 12.1 | 15.5 |
+| … yesterday's measured energy | 10.0 | **9.8** |
+| … weather-only regression | 10.9 | 14.1 |
+| Runs | 7,349 | 5,768 |
+
+The power model beats the weather-only regression for 15-min power, but its **24-h energy is worse
+than "same as yesterday" on test** (15.2 vs 9.8 kWh, bias +5.7 kWh: it over-predicts the lower-demand
+test year). DFAB energy figures from the twin are therefore indicative only.
+
+### 9.5 Extrapolated interventions (validation runs; no ground truth)
+
+24-h closed-loop runs on the validation year, each intervention against the unchanged closed loop.
+These are **model extrapolations**; only their direction is checked.
+
+| Building | Setpoint 1 K towards less HVAC: mean ΔT heating / cooling (K), Δ valve heat | Valve halved: Δ valve heat | Valve closed: mean ΔT heating / cooling (K) | Direction right (share of runs) |
+| --- | --- | --- | --- | --- |
+| DFAB (7 zones) | −0.03 to −0.15 / +0.003 to +0.025, −19 to −50 % | −47 to −49 % | −0.04 to −0.19 / +0.13 to +0.25 | 0.97–0.99 |
+| SolAce (2) | −0.03 to −0.04 / +0.02 to +0.03, −18 to −26 % | −49 % | −0.08 to −0.20 / +0.10 to +0.14 | 0.96–0.98 |
+| UMAR (3) | −0.03 to −0.05 / +0.01 to +0.04, −13 to −22 % | −48 to −49 % | −0.11 to −0.39 / +0.06 to +0.33 | 0.96–0.97 |
+
+DFAB building energy (pooled power model): setpoint 1 K −10.2 kWh per day, valve halved −13.5 kWh,
+valve closed −21.4 kWh (against 32 kWh measured), right direction in 92 %, 91 % and 86 % of runs.
+
+- **Small temperature effects within 24 h**: in these 2R2C models the valve heat goes into a slow
+  thermal mass (time constants of 250–950 h), so a 1 K setpoint change moves the air temperature by
+  only 0.03–0.15 K in a day while the valve heat drops by 13–50 %. Plausible for slab-heated buildings
+  over one day, but unverified.
+- **Wrong-direction runs** (1–14 %): runs that cross the heating/cooling switch-over (the setpoint
+  shift follows the mode at the run start) and, for DFAB energy, the constant p0 (0.39 kW) that stays
+  when the valves close, so a closed valve can show more |P| than a near-balanced baseline.
+- Because the SolAce and UMAR controllers barely follow the temperature, their setpoint what-ifs mostly
+  reflect the bias, not a control response; they should not be used for setpoint decisions.
+
+### 9.6 Reproducibility
+
+| Building | Control model | Version | Thermal model (frozen) | Test scored |
+| --- | --- | --- | --- | --- |
+| DFAB | d95588f5-1d8c-4bee-8470-32ba045fdf4b | pi-20261209094758-69152945 | 2445844f… | 2026-12-09 09:48:39 UTC |
+| UMAR | 248984f2-1f08-45f9-8449-402fcfb83653 | pi-20261209094805-d138ebeb | cc35eef7… | 2026-12-09 09:48:42 UTC |
+| SolAce | 598114c4-6e22-482e-a56c-16a3507b4e94 | pi-20261209094724-5bb6b2ed | 3ee761f4… | 2026-12-09 09:48:43 UTC |
+
+Deterministic fits (no random seeds); 5–17 s per building on the laptop. Commands:
+
+```
+./infrastructure/scripts/run-ml.sh twin twin.experiments control-train --building b-dfab
+./infrastructure/scripts/run-ml.sh twin twin.experiments control-test --building b-dfab    # refused a second time
+./infrastructure/scripts/run-ml.sh twin twin.experiments control-table --building b-dfab
+```
+
+Through the API: `POST /v1/models/train` with `"algorithm": "pi"` and optional
+`config.thermal_model_id` / `config.structures` (no contract change: `config` is module-specific).
+
+### 9.7 Milestone-2 limitations
+
+1. **No intervention ground truth**: what-if sizes are extrapolations; accuracy of interventions is
+   unknown. BOPTEST (deferred) or a real setpoint experiment would be needed.
+2. **DFAB setpoint meaning unconfirmed**: the valve evidence is consistent with a room setpoint, not
+   proof.
+3. **Valve prediction is weak** (worse than valve persistence on test in DFAB and SolAce); the
+   controller is a P law on air temperature, without valve dynamics, schedules or supply temperature.
+4. **SolAce and UMAR controllers have near-zero gains**: their what-ifs show the bias, not control.
+5. **PI and anti-windup are validated only on synthetic data**; no real zone selected PI.
+6. **DFAB 24-h energy** from the twin is worse than yesterday's energy on test; the power model is a
+   single effective capacity plus a constant offset, which also stays when valves close.
+7. **Thermal power only** (`HVAC_THERMAL`); no electricity, cost or CO2 without an explicit COP
+   assumption. UMAR and SolAce: `UNAVAILABLE`.
+8. Integral state from the start valve is ambiguous when the valve starts saturated.
+9. Mode from the outdoor running mean only; runs crossing the switch-over keep the start mode's
+   setpoint shift.
+10. Control models are not activated (one ACTIVE model per module and building). Milestone 3 selects
+    models by explicit ids (section 9.9), never by the ACTIVE flag of a control model.
+
+### 9.8 Review before milestone 3 (2026-12-09)
+
+A read-only review after the test scoring. Its analyses used training and validation rows only (no
+test rows loaded) and saved nothing; the models above are unchanged. Approved by the project owner
+with the limitations of 9.7; no model was refitted as a result.
+
+**Controller (P selected everywhere; PI fitted for comparison).**
+- Gain sign: right in all 24 fits (sign fixed by the mode, gains bounded at 0); none on a bound.
+- Stability: largest eigenvalue of the linearised loop 0.980–0.999 for the selected P controllers,
+  0.998–0.99999 for the PI fits, in heating and cooling. Eigenvalue angles 0.000–0.024 rad: no
+  oscillatory modes. The saturated valve and the open-loop-stable thermal model keep every run
+  bounded (simulated air temperature 17.5–33.7 °C on validation).
+- Weak margin: SolAce office's PI fit has radius 0.99999 (passes the < 1 check; effectively marginal).
+  Not selected. A stability margin would be a reasonable later addition.
+- Integral: anti-windup, mode reset and start state are validated on synthetic data only; the real PI
+  fits have integral times of 10–98 h or no integral, and none was selected.
+- Steady-state offset to hold the zone's mean valve: DFAB 0.3–0.6 K (zone 476: 3.1 K), a plausible
+  proportional thermostat; UMAR −1.6 to −3.1 K and SolAce −0.4 to +0.9 K with gains of 0.04–0.14 per K,
+  so a 1 K setpoint change moves their valve by 4–14 %.
+- Part of the closed loop's 24-h advantage over the open loop is feedback correcting the thermal
+  model's drift, not evidence that the valve law is right.
+- Valve dynamics: measured valves move slowly (DFAB closed for 9–16 h at a time; SolAce nearly
+  continuous). A diagnostic first-order valve lag (time constant 2.4–28 h, fitted on training) beat
+  valve persistence on validation in every zone, without improving 24-h air temperature. **The twin's
+  valve reacts at once to an action; real valves take hours. Within-day intervention effects are
+  likely overstated in timing.** Not adopted in milestone 2.
+
+**DFAB HVAC power (P = 5.08 kWh/K × valve heat + 0.39 kW).**
+- With every DFAB valve closed (19 % of training and validation steps) the meter reads 0.03 kW on
+  average (median 0); the model adds the 0.39 kW offset anyway. The offset absorbs a seasonal error
+  (under-prediction 0.3–0.6 kW in winter, over-prediction 0.3–0.7 kW in spring) that comes from
+  different heat per valve opening in heating and cooling.
+- Extrapolation risks (energy is the sum of |P|; C q is the valve term, p0 = 0.39 kW):
+  (1) **heating differences are unaffected**: (C q + p0) − p0 = C q, so the offset cancels between a
+  baseline and an intervention run; (2) **cooling differences are biased**: |C q + p0| − p0 = |C q| − 2 p0
+  while |C q| ≥ p0, so a cooling saving is understated by up to 2 p0 = 0.77 kW (about 18.6 kWh/day) and
+  changes sign when |C q| < p0 (86 % right direction for HVAC_OFF); (3) **absolute energy and peak** carry
+  the offset in both runs (about +9.3 kWh/day in heating), which dilutes percentage changes; (4) daily
+  energy carries the seasonal bias and is worse than yesterday's energy on test.
+- A diagnostic with separate heating and cooling capacities and no offset (6.72 / 3.91 kWh/K, fitted on
+  training) gave validation RMSE 0.753 kW (selected model 0.786) and zero power with valves closed.
+  Not adopted in milestone 2; a candidate for later work.
+
+### 9.9 Scenario scope for milestone 3 (approved rules)
+
+- **Model selection by explicit ids.** A scenario names (or resolves to) a thermal model id and a
+  controller model id (the DFAB power model lives in the controller model), checked to belong
+  together (`thermal_model_id`) and to the building; never the single-ACTIVE flag of a control model.
+- **Supported buildings and zones** (all intervention outcomes are extrapolations):
+
+| Building | Zones | HVAC_REDUCE / HVAC_OFF | SET_SETPOINT | Energy |
+| --- | --- | --- | --- | --- |
+| DFAB | 371, 472, 474, 476, 571, 573, 574 | temperature and energy | **assumption-dependent** (setpoint meaning unconfirmed) | HVAC_THERMAL, offset caveat |
+| SolAce | living, office | temperature only | **not usable** (near-zero gain) | UNAVAILABLE |
+| UMAR | 272, 273, 274 | temperature only, weak (thermal model no better than persistence at 1 h and 24 h) | **not usable** | UNAVAILABLE |
+| UMAR | 275, 276 | excluded (implausible thermal models) | excluded | — |
+| ROBOD | all | excluded | excluded | — |
+
+- Every scenario result keeps measured, fitted, synthetic and extrapolated results apart, and states
+  that no intervention accuracy is known (no intervention ground truth).

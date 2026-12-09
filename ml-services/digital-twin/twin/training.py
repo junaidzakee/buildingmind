@@ -54,6 +54,9 @@ PARSIMONY = 0.02
 def spec(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ApiError("VALIDATION_FAILED", "Training request must be a JSON object")
+    if payload.get("algorithm") == "pi":
+        from twin import control_training
+        return control_training.spec(payload)
     errors: validation.Errors = []
     config = payload.get("config")
     if config is None:
@@ -64,7 +67,7 @@ def spec(payload: Any) -> dict[str, Any]:
     building_id, algorithm = payload.get("building_id"), payload.get("algorithm")
     if not isinstance(building_id, str) or not building_id:
         errors.append({"field": "building_id", "message": "required string"})
-    if algorithm not in ALGORITHMS:
+    if algorithm != "rc":
         errors.append({"field": "algorithm", "message": f"one of {list(ALGORITHMS)}"})
     structures = config.get("structures", list(rc.STRUCTURES))
     if (not isinstance(structures, list) or not structures or len(set(structures)) != len(structures)
@@ -197,6 +200,21 @@ def pooled(scores: dict[str, dict[str, Any]], models: list[str], prefix: str) ->
     return out
 
 
+def activate(conn, model_id: str) -> dict[str, Any]:
+    """Activates a thermal model (one ACTIVE model per module and building: model_one_active_idx).
+    Control models are not activated: each is tied to the thermal model it was fitted against
+    (`thermal_model_id`), and how scenarios pick one is decided with the scenario engine (milestone 3).
+    Activating one would also demote the frozen thermal model."""
+    row = registry.get(conn, SERVICE, model_id)
+    kind = (row["metrics"] or {}).get("kind")
+    if kind == "control":
+        raise ApiError("CONFLICT", f"Model {model_id} is a control model; control models are not activated "
+                                   f"(each belongs to thermal model {row['metrics'].get('thermal_model_id')})")
+    if kind != KIND:
+        raise ApiError("CONFLICT", f"Model {model_id} is not a thermal twin model")
+    return registry.activate(conn, SERVICE, model_id)
+
+
 def model_version() -> str:
     """rc-<UTC second>-<8 hex>. The timestamp keeps versions readable and time-ordered like S1-S3's;
     the random suffix keeps two trainings of one building in the same second from colliding on
@@ -205,6 +223,9 @@ def model_version() -> str:
 
 
 def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress | None = None) -> dict[str, Any]:
+    if isinstance(payload, dict) and payload.get("algorithm") == "pi":
+        from twin import control_training
+        return control_training.train(payload, job_id=job_id, progress=progress)
     s = spec(payload)
     report = progress or (lambda f, m: None)
     started = time.time()
@@ -297,11 +318,19 @@ def evaluate(model_ids: Any, split: Any = "test", progress: Progress | None = No
             conn.execute("SELECT 1 FROM ml.model WHERE id = %s FOR UPDATE", (model_id,))
             row = registry.get(conn, SERVICE, model_id)
             metrics = row["metrics"] or {}
-            if metrics.get("kind") != KIND:
-                raise ApiError("VALIDATION_FAILED", f"model {model_id} is not a thermal twin model")
+            if metrics.get("kind") not in (KIND, "control"):
+                raise ApiError("VALIDATION_FAILED", f"model {model_id} is not a twin model")
             if name == "test" and metrics.get("test_scored_at"):
                 raise ApiError("CONFLICT", f"Model {model_id} was already scored on test at {metrics['test_scored_at']}; "
                                            "the test split is scored once per model")
+            if metrics.get("kind") == "control":
+                from twin import control_training
+                out = registry.clean(control_training.evaluate_locked(conn, row, name))
+                stamp = {f"{name}_scored_at": datetime.now(timezone.utc).isoformat()}
+                conn.execute("UPDATE ml.model SET metrics = metrics || %s WHERE id = %s", (Jsonb({**out, **stamp}), model_id))
+                results.append({"model_id": model_id, "split": name, "metrics": out})
+                report(i / len(model_ids), f"evaluated {model_id}")
+                continue
             bundle = registry.load(row)
             info = building_info(conn, row["building_id"])
             start, end = window(info.split, name)
