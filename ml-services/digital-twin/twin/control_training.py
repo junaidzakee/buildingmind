@@ -14,6 +14,17 @@ Protocol (as milestone 1, fixed before any real-data run):
 - closed-loop, open-loop (measured valve) and persistence runs share starts, start state, weather,
   setpoint and the internal-gain term; only the valve differs.
 
+Milestone 2.1 protocol (config 'protocol': 'm2.1', the default; 'm2' reproduces milestone 2), fixed
+before any milestone-2.1 fit, after the milestone-2 review (whose diagnostics used training and
+validation rows only; the milestone-2 test results had been seen and are disclosed as such):
+- controller: the instant structure ('p' or 'pi') is selected exactly as in milestone 2; then its
+  valve-lag variant is fitted on train and selected if it is plausible, its validation valve-replay
+  RMSE is at least 2 % lower (LAG_VALVE_GAIN) and its closed-loop criterion at most 2 % higher
+  (LAG_T_TOLERANCE) than the instant structure's;
+- power: structures ('split', 'pooled'); a structure is plausible if no capacity is pinned at zero and
+  its power with every valve closed is within ZERO_VALVE_KW (0.1 kW) of zero; plausible first, 'split'
+  unless 'pooled' is at least 2 % better.
+
 Result types are kept apart in names and reports:
 - measured: sensor and meter data (targets);
 - fitted: model outputs compared with measured data (`*_cl_*`, `*_valve_*`, `*_power_*`, `*_energy_*`);
@@ -46,6 +57,11 @@ MIN_FIT_RUNS = 20
 FIT_STRIDE = 48                    # 24-h fitting runs every 12 h (replay of 72 h warm-up + 24 h per run)
 PARSIMONY = 0.02
 SELECTION_CRITERION = "mean validation RMSE of closed-loop air temperature at 1h, 6h and 24h"
+PROTOCOLS = ("m2.1", "m2")
+LAG_VALVE_GAIN = 0.02          # m2.1: lag variant must cut validation valve-replay RMSE by >= 2 %
+LAG_T_TOLERANCE = 0.02         # m2.1: ... while its closed-loop criterion is at most 2 % worse
+LAG_CRITERION = ("valve lag selected if plausible, validation valve-replay RMSE >= 2 % lower and closed-loop "
+                 "criterion <= 2 % higher than the instant structure")
 POWER_CRITERION = "validation RMSE of 15-min thermal power from measured valves"
 WHATIF = {"setpoint_1k": "setpoint 1 K towards less HVAC (heating -1 K, cooling +1 K)",
           "reduce_half": "valve opening halved (HVAC_REDUCE 0.5)", "off": "valve closed (HVAC_OFF)"}
@@ -68,17 +84,20 @@ def spec(payload: Any) -> dict[str, Any]:
     if (not isinstance(structures, list) or not structures or len(set(structures)) != len(structures)
             or any(s not in control.STRUCTURES for s in structures)):
         errors.append({"field": "config.structures", "message": f"non-empty list without duplicates from {list(control.STRUCTURES)}"})
+    protocol = config.get("protocol", PROTOCOLS[0])
+    if protocol not in PROTOCOLS:
+        errors.append({"field": "config.protocol", "message": f"one of {list(PROTOCOLS)}"})
     thermal_id = config.get("thermal_model_id")
     if thermal_id is not None and (not isinstance(thermal_id, str) or not thermal_id):
         errors.append({"field": "config.thermal_model_id", "message": "string (default: the building's ACTIVE thermal model)"})
     for key in config:
-        if key not in ("structures", "thermal_model_id"):
-            errors.append({"field": f"config.{key}", "message": "unknown; allowed: ['structures', 'thermal_model_id']"})
+        if key not in ("structures", "thermal_model_id", "protocol"):
+            errors.append({"field": f"config.{key}", "message": "unknown; allowed: ['structures', 'thermal_model_id', 'protocol']"})
     if payload.get("split") not in (None, "default"):
         errors.append({"field": "split", "message": "training always fits on train and selects on validation; omit or 'default'"})
     validation.raise_if(errors, "Invalid training request")
     return {"building_id": building_id, "algorithm": ALGORITHM, "structures": list(structures),
-            "thermal_model_id": thermal_id}
+            "thermal_model_id": thermal_id, "protocol": protocol}
 
 
 def thermal_row(conn, building_id: str, thermal_id: str | None) -> dict[str, Any]:
@@ -253,7 +272,8 @@ def score_power(loaded: Loaded, rows: np.ndarray, tbundle: dict[str, Any], power
     return out
 
 
-def fit_power(loaded: Loaded, train: np.ndarray, val: np.ndarray, tbundle: dict[str, Any]) -> dict[str, Any] | None:
+def fit_power(loaded: Loaded, train: np.ndarray, val: np.ndarray, tbundle: dict[str, Any],
+              protocol: str = "m2") -> dict[str, Any] | None:
     """DFAB-style building meter only. Zones: every thermal zone with a valve."""
     if "hvac_power" not in loaded.weather or not loaded.weather["hvac_power"].notna().any():
         return None
@@ -266,20 +286,24 @@ def fit_power(loaded: Loaded, train: np.ndarray, val: np.ndarray, tbundle: dict[
     ok = train & np.isfinite(P) & np.isfinite(q).all(axis=1) & np.isfinite(X).all(axis=1)
     if ok.sum() < 96 * MIN_FIT_RUNS:
         return None
-    fits = {s: control.fit_power(q[ok], P[ok], s) for s in control.POWER_STRUCTURES}
+    structures = control.POWER_STRUCTURES_M21 if protocol == "m2.1" else control.POWER_STRUCTURES
+    fits = {s: control.fit_power(q[ok], P[ok], s) for s in structures}
     power = {"zones": zones, "fits": fits, "weather_linear": control.fit_weather_power(X[ok], P[ok]),
-             "train_steps": float(ok.sum()), "structure": "pooled"}
+             "train_steps": float(ok.sum()), "structure": structures[0]}
     vok = val & np.isfinite(P) & np.isfinite(q).all(axis=1)
     crit = {s: control.power_errors(control.predict_power(f, q[vok], s), P[vok]).get("rmse") for s, f in fits.items()}
-    plausible = {s: not f["at_zero"] for s, f in fits.items()}
-    pool = [s for s in control.POWER_STRUCTURES if plausible[s] and crit[s] is not None] or \
-           [s for s in control.POWER_STRUCTURES if crit[s] is not None]
+    zero = {s: control.zero_valve_kw(f) for s, f in fits.items()}
+    plausible = {s: not f["at_zero"] and (protocol != "m2.1" or abs(zero[s]) <= control.ZERO_VALVE_KW)
+                 for s, f in fits.items()}
+    pool = [s for s in structures if plausible[s] and crit[s] is not None] or \
+           [s for s in structures if crit[s] is not None]
     chosen = pool[0]
     for s in pool[1:]:
         if crit[s] < crit[chosen] * (1 - PARSIMONY):
             chosen = s
     power.update({"structure": chosen, "selection": {"criterion": POWER_CRITERION, "values": crit,
-                                                     "plausible": plausible, "parsimony": PARSIMONY}})
+                                                     "plausible": plausible, "parsimony": PARSIMONY,
+                                                     "zero_valve_kw": zero, "protocol": protocol}})
     return power
 
 
@@ -326,20 +350,20 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress=None) -> 
             skipped[z] = "no setpoint"
         else:
             try:
-                zones[z] = fit_zone(frames[z], train_rows, val_rows, tp, s["structures"])
+                zones[z] = fit_zone(frames[z], train_rows, val_rows, tp, s["structures"], s["protocol"])
             except ValueError as exc:
                 skipped[z] = str(exc)
         report(0.1 + 0.7 * i / len(tbundle["zones"]), f"zone {z}")
     if not zones:
         raise ApiError("VALIDATION_FAILED", f"No zone of '{s['building_id']}' could get a controller: {skipped}")
     ctrls = {z: p["controller"] for z, p in zones.items()}
-    power = fit_power(loaded, train_rows, val_rows, tbundle)
+    power = fit_power(loaded, train_rows, val_rows, tbundle, s["protocol"])
     power_val = score_power(loaded, val_rows, tbundle, power, ctrls, frames, whatif=True) if power else None
     if power:
         power["validation"] = power_val
     report(0.95, "power model")
     metrics = summarise(zones, power_val, "val")
-    metrics.update({"kind": KIND, "thermal_model_id": trow["model_id"], "zones": float(len(zones)),
+    metrics.update({"kind": KIND, "protocol": s["protocol"], "thermal_model_id": trow["model_id"], "zones": float(len(zones)),
                     "zones_skipped": float(len(skipped)),
                     "zones_plausible": float(sum(p["plausibility"]["plausible"] for p in zones.values())),
                     "energy_basis": "HVAC_THERMAL" if power else "UNAVAILABLE",
@@ -357,7 +381,8 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress=None) -> 
         row = registry.save(conn, SERVICE, bundle, building_id=s["building_id"], dataset_id=info.dataset_id,
                             algorithm=ALGORITHM, name=f"{s['building_id']}-twin-control", version=version,
                             feature_set=FEATURE_SET, metrics=metrics,
-                            config={"structures": s["structures"], "thermal_model_id": trow["model_id"]},
+                            config={"structures": s["structures"], "thermal_model_id": trow["model_id"],
+                                    "protocol": s["protocol"]},
                             split="validation", job_id=job_id)
     log.info("control %s for %s: %d zones, %d skipped, power %s", version, s["building_id"], len(zones),
              len(skipped), power["structure"] if power else None)
@@ -365,7 +390,7 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress=None) -> 
 
 
 def fit_zone(frame: pd.DataFrame, train: np.ndarray, val: np.ndarray, tp: dict[str, Any],
-             structures: list[str]) -> dict[str, Any]:
+             structures: list[str], protocol: str = "m2") -> dict[str, Any]:
     kind, p = tp["kind"], tp["params"]
     fit_runs = control.runs(frame, train, rc.FIT_H, FIT_STRIDE, kind)
     if len(fit_runs) < MIN_FIT_RUNS:
@@ -382,6 +407,9 @@ def fit_zone(frame: pd.DataFrame, train: np.ndarray, val: np.ndarray, tp: dict[s
     if not usable:
         raise ValueError("no complete validation runs with setpoints at every horizon")
     selected = select(usable, {st: checks[st]["plausible"] for st in usable})
+    lag: dict[str, Any] | None = None
+    if protocol == "m2.1":
+        selected, lag = choose_lag(frame, fit_runs, val, tp, selected, fits, checks, crit, val_scores, sp_median)
     ctrl = fits[selected]["params"]
     # setpoint-free comparison: same structure, constant fitted reference instead of the setpoint
     ref = control.fit(selected, "constant_ref", kind, p, fit_runs)
@@ -391,13 +419,46 @@ def fit_zone(frame: pd.DataFrame, train: np.ndarray, val: np.ndarray, tp: dict[s
         val_scores[h]["cl_constant_ref"] = ev_scores[h].get("cl_constant_ref", {"n": 0.0})
     val_scores["valve"] = v
     verdict = control.evidence(v.get(f"{selected}_departure", {}), v.get("constant_ref_departure", {}))
-    return {"kind": kind, "thermal_structure": tp["structure"], "structure": selected, "controller": ctrl,
+    out_lag = {"lag": lag, "instant_structure": control.base(selected)} if lag is not None else {}
+    return {**out_lag, "kind": kind, "thermal_structure": tp["structure"], "structure": selected, "controller": ctrl,
             "constant_ref": ref["params"], "fits": fits, "plausibility": checks[selected], "checks": checks,
             "selection": {"criterion": SELECTION_CRITERION, "values": crit, "parsimony": PARSIMONY,
                           "plausible": {st: checks[st]["plausible"] for st in usable}},
             "setpoint_median_degc": sp_median, "setpoint_evidence": verdict, "validation": val_scores,
             "whatif": whatif_zone(frame, val, tp, ctrl), "train_runs": len(fit_runs),
             "switch_over_trm_degc": control.switch_over(kind, p)}
+
+
+def choose_lag(frame: pd.DataFrame, fit_runs: control.Runs, val: np.ndarray, tp: dict[str, Any], instant: str,
+               fits: dict[str, Any], checks: dict[str, Any], crit: dict[str, float | None],
+               val_scores: dict[str, Any], sp_median: float) -> tuple[str, dict[str, Any]]:
+    """Milestone 2.1: fit the instant structure's valve-lag variant on train and apply the lag rule on
+    validation (fixed before fitting). Adds the variant's fit, checks, criterion and validation scores
+    to the given dicts; returns the selected structure and the decision record."""
+    kind, p = tp["kind"], tp["params"]
+    st = f"{instant}_lag"
+    fits[st] = control.fit(st, "setpoint", kind, p, fit_runs)
+    checks[st] = control.plausibility(st, kind, tp["structure"], p, fits[st]["params"], fits[st]["at_bounds"])
+    sc = score_zone(frame, val, tp, {st: fits[st]["params"]}, sp_median)
+    for h in rc.HORIZONS:
+        val_scores[h][f"cl_{st}"] = sc[h].get(f"cl_{st}", {"n": 0.0})
+    for k, v in sc["valve"].items():
+        if k.startswith(st):
+            val_scores["valve"][k] = v
+    vals = [sc[h].get(f"cl_{st}", {}).get("rmse") for h in rc.HORIZONS]
+    crit[st] = float(np.mean(vals)) if all(v is not None and np.isfinite(v) for v in vals) else None
+    valve_lag = val_scores["valve"].get(st, {}).get("rmse")
+    valve_instant = val_scores["valve"].get(instant, {}).get("rmse")
+    ok = (checks[st]["plausible"] and crit[st] is not None and crit[instant] is not None
+          and valve_lag is not None and valve_instant is not None
+          and valve_lag <= valve_instant * (1 - LAG_VALVE_GAIN)
+          and crit[st] <= crit[instant] * (1 + LAG_T_TOLERANCE))
+    record = {"rule": LAG_CRITERION, "selected": bool(ok), "plausible": checks[st]["plausible"],
+              "closed_loop_criterion": {instant: crit[instant], st: crit[st]},
+              "valve_replay_rmse": {instant: valve_instant, st: valve_lag},
+              "alpha": fits[st]["params"]["alpha"],
+              "valve_time_constant_h": control.valve_time_constant_h(fits[st]["params"])}
+    return (st if ok else instant), record
 
 
 def summarise(zones: dict[str, Any], power: dict[str, Any] | None, prefix: str) -> dict[str, Any]:
@@ -408,19 +469,27 @@ def summarise(zones: dict[str, Any], power: dict[str, Any] | None, prefix: str) 
     for z, p in zones.items():
         sc = p["validation"] if prefix == "val" else p[prefix]
         sel = p["structure"]
+        inst = p.get("instant_structure")                 # m2.1: the instant controller, for comparison
+        inst = inst if inst and inst != sel else None
         for h in rc.HORIZONS:
             res = sc[h]
             out[f"{z}_{prefix}_runs_{h}"] = float(res["runs"])
-            for name, key in (("closed_loop", f"cl_{sel}"), ("closed_loop_constant_ref", "cl_constant_ref"),
-                              ("open_loop", "open_loop"), ("persistence", "persistence")):
+            pairs = [("closed_loop", f"cl_{sel}"), ("closed_loop_constant_ref", "cl_constant_ref"),
+                     ("open_loop", "open_loop"), ("persistence", "persistence")]
+            if inst:
+                pairs.append(("closed_loop_instant", f"cl_{inst}"))
+            for name, key in pairs:
                 e = res.get(key, {})
                 for k in ("mae", "rmse"):
                     if k in e:
                         out[f"{z}_{prefix}_{name}_{k}_{h}"] = e[k]
                         pooled.setdefault(f"{prefix}_{name}_{k}_{h}", []).append(e[k])
         v = sc["valve"]
-        for name, key in (("controller", sel), ("constant_ref", "constant_ref"), ("persistence", "persistence"),
-                          ("controller_departure", f"{sel}_departure"), ("constant_ref_departure", "constant_ref_departure")):
+        vpairs = [("controller", sel), ("constant_ref", "constant_ref"), ("persistence", "persistence"),
+                  ("controller_departure", f"{sel}_departure"), ("constant_ref_departure", "constant_ref_departure")]
+        if inst:
+            vpairs.append(("controller_instant", inst))
+        for name, key in vpairs:
             e = v.get(key, {})
             if "rmse" in e:
                 out[f"{z}_{prefix}_valve_{name}_rmse"] = e["rmse"]
@@ -441,13 +510,17 @@ def summarise(zones: dict[str, Any], power: dict[str, Any] | None, prefix: str) 
             out[f"{z}_controller_kp"] = p["controller"]["kp"]
             out[f"{z}_controller_ki"] = p["controller"]["ki"]
             out[f"{z}_controller_u0"] = p["controller"]["u0"]
+            if p.get("lag") is not None:
+                out[f"{z}_controller_alpha"] = p["controller"].get("alpha", 1.0)
+                out[f"{z}_valve_lag_selected"] = float(p["lag"]["selected"])
+                out[f"{z}_valve_lag_fitted_time_constant_h"] = p["lag"]["valve_time_constant_h"]
             out[f"{z}_controller_plausible"] = float(pl["plausible"])
             for mode, rad in pl["closed_loop_spectral_radius"].items():
                 out[f"{z}_closed_loop_radius_{mode}"] = rad
     for k, vals in pooled.items():
         out[k] = float(np.mean(vals))
     if power:
-        for name in ("selected", "pooled", "per_zone", "weather_linear"):
+        for name in ("selected", "split", "pooled", "per_zone", "weather_linear"):
             e = power.get(name, {})
             for k in ("mae", "rmse", "bias"):
                 if k in e:
@@ -482,8 +555,11 @@ def evaluate_locked(conn, row: dict[str, Any], name: str) -> dict[str, Any]:
     for z, p in bundle["zones"].items():
         if z not in frames:
             continue
-        sc = score_zone(frames[z], rows, tbundle["zones"][z],
-                        {p["structure"]: p["controller"], "constant_ref": p["constant_ref"]}, p["setpoint_median_degc"])
+        ctrls_z = {p["structure"]: p["controller"], "constant_ref": p["constant_ref"]}
+        inst = p.get("instant_structure")
+        if inst and inst != p["structure"]:                # m2.1: instant controller scored for comparison only
+            ctrls_z[inst] = p["fits"][inst]["params"]
+        sc = score_zone(frames[z], rows, tbundle["zones"][z], ctrls_z, p["setpoint_median_degc"])
         zones[z] = {**p, name: sc}
     ctrls = {z: p["controller"] for z, p in bundle["zones"].items()}
     power = score_power(loaded, rows, tbundle, bundle["power"], ctrls, frames) if bundle["power"] else None

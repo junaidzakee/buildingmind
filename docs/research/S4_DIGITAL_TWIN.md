@@ -1,8 +1,9 @@
 # S4 — Digital twin and what-if simulation: method and evaluation
 
-Status: **milestones 1 and 2 of 6**. Milestone 1 (per-zone RC thermal models, sections 1–8) is merged
-(PR #5). Milestone 2 (zone controllers, closed loop and HVAC thermal power, section 9) is approved with its
-documented limitations (PR #7, awaiting merge). Service `digital-twin` 0.1.0, contract `digital-twin.v1.yaml` 1.1.0 (unchanged
+Status: **milestones 1 and 2 of 6, plus milestone 2.1**. Milestone 1 (per-zone RC thermal models,
+sections 1–8) is merged (PR #5). Milestone 2 (zone controllers, closed loop and HVAC thermal power,
+section 9) is merged with its documented limitations (PR #7). Milestone 2.1 (valve lag and offset-free
+DFAB power, section 10) is on branch `feat/twin-m2.1`, awaiting review. Service `digital-twin` 0.1.0, contract `digital-twin.v1.yaml` 1.1.0 (unchanged
 by milestone 2). All numbers come from the models stored in `ml.model` (module `digital-twin`) and
 `twin.twin_model`, trained, selected and evaluated on 2026-12-09. Later milestones (scenario engine,
 baseline comparison and batch, API and Docker integration, scientific validation of what-if runs) are
@@ -593,7 +594,7 @@ with the limitations of 9.7; no model was refitted as a result.
 
 | Building | Zones | HVAC_REDUCE / HVAC_OFF | SET_SETPOINT | Energy |
 | --- | --- | --- | --- | --- |
-| DFAB | 371, 472, 474, 476, 571, 573, 574 | temperature and energy | **assumption-dependent** (setpoint meaning unconfirmed) | HVAC_THERMAL, offset caveat |
+| DFAB | 371, 472, 474, 476, 571, 573, 574 | temperature and energy | **assumption-dependent** (setpoint meaning unconfirmed) | HVAC_THERMAL (offset caveat for milestone-2 models; none for milestone 2.1, section 10) |
 | SolAce | living, office | temperature only | **not usable** (near-zero gain) | UNAVAILABLE |
 | UMAR | 272, 273, 274 | temperature only, weak (thermal model no better than persistence at 1 h and 24 h) | **not usable** | UNAVAILABLE |
 | UMAR | 275, 276 | excluded (implausible thermal models) | excluded | — |
@@ -601,3 +602,124 @@ with the limitations of 9.7; no model was refitted as a result.
 
 - Every scenario result keeps measured, fitted, synthetic and extrapolated results apart, and states
   that no intervention accuracy is known (no intervention ground truth).
+
+## 10. Milestone 2.1: valve lag and offset-free DFAB power
+
+**Why, and what was known when.** The milestone-2 review (9.8) found two model issues with training
+and validation data only: the twin's valve reacts at once while real valves lag by hours, and the DFAB
+power offset (0.39 kW) is not physical (the meter reads ~0 kW with every valve closed). **The milestone-2
+test results had already been seen when these fixes were proposed**; the fixes rest on training and
+validation evidence, the rules below were fixed in code before any milestone-2.1 fit, and the
+milestone-2.1 models were test-scored once, next to (not instead of) the milestone-2 models.
+
+**Frozen.** The milestone-1 thermal models and the three milestone-2 control models are unchanged:
+their metrics, statuses, test stamps and artefact hashes are byte-identical before and after
+milestone-2.1 training and test scoring. Milestone-2 training is reproducible with
+`config.protocol = "m2"`: re-running it in memory reproduced all 866 stored validation metrics exactly.
+
+### 10.1 Changes (`twin/control.py`, `twin/control_training.py`; protocol `m2.1`, the default)
+
+- **Valve lag.** The delivered valve follows the controller's command with a first-order lag,
+  u[k] = u[k−1] + α (clip(v[k], 0, 1) − u[k−1]), α ∈ [0.005, 1] (time constant −0.25 h / ln(1 − α)),
+  starting from the measured valve at the run start (the convention of the integral state and of valve
+  persistence). α = 1 is the milestone-2 instant valve exactly (tested). Anti-windup acts on the command.
+  Interventions act on the delivered heat (HVAC_REDUCE scales it, HVAC_OFF removes it); the valve state
+  keeps following the controller.
+- **Lag rule** (fixed before fitting): the instant structure (P or PI) is chosen exactly as in milestone 2;
+  its lag variant is fitted on train and selected only if plausible (α not on its lower bound, loop
+  stable), its validation valve-replay RMSE is ≥ 2 % lower and its closed-loop temperature criterion is
+  ≤ 2 % higher. The linearised stability check includes the valve state.
+- **Offset-free power ('split').** P = C_heat · H_heat + C_cool · H_cool, with H the summed valve heat of
+  zones heating (cooling) per hour, no constant. **Power rule** (fixed before fitting): a power model
+  is plausible only if no capacity is pinned at zero and its power with every valve closed is within
+  0.1 kW of zero; 'split' unless 'pooled' is ≥ 2 % better. The milestone-2 'pooled' model (0.39 kW with
+  valves closed) is kept as the comparison and is implausible under this rule.
+- Found while testing: with measured temperatures carrying sensor noise, a short lag can win the valve
+  rule as a noise filter (synthetic: 0.05 K noise on instant valves). The real DFAB and SolAce lags
+  (2.5–27 h) are far longer than such filtering.
+
+### 10.2 Results (test year scored once; validation where stated)
+
+Per zone: structure, fitted valve time constant (h, whether selected or not), lag selected, gain kp,
+setpoint evidence (validation / test), valve replay RMSE (milestone 2.1 / instant controller / valve
+persistence) on validation and on test, 24-h air temperature RMSE on test (milestone 2.1 / instant /
+open loop):
+
+| Zone | Ctrl | τ valve (h) | Lag | kp | Setpoint evidence | Valve val | Valve test | T 24 h test |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| z-dfab-371 | P + lag | 3.0 | yes | 1.04 | consistent / consistent | 0.30 / 0.33 / 0.32 | 0.45 / 0.49 / 0.27 | 0.87 / 0.87 / 0.89 |
+| z-dfab-472 | P + lag | 9.8 | yes | 0.83 | consistent / not_consistent | 0.30 / 0.33 / 0.36 | 0.32 / 0.42 / 0.28 | 0.66 / 0.66 / 0.67 |
+| z-dfab-474 | P + lag | 3.2 | yes | 1.21 | consistent / consistent | 0.32 / 0.34 / 0.40 | 0.40 / 0.44 / 0.33 | 0.66 / 0.65 / 0.70 |
+| z-dfab-476 | P + lag | 9.4 | yes | 0.10 | consistent / consistent | 0.31 / 0.37 / 0.32 | 0.24 / 0.28 / 0.26 | 0.70 / 0.69 / 0.71 |
+| z-dfab-571 | P + lag | 2.5 | yes | 1.13 | consistent / consistent | 0.30 / 0.32 / 0.42 | 0.23 / 0.25 / 0.33 | 0.73 / 0.73 / 0.77 |
+| z-dfab-573 | P + lag | 14.9 | yes | 1.33 | consistent / inconclusive | 0.32 / 0.35 / 0.38 | 0.33 / 0.45 / 0.33 | 0.72 / 0.71 / 0.74 |
+| z-dfab-574 | P | 5.7 | no | 1.05 | consistent / consistent | 0.31 / 0.31 / 0.35 | 0.37 / 0.37 / 0.30 | 0.72 / 0.72 / 0.81 |
+| z-solace-living | P + lag | 27.3 | yes | 1.04 | consistent / inconclusive | 0.25 / 0.36 / 0.28 | 0.26 / 0.33 / 0.25 | 1.05 / 1.03 / 1.08 |
+| z-solace-office | P + lag | 15.1 | yes | 0.02 | inconclusive / inconclusive | 0.32 / 0.36 / 0.36 | 0.31 / 0.41 / 0.33 | 1.19 / 1.14 / 1.18 |
+| z-umar-272 | P | 0.0 | no | 0.05 | consistent / consistent | 0.39 / 0.39 / 0.51 | 0.41 / 0.41 / 0.44 | 1.28 / 1.28 / 1.43 |
+| z-umar-273 | P | 11.9 | no | 0.04 | not_consistent / not_consistent | 0.33 / 0.33 / 0.33 | 0.37 / 0.37 / 0.30 | 1.62 / 1.62 / 1.67 |
+| z-umar-274 | P | 0.1 | no | 0.10 | not_consistent / consistent | 0.40 / 0.40 / 0.49 | 0.42 / 0.42 / 0.45 | 1.37 / 1.37 / 1.39 |
+
+| Building (test) | Valve RMSE: M2.1 / instant (M2) / persistence | 24-h T RMSE: M2.1 / M2 / open loop |
+| --- | --- | --- |
+| DFAB | 0.33 / 0.39 / **0.30** | 0.724 / **0.720** / 0.755 |
+| SolAce | **0.28** / 0.37 / 0.29 | 1.125 / **1.085** / 1.128 |
+| UMAR | unchanged (no lag selected) | 1.424 / 1.424 / 1.498 |
+
+- **Valve**: the lag cuts the valve error by 15 % (DFAB) and 23 % (SolAce) on test. SolAce now beats valve
+  persistence; DFAB still does not (0.33 vs 0.30). UMAR's lags were not selected (two fits converged to an
+  instant valve).
+- **Temperature**: the lag does not improve it (DFAB 24 h 0.724 vs 0.720 K; SolAce 1.125 vs 1.085 K, 3.6 %
+  worse). The closed loop still beats the open loop at 24 h in every building.
+- **SolAce living** now has a real gain (kp 1.04 per K, valve time constant 27 h; milestone 2: 0.14); SolAce
+  office keeps a near-zero gain (0.02). Setpoint evidence changed for SolAce (living consistent /
+  inconclusive; office inconclusive) and stays empirical.
+
+**DFAB HVAC thermal power ('split', no offset)**: C_heat 6.72, C_cool 3.91 kWh/K; 0 kW with valves closed.
+
+| Measure (DFAB) | M2.1 validation | M2.1 test | M2 test |
+| --- | --- | --- | --- |
+| 15-min power RMSE (kW): model / weather-only | 0.75 / 0.89 | 0.94 / 1.01 | 0.96 / 1.01 |
+| 24-h energy RMSE (kWh): model, closed-loop valves | 10.0 | **13.8** (bias +2.5) | 15.2 (bias +5.7) |
+| … model, measured valves | 11.9 | 14.8 | 15.5 |
+| … yesterday's measured energy | 10.0 | **9.8** | 9.8 |
+| … weather-only regression | 10.9 | 14.1 | 14.1 |
+
+The 24-h energy improves (15.2 → 13.8 kWh) but is **still worse than yesterday's energy on test**;
+DFAB energy from the twin remains indicative. The model under-predicts winter power (validation bias
+−0.15 kW overall; unobserved supply temperature).
+
+### 10.3 Extrapolated interventions (validation runs; no ground truth)
+
+| Building | Setpoint 1 K: ΔT heating / cooling (K), Δ valve heat | Valve halved: Δ heat | Valve closed: ΔT heating / cooling (K) | Direction right |
+| --- | --- | --- | --- | --- |
+| DFAB | −0.01 to −0.15 / +0.002 to +0.012, −12 to −52 % | −47 to −50 % | −0.04 to −0.19 / +0.13 to +0.25 | 0.97–0.99 |
+| SolAce | −0.003 to −0.014 / +0.002 to +0.010, −2 to −21 % | −50 % | −0.05 to −0.22 / +0.12 to +0.14 | 0.96–0.99 |
+| UMAR | as milestone 2 | | | 0.96–0.97 |
+
+DFAB building energy: setpoint 1 K −12.5 kWh per day, valve halved −14.5, valve closed −30.3 (milestone 2:
+−10.2, −13.5, −21.4); right direction in 98 %, 100 % and 100 % of runs (milestone 2: 92, 91, 86 %). The
+offset no longer biases cooling differences. With the lag, SolAce setpoint effects within 24 h shrink to
+almost nothing (the living valve needs ~27 h to respond).
+
+### 10.4 Reproducibility
+
+| Building | Milestone-2.1 control model | Version | Thermal model (frozen) | Test scored |
+| --- | --- | --- | --- | --- |
+| DFAB | 90c0fa5c-c8f2-4d9a-a058-afec4e15f82c | pi-20261209104457-4f10aaba | 2445844f… | 2026-12-09 10:45:34 UTC |
+| UMAR | 6688670c-a694-4e4b-be07-a72d8767e8e6 | pi-20261209104505-5f057120 | cc35eef7… | 2026-12-09 10:45:37 UTC |
+| SolAce | 13ce60bb-7d45-4d6b-840e-1cc48479e562 | pi-20261209104436-60b834d6 | 3ee761f4… | 2026-12-09 10:45:38 UTC |
+
+Same commands as 9.6 (`control-train` now defaults to protocol m2.1; `config.protocol = "m2"`
+reproduces milestone 2). The milestone-2 models of 9.6 stay READY with their test results.
+
+### 10.5 Milestone-2.1 limitations
+
+1. The fixes were proposed after the milestone-2 test results were seen (disclosed above).
+2. DFAB valve prediction still worse than valve persistence on test (0.33 vs 0.30); UMAR unchanged.
+3. The lag does not improve air temperature (SolAce 24 h 3.6 % worse on test).
+4. A short lag can be a sensor-noise filter rather than valve dynamics.
+5. DFAB 24-h energy still worse than yesterday's energy on test; winter under-prediction remains.
+6. Thermal-mass heat left at the horizon end is not yet reported (milestone 3).
+7. All milestone-2 limitations not named here still hold (no intervention ground truth, DFAB setpoint
+   meaning unconfirmed, SolAce office and UMAR near-zero gains, ROBOD and UMAR 275/276 excluded).
