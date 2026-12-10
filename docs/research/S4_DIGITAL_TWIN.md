@@ -1,9 +1,10 @@
 # S4 — Digital twin and what-if simulation: method and evaluation
 
-Status: **milestones 1 and 2 of 6, plus milestone 2.1**. Milestone 1 (per-zone RC thermal models,
-sections 1–8) is merged (PR #5). Milestone 2 (zone controllers, closed loop and HVAC thermal power,
-section 9) is merged with its documented limitations (PR #7). Milestone 2.1 (valve lag and offset-free
-DFAB power, section 10) is on branch `feat/twin-m2.1`, awaiting review. Service `digital-twin` 0.1.0, contract `digital-twin.v1.yaml` 1.1.0 (unchanged
+Status: **milestones 1, 2 and 2.1 merged; milestone 3 in progress**. Milestone 1 (per-zone RC thermal
+models, sections 1–8) is merged (PR #5). Milestone 2 (zone controllers, closed loop and HVAC thermal
+power, section 9) is merged with its documented limitations (PR #7). Milestone 2.1 (valve lag and
+offset-free DFAB power, section 10) is merged (PR #8). Milestone 3 (scenario engine, section 11): stage 1
+(model pairings, migration V10, CLI) on branch `feat/twin-m3`, awaiting review. Service `digital-twin` 0.1.0, contract `digital-twin.v1.yaml` 1.1.0 (unchanged
 by milestone 2). All numbers come from the models stored in `ml.model` (module `digital-twin`) and
 `twin.twin_model`, trained, selected and evaluated on 2026-12-09. Later milestones (scenario engine,
 baseline comparison and batch, API and Docker integration, scientific validation of what-if runs) are
@@ -723,3 +724,61 @@ reproduces milestone 2). The milestone-2 models of 9.6 stay READY with their tes
 6. Thermal-mass heat left at the horizon end is not yet reported (milestone 3).
 7. All milestone-2 limitations not named here still hold (no intervention ground truth, DFAB setpoint
    meaning unconfirmed, SolAce office and UMAR near-zero gains, ROBOD and UMAR 275/276 excluded).
+
+## 11. Milestone 3: scenario engine
+
+Approved design (review of 2026-12-10, all eleven decisions as recommended): a scenario names a
+thermal-controller **pairing**; baseline and intervention run the same closed loop on identical
+inputs and starting state; DFAB energy and peak from the offset-free power model (HVAC_THERMAL),
+SolAce and UMAR energy and peak null (UNAVAILABLE); comfort through S2's API only (503 when S2 is
+down); stored heat reported at the horizon end; requests, model versions and a SHA-256 input hash
+stored; horizons over 24 h out of distribution; no intervention accuracy claimed. Engine and CLI in
+milestone 3; HTTP endpoints and batch in milestone 4. Built in stages, each reviewed before the next.
+
+### 11.1 Stage 1: model pairings, migration V10 and CLI
+
+**Migration V10** (`infrastructure/database/migrations/V10__twin_scenarios.sql`, additive; V1–V9 unchanged):
+
+- `twin.model_pairing`: building, thermal model id (FK `twin.twin_model`), control model id (FK
+  `ml.model`), status DRAFT / ACTIVE / RETIRED (at most one ACTIVE per building, partial unique index),
+  protocol, composed scope and envelope, last check report. A trigger refuses models of another building,
+  a controller fitted against another thermal model, a change of a pairing's models, and an ACTIVE
+  pairing whose models are not both test-scored and usable.
+- Backfill: one DRAFT pairing per existing control model and the thermal model it records
+  (`metrics.thermal_model_id`), with ids derived from the two model ids (md5), so every database gets
+  the same ids. Nothing is activated by the migration.
+- `twin.scenario` gains `pairing_id`, `request`, `inputs_sha256`, `engine_version`; a composite key keeps
+  `twin_model_id` equal to the pairing's thermal model; a scenario with a pairing must store its request,
+  hash and engine version. `twin.scenario_result.energy_kwh` / `peak_kw` become nullable, with
+  `energy_basis` (null energy only when UNAVAILABLE) and `stored_heat`.
+- `bm_r_twin` loses its unused read access to S2's schema `occ` (decision 11).
+
+**Pairing rules** (`twin/pairing.py`): create (explicit ids; same building; controller fitted against this
+thermal model, in its metrics and its bundle; artefact hashes verified; ROBOD excluded) → compose (scope
+and training-split envelope; DRAFT only) → validate → activate (both models test-scored, composed; a
+second ACTIVE pairing is refused unless replaced explicitly, in one transaction) → retire. Pairings only
+read model rows; no model is retrained, rescored or changed. Scope follows 9.9: zones need a plausible
+thermal model and controller; NO_ACTION / HVAC_REDUCE / HVAC_OFF; SET_SETPOINT only for DFAB
+(assumption-dependent); SCHEDULE_SHIFT unsupported.
+
+**Local database** (V10 applied by Flyway on 2026-12-10; every `ml.model` row (462) and `twin.twin_model`
+row (6) byte-identical before and after migration, composition and activation):
+
+| Building | ACTIVE pairing (M2.1) | DRAFT (M2, comparison) | Supported zones | Excluded | SET_SETPOINT | Energy |
+| --- | --- | --- | --- | --- | --- | --- |
+| DFAB | 0ecb5982-fe7d-5d44-2030-433d52637ff1 | 60818daf-49b8-1122-6de3-7135ae49f103 | 371, 472, 474, 476, 571, 573, 574 | — | assumption-dependent | HVAC_THERMAL ('split'; M2 DRAFT: 'pooled', 0.387 kW offset caveat) |
+| SolAce | d8313693-e5ab-e527-0184-4e045c9974af | 77ff17fb-6256-6968-0486-038ce30692ef | living, office | — | unsupported | UNAVAILABLE |
+| UMAR | dabf6ada-5e85-2f77-371b-0379df30d133 | 8fbe3406-ccf2-eca6-57fa-4e0f1494b1c7 | 272, 273, 274 | 275, 276 (implausible thermal models) | unsupported | UNAVAILABLE |
+
+Envelopes cover the training split only (2019-07-01 to 2021-07-01). **Finding for stage 3:** the longest
+closed-valve run in training is 9–18 days per zone (217–435 h; summer and no-demand periods), so a closed
+valve as such is not out of distribution. The approved rule "HVAC_OFF / HVAC_REDUCE longer than 6 h is
+always out of distribution" is kept for now; stage 3 should check it against closed-valve runs while the
+zone would demand heat or cooling, and any change will be put up for approval.
+
+Tests (12 new; 63 S4 in all): V10 on a clean database and on a database migrated to V9 with model rows
+(backfill, no model row changed, old scenario kept); database refusals (other building, other thermal
+model, wrong kind, unscored ACTIVE, second ACTIVE, changed models, inconsistent scenario pairing, untyped
+null energy); no `occ` access for the twin login; Python errors; scope and training-only envelope; DFAB
+setpoint policy; activation rules with M1/M2/M2.1 rows byte-identical; rollback of a failed replacement;
+backfill id rule; the CLI.

@@ -12,6 +12,17 @@ read only):
     ./infrastructure/scripts/run-ml.sh twin twin.experiments control-test --building b-dfab   # once per model
     ./infrastructure/scripts/run-ml.sh twin twin.experiments control-table --building b-dfab
 
+Milestone 3 (scenario engine), stage 1: thermal-controller pairings (twin/pairing.py). Every command
+names its models or pairing explicitly; none picks the newest model or uses ml.model's ACTIVE flag:
+
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments pairing-list [--building b-dfab] [--status DRAFT]
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments pairing-create --building b-dfab --thermal <id> --control <id> [--note ...]
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments pairing-compose --pairing <id>     # scope + training envelope
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments pairing-validate --pairing <id>
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments pairing-activate --pairing <id> [--replace]
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments pairing-retire --pairing <id>
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments pairing-show --pairing <id>
+
 `train --activate` activates the new model: selection uses validation only, never test.
 """
 
@@ -22,7 +33,8 @@ import json
 import logging
 
 from bm_common import db, registry
-from twin import SERVICE, rc, training
+from bm_common.problems import ApiError
+from twin import SERVICE, pairing, rc, training
 from twin.data import building_info, filter_report
 
 
@@ -100,14 +112,66 @@ def table(building: str) -> None:
                                    and (k.startswith("val_") or k.startswith("test_"))}, indent=1))
 
 
+PAIRING_COMMANDS = ("pairing-list", "pairing-create", "pairing-compose", "pairing-validate", "pairing-activate",
+                    "pairing-retire", "pairing-show")
+
+
+def _print(x) -> None:
+    print(json.dumps(x, indent=1, default=str))
+
+
+def pairing_command(args: argparse.Namespace) -> None:
+    """Pairing management (milestone 3, CLI only). An ApiError ends the command with its code and detail."""
+    cmd = args.command
+    need = {"pairing-create": ("building", "thermal", "control")}.get(cmd, () if cmd == "pairing-list" else ("pairing",))
+    missing = [f"--{n}" for n in need if not getattr(args, n)]
+    if missing:
+        raise SystemExit(f"{cmd} needs {', '.join(missing)}")
+    try:
+        if cmd == "pairing-create":
+            row = pairing.create_and_compose(args.building, args.thermal, args.control, args.note, "cli")
+            _print(pairing.summary(row))
+            return
+        with db.connect() as conn:
+            if cmd == "pairing-list":
+                _print([pairing.summary(r) for r in pairing.list_pairings(conn, args.building, args.status)])
+            elif cmd == "pairing-compose":
+                _print(pairing.summary(pairing.compose(conn, args.pairing)))
+            elif cmd == "pairing-validate":
+                report = pairing.validate(conn, args.pairing)
+                _print(report)
+                if not report["ok"]:
+                    conn.commit()                                    # keep the stored report
+                    raise SystemExit(f"pairing {args.pairing} failed: {', '.join(report['failed'])}")
+            elif cmd == "pairing-activate":
+                _print(pairing.summary(pairing.activate(conn, args.pairing, replace=args.replace)))
+            elif cmd == "pairing-retire":
+                _print(pairing.summary(pairing.retire(conn, args.pairing)))
+            else:
+                _print(pairing.get(conn, args.pairing))
+    except ApiError as exc:
+        raise SystemExit(f"{exc.code}: {exc.detail}") from None
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["train", "test", "filters", "table", "control-train", "control-test",
-                                            "control-table"])
-    parser.add_argument("--building", required=True)
+                                            "control-table", *PAIRING_COMMANDS])
+    parser.add_argument("--building")
     parser.add_argument("--activate", action="store_true")
+    parser.add_argument("--thermal", help="thermal model id (pairing-create)")
+    parser.add_argument("--control", help="control model id (pairing-create)")
+    parser.add_argument("--pairing", help="pairing id")
+    parser.add_argument("--status", choices=pairing.STATUSES, help="pairing-list filter")
+    parser.add_argument("--note")
+    parser.add_argument("--replace", action="store_true", help="pairing-activate: retire the building's ACTIVE pairing")
     args = parser.parse_args()
+    if args.command in PAIRING_COMMANDS:
+        pairing_command(args)
+        return
+    if not args.building:
+        parser.error(f"{args.command} needs --building")
     if args.command == "train":
         summary = training.train({"building_id": args.building, "algorithm": "rc"})
         print(json.dumps({k: summary[k] for k in ("model_id", "version", "status")}))

@@ -429,7 +429,8 @@ flowchart LR
 | State | `BuildingState` = latest value and timestamp per zone (temperature, setpoint, occupancy and its source, HVAC power, humidity if available), weather, data freshness. |
 | Simulation backends | **DataDriven** (default): per zone, a grey-box RC model of temperature response to HVAC power, outdoor temperature and solar gain, plus a learned HVAC power model and an ML residual correction; trained on the shared train split. **BOPTEST**: wraps the BOPTEST REST API for closed-loop ground truth. **EnergyPlus**: reserved for the advanced phase (spec lists EnergyPlus/OpenStudio/Modelica). |
 | Scenario engine | Applies an action timeline (setpoint change, HVAC reduction for N minutes, schedule shift) over a horizon at 15-min steps; returns energy, peak power, per-zone temperature trajectory, PMV/PPD via S2, comfort-violation zone-hours, cost (tariffs) and CO2 (carbon intensity), each versus a baseline run. |
-| Validity | Each twin model stores its **training envelope** (setpoint ranges, outdoor conditions). Scenarios outside it are flagged `in_distribution=false`; the agent's guard rejects those by default (spec review issue 4). |
+| Model pairing | A scenario names a **pairing** (`twin.model_pairing`, migration V10): one frozen thermal model (milestone 1) and one controller/power model fitted against it (milestones 2/2.1). Pairings are checked (same building, controller fitted on that thermal model, artefact hashes, both models test-scored before activation), composed (supported zones and actions, energy availability, training-split envelope) and activated explicitly, at most one ACTIVE per building. Nothing resolves a model from the newest row or from `ml.model`'s ACTIVE flag. Managed by CLI in milestone 3; HTTP endpoints follow in milestone 4. |
+| Validity | Each twin model stores its **training envelope** (setpoint ranges, outdoor conditions); each pairing stores a training-split envelope (1st/99th percentiles per zone and heating/cooling mode). Scenarios outside it are flagged `in_distribution=false`; the agent's guard rejects those by default (spec review issue 4). |
 | Batch mode | `scenarios:batch` evaluates many candidates against one cached baseline, vectorised, for the optimiser. |
 | Validation | Energy, temperature and HVAC-load prediction error on the test year; scenario accuracy measured against BOPTEST for the same interventions. Results stored in `twin.twin_model.validation_metrics`. |
 
@@ -463,6 +464,9 @@ erDiagram
 
   CORE_BUILDING ||--o{ TWIN_MODEL : simulated_by
   TWIN_MODEL ||--o{ TWIN_SCENARIO : runs
+  TWIN_MODEL ||--o{ TWIN_MODEL_PAIRING : thermal_model_of
+  ML_MODEL ||--o{ TWIN_MODEL_PAIRING : control_model_of
+  TWIN_MODEL_PAIRING ||--o{ TWIN_SCENARIO : used_by
   TWIN_SCENARIO ||--o{ TWIN_SCENARIO_ACTION : applies
   TWIN_SCENARIO ||--|| TWIN_SCENARIO_RESULT : yields
 
@@ -616,9 +620,23 @@ erDiagram
     jsonb validation_metrics
     jsonb training_envelope
   }
+  TWIN_MODEL_PAIRING {
+    uuid id PK
+    text building_id FK
+    uuid thermal_model_id FK
+    uuid control_model_id FK
+    text status
+    text protocol
+    jsonb scope
+    jsonb scenario_envelope
+  }
   TWIN_SCENARIO {
     uuid id PK
     uuid twin_model_id FK
+    uuid pairing_id FK
+    jsonb request
+    text inputs_sha256
+    text engine_version
     timestamptz start_ts
     int horizon_min
     text requested_by
@@ -639,6 +657,8 @@ erDiagram
     float8 cost
     boolean in_distribution
     text trajectory_uri
+    text energy_basis
+    jsonb stored_heat
   }
   AGENT_DECISION_CYCLE {
     uuid id PK
@@ -737,9 +757,9 @@ Source: [`04-database-er.mmd`](../diagrams/04-database-er.mmd)
 | `ts` | data-ingestion | all ML services, backend | `observation` (point_id, ts, dataset_id, value, quality), range-partitioned by month |
 | `ctx` | backend | twin, optimisation, agent | tariffs, carbon intensity, holidays |
 | `ml` | S1 (forecast tables); every module (own rows in `model`, `training_run`) | backend | model registry, training runs, forecasts (partitioned) |
-| `occ` | S2 | backend, twin | occupancy predictions, comfort assessments, comfort survey records |
+| `occ` | S2 | backend | occupancy predictions, comfort assessments, comfort survey records (S4 uses S2's API; V10 revoked the twin's read access) |
 | `anom` | S3 | backend, agent | anomaly events with explanations, detector runs |
-| `twin` | S4 | backend, agent, optimisation | twin models, scenarios, actions, results |
+| `twin` | S4 | backend, agent, optimisation | twin models, model pairings, scenarios (request, input hash), actions, results |
 | `opt` | optimisation | backend, agent | optimisation runs and candidate sets |
 | `agent` | backend | agentic-ai (read) | decision cycles, steps, recommendations, approvals, actions, outcomes, autonomy policy |
 | `agent_graph` | agentic-ai | — | LangGraph checkpoints |

@@ -22,6 +22,9 @@ erDiagram
 
   CORE_BUILDING ||--o{ TWIN_MODEL : simulated_by
   TWIN_MODEL ||--o{ TWIN_SCENARIO : runs
+  TWIN_MODEL ||--o{ TWIN_MODEL_PAIRING : thermal_model_of
+  ML_MODEL ||--o{ TWIN_MODEL_PAIRING : control_model_of
+  TWIN_MODEL_PAIRING ||--o{ TWIN_SCENARIO : used_by
   TWIN_SCENARIO ||--o{ TWIN_SCENARIO_ACTION : applies
   TWIN_SCENARIO ||--|| TWIN_SCENARIO_RESULT : yields
 
@@ -175,9 +178,23 @@ erDiagram
     jsonb validation_metrics
     jsonb training_envelope
   }
+  TWIN_MODEL_PAIRING {
+    uuid id PK
+    text building_id FK
+    uuid thermal_model_id FK
+    uuid control_model_id FK
+    text status
+    text protocol
+    jsonb scope
+    jsonb scenario_envelope
+  }
   TWIN_SCENARIO {
     uuid id PK
     uuid twin_model_id FK
+    uuid pairing_id FK
+    jsonb request
+    text inputs_sha256
+    text engine_version
     timestamptz start_ts
     int horizon_min
     text requested_by
@@ -198,6 +215,8 @@ erDiagram
     float8 cost
     boolean in_distribution
     text trajectory_uri
+    text energy_basis
+    jsonb stored_heat
   }
   AGENT_DECISION_CYCLE {
     uuid id PK
