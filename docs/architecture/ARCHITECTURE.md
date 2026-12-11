@@ -429,7 +429,7 @@ flowchart LR
 | State | `BuildingState` = latest value and timestamp per zone (temperature, setpoint, occupancy and its source, HVAC power, humidity if available), weather, data freshness. |
 | Simulation backends | **DataDriven** (default): per zone, a grey-box RC model of temperature response to HVAC power, outdoor temperature and solar gain, plus a learned HVAC power model and an ML residual correction; trained on the shared train split. **BOPTEST**: wraps the BOPTEST REST API for closed-loop ground truth. **EnergyPlus**: reserved for the advanced phase (spec lists EnergyPlus/OpenStudio/Modelica). |
 | Scenario engine | Applies an action timeline (setpoint change, HVAC reduction for N minutes, schedule shift) over a horizon at 15-min steps; returns energy, peak power, per-zone temperature trajectory, PMV/PPD via S2, comfort-violation zone-hours, cost (tariffs) and CO2 (carbon intensity), each versus a baseline run. |
-| Model pairing | A scenario names a **pairing** (`twin.model_pairing`, migration V10): one frozen thermal model (milestone 1) and one controller/power model fitted against it (milestones 2/2.1). Pairings are checked (same building, controller fitted on that thermal model, artefact hashes, both models test-scored before activation), composed (supported zones and actions, energy availability, training-split envelope) and activated explicitly, at most one ACTIVE per building. Nothing resolves a model from the newest row or from `ml.model`'s ACTIVE flag. Managed by CLI in milestone 3; HTTP endpoints follow in milestone 4. |
+| Model pairing | A scenario names a **pairing** (`twin.model_pairing`, migrations V10 and V11): one frozen thermal model (milestone 1) and one controller/power model fitted against it (milestones 2/2.1). Pairings are checked (same building, controller fitted on that thermal model, artefact hashes, both models test-scored before activation; controller protocol approved: `m2` or `m2.1`, never `m2.2` or an unknown one), composed (supported zones and actions, energy availability, training-split envelope) and activated explicitly, at most one ACTIVE per building. The protocol allow-list is enforced twice: `APPROVED_CONTROL_PROTOCOLS` in `twin/pairing.py` and, in the database (V11), the trigger `twin.check_model_pairing` (a pairing's protocol must equal its control model's) and the constraint `model_pairing_active_protocol_ck`; the two lists change together, in a new migration. Nothing resolves a model from the newest row or from `ml.model`'s ACTIVE flag. Managed by CLI in milestone 3; HTTP endpoints follow in milestone 4. |
 | Validity | Each twin model stores its **training envelope** (setpoint ranges, outdoor conditions); each pairing stores a training-split envelope (1st/99th percentiles per zone and heating/cooling mode). Scenarios outside it are flagged `in_distribution=false`; the agent's guard rejects those by default (spec review issue 4). |
 | Batch mode | `scenarios:batch` evaluates many candidates against one cached baseline, vectorised, for the optimiser. |
 | Validation | Energy, temperature and HVAC-load prediction error on the test year; scenario accuracy measured against BOPTEST for the same interventions. Results stored in `twin.twin_model.validation_metrics`. |
@@ -626,7 +626,7 @@ erDiagram
     uuid thermal_model_id FK
     uuid control_model_id FK
     text status
-    text protocol
+    text protocol "ACTIVE only m2 or m2.1, equal to the control model (V11)"
     jsonb scope
     jsonb scenario_envelope
   }

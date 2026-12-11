@@ -8,7 +8,8 @@ artefact or metric is ever changed (pairings only read ml.model and twin.twin_mo
 Life cycle: create (DRAFT; ids and building checked) -> compose (scope and training-split envelope
 stored; DRAFT only) -> validate (all checks, report stored) -> activate (at most one ACTIVE pairing per
 building; both models test-scored) -> retire. Migration V10 backfilled a DRAFT pairing for every
-existing control model; the trigger twin.check_model_pairing is the database backstop for the same rules.
+existing control model; the trigger twin.check_model_pairing (V10, protocol rules added in V11) is the
+database backstop for the same rules.
 
 Scope follows the approved milestone-3 rules (research doc 9.9): supported zones are those with a
 plausible thermal model and a plausible controller; HVAC_REDUCE / HVAC_OFF / NO_ACTION where supported;
@@ -57,6 +58,12 @@ ENVELOPE_VARS = {"To": "outdoor_temperature_degc", "Trm": "outdoor_running_mean_
                  "Tmeas": "air_temperature_degc", "sp": "setpoint_degc", "u": "valve_position"}
 PERCENTILES = (1.0, 99.0)
 CLOSED = 1e-3               # valve at or below this is closed (as control.saturation)
+# Controller protocols a pairing may use (research doc 9.9, 13.10). m2.2 (R2, not adopted) and any unknown
+# protocol are refused at creation, composition and activation. Migration V11 holds the same list in
+# twin.check_model_pairing and the constraint model_pairing_active_protocol_ck: change both together,
+# in a new migration.
+APPROVED_CONTROL_PROTOCOLS = ("m2", "m2.1")
+DEFAULT_PROTOCOL = "m2"     # control models from milestone 2 carry no protocol field
 
 COLUMNS = """id::text AS pairing_id, building_id, thermal_model_id::text, control_model_id::text, status, protocol,
              scope, scenario_envelope, checks, composed_at, activated_at, note, created_by, created_at"""
@@ -124,6 +131,9 @@ def check(conn: psycopg.Connection, building_id: str, thermal_model_id: str, con
     put("thermal_is_thermal_model", tm.get("kind") == training.KIND and tw is not None,
         f"kind {tm.get('kind')}, twin.twin_model row {'present' if tw else 'missing'}")
     put("control_is_control_model", cm.get("kind") == "control", f"kind {cm.get('kind')}")
+    protocol = control_protocol(c)
+    put("control_protocol_approved", protocol in APPROVED_CONTROL_PROTOCOLS,
+        f"protocol {protocol}; approved: {', '.join(APPROVED_CONTROL_PROTOCOLS)}")
     put("thermal_same_building", t["building_id"] == building_id and (tw or {}).get("building_id") == building_id,
         f"thermal model building {t['building_id']}")
     put("control_same_building", c["building_id"] == building_id, f"control model building {c['building_id']}")
@@ -152,6 +162,11 @@ def check(conn: psycopg.Connection, building_id: str, thermal_model_id: str, con
             "failed": [k for k in needed if not out[k]["ok"]], "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
+def control_protocol(model: dict[str, Any]) -> str:
+    """The controller protocol recorded in a control model's metrics (milestone 2 when absent)."""
+    return str((model["metrics"] or {}).get("protocol", DEFAULT_PROTOCOL))
+
+
 def require(report: dict[str, Any]) -> None:
     if report["ok"]:
         return
@@ -174,7 +189,7 @@ def create(conn: psycopg.Connection, building_id: str, thermal_model_id: str, co
     if conn.execute("SELECT 1 FROM twin.model_pairing WHERE thermal_model_id = %s AND control_model_id = %s",
                     (thermal_model_id, control_model_id)).fetchone():
         raise ApiError("CONFLICT", f"These models are already paired (pairing {pid})")
-    protocol = (registry.get(conn, SERVICE, control_model_id)["metrics"] or {}).get("protocol", "m2")
+    protocol = control_protocol(registry.get(conn, SERVICE, control_model_id))
     conn.execute("""INSERT INTO twin.model_pairing (id, building_id, thermal_model_id, control_model_id, status, protocol,
                                                     checks, note, created_by)
                     VALUES (%s, %s, %s, %s, 'DRAFT', %s, %s, %s, %s)""",
@@ -242,6 +257,9 @@ def retire(conn: psycopg.Connection, pid: str) -> dict[str, Any]:
 
 def compose_scope(building_id: str, tbundle: dict[str, Any], cbundle: dict[str, Any], protocol: str) -> dict[str, Any]:
     """Supported zones and actions, excluded zones with reasons, and energy availability."""
+    if protocol not in APPROVED_CONTROL_PROTOCOLS:
+        raise ApiError("VALIDATION_FAILED", f"Controller protocol '{protocol}' is not approved for pairings "
+                                            f"(approved: {', '.join(APPROVED_CONTROL_PROTOCOLS)})")
     policy = POLICY.get(building_id, {"setpoint": "unsupported", "notes": []})
     zones: dict[str, Any] = {}
     excluded: dict[str, str] = {}
