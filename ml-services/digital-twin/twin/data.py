@@ -180,6 +180,41 @@ def load(conn: psycopg.Connection, info: BuildingInfo, start: pd.Timestamp, end:
     return Loaded(grid, weather, zones, filtered)
 
 
+def meter(conn: psycopg.Connection, info: BuildingInfo, grid: pd.DatetimeIndex) -> tuple[np.ndarray | None, str | None]:
+    """Signed building HVAC meter on the grid (heating > 0, cooling < 0) for the R2 meter mode and
+    direction checks: `hvac_power` where it exists, otherwise `heating_power` - `cooling_power`. Quality
+    0-1 only, plausible hvac_power range; a step needs every point of a type. Never beyond the grid."""
+    if not len(grid):
+        return None, None
+    with conn.cursor(row_factory=tuple_row) as cur:
+        cur.execute("""SELECT p.id, p.point_type, o.ts, o.value FROM ts.observation o JOIN core.point p ON p.id = o.point_id
+                        WHERE p.building_id = %s AND p.zone_id IS NULL
+                          AND p.point_type IN ('hvac_power', 'heating_power', 'cooling_power')
+                          AND o.quality IN (0, 1) AND o.ts >= %s AND o.ts <= %s""",
+                    (info.building_id, grid[0].to_pydatetime(), grid[-1].to_pydatetime()))
+        raw = pd.DataFrame(cur.fetchall(), columns=["id", "point_type", "ts", "value"])
+    if raw.empty:
+        return None, None
+    raw["ts"] = pd.to_datetime(raw["ts"], utc=True)
+    raw["value"] = raw["value"].astype(float)
+    lo, hi = PLAUSIBLE["hvac_power"]
+    raw = raw[(raw["value"] >= lo) & (raw["value"] <= hi)]
+
+    def series(t: str) -> pd.Series | None:
+        g = raw[raw["point_type"] == t]
+        if g.empty:
+            return None
+        n = g["id"].nunique()
+        s = g.groupby("ts")["value"]
+        return s.mean().where(s.count() >= n).reindex(grid)
+    if (h := series("hvac_power")) is not None:
+        return h.to_numpy(float), "hvac_power"
+    heat, cool = series("heating_power"), series("cooling_power")
+    if heat is None or cool is None:
+        return None, None
+    return (heat - cool).to_numpy(float), "heating_power - cooling_power"
+
+
 def filter_report(conn: psycopg.Connection, info: BuildingInfo) -> list[dict[str, Any]]:
     """Rows dropped per point type, reason and split, over the building's whole dataset (documentation)."""
     out: list[dict[str, Any]] = []

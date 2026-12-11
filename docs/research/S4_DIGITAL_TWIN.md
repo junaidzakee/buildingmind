@@ -1308,3 +1308,62 @@ better):
 
 **Heating/cooling direction accuracy against the meter is circular** for this candidate: its mode is the
 meter's recent sign. It is reported only next to the meter-persistence baseline.
+
+**R2 outcome (2026-12-11, training-year cross-validation; `eval-cv --r2`): not adopted in any building.**
+
+Change relative to M2.1 refit; negative is better.
+
+| Rule | DFAB (7 zones) | SolAce (2) | UMAR (3) |
+|---|---|---|---|
+| 1. V1, average [95 % interval] | −0.6 % [−3.4, +2.6] | +0.7 % [−1.0, +2.2] | −1.8 % [−3.8, −0.2] |
+| 1. V1, A→B / B→A | −0.3 % / −0.9 % | +0.5 % / +0.9 % | −2.8 % / −0.8 % |
+| 2. Zones improving in both directions | 2 of 7 | 0 of 2 | 2 of 3 |
+| 3. Closed-loop criterion, average [95 % interval] | +0.4 % [+0.3, +0.5] | 0.0 % [−0.1, 0.0] | −0.1 % [−0.3, +0.1] |
+| 4. Plausible in both directions | yes | no (A→B: living's relaxation on its bound; office without gain, as for M2.1 refit) | yes |
+| **Decision** | **fail** (rules 1, 2) | **fail** (rules 1, 2, 4) | **fail** (rule 1: −1.8 % does not reach −2 %) |
+
+**Consequences:**
+- No R2 candidate was trained.
+- No validation confirmation or test scoring took place.
+- No model row was created.
+- The thresholds were not revisited after the result.
+- UMAR's near miss is recorded as such; it is not grounds to relax rule 1.
+
+**Where the meter mode helps and where it hurts** (V1 against M2.1 refit, mean over directions and zones):
+- **Runs where the clear meter mode disagrees with the switch-over** (about 5 % of runs):
+  - UMAR −22.5 % and SolAce −6.2 %;
+  - DFAB +5.1 %, where valves follow the switch-over more closely than the building meter's previous day.
+- **Runs where they agree** (≈ 80 %): DFAB +1.3 %, SolAce −0.4 %, UMAR −2.2 %. These come from refitted parameters, since the mode is unchanged there.
+- **Ambiguous runs** (≈ 12–15 %): DFAB −4.7 %, SolAce +3.2 %, UMAR +3.5 %.
+- **By season, V1:**
+  - autumn (SON): DFAB −4.3 %, SolAce −0.6 %, UMAR −4.7 %;
+  - spring (MAM): +0.2 %, +0.8 %, +1.8 %;
+  - winter (DJF): +1.8 %, +1.1 %, −6.9 %;
+  - summer (JJA): +4.2 %, +1.9 %, +0.8 %.
+  
+  So there are winter and summer regressions in DFAB and SolAce.
+- **24-h temperature** on runs where the meter disagrees with the switch-over is 5–7 % worse in DFAB and
+  UMAR. That is consistent with the unchanged thermal model, whose valve heat keeps the running-mean sign
+  (13.10, design).
+- **DFAB 24-h energy and peak** from simulated valves: +1.6 % and +1.6 % against M2.1 refit; both remain
+  far worse than yesterday's measured values.
+
+**Heating/cooling direction accuracy** (share of steps with |meter| ≥ 0.5 kW whose mode matches the
+meter sign; mean over zones and directions):
+
+| | Spring, switch-over | Spring, meter mode | Autumn, switch-over | Autumn, meter mode |
+|---|---|---|---|---|
+| DFAB | 90.4 % | 98.7 % | 93.5 % | 97.9 % |
+| SolAce | 93.9 % | 98.1 % | 92.7 % | 97.0 % |
+| UMAR | 98.8 % | 99.3 % | 97.1 % | 99.0 % |
+
+The meter-mode figures are circular (the mode is the meter's recent sign) and equal the meter-persistence
+baseline. Better mode agreement did not turn into better valve or temperature prediction, which is what
+adoption requires.
+
+**Reading of the result:**
+- The switch-over mode is wrong mainly near the changeover, where the frozen thermal model gives the
+  valve almost no heat effect. Correcting the mode there changes little.
+- The meter's 24-h lag and the building-wide meter are imperfect stand-ins for each zone's mode.
+- The larger valve errors identified in R1, such as valves opened on days the real valve stayed shut,
+  are not addressed by the mode.

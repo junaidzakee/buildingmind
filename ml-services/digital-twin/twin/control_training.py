@@ -31,6 +31,14 @@ Result types are kept apart in names and reports:
 - extrapolated: what-if interventions (`*_whatif_*`) with no ground truth: only their direction is
   checked; their size is a model extrapolation, never an accuracy;
 - synthetic: the test suite's simulated buildings (never stored as results).
+
+Remediation R2 (config 'protocol': 'm2.2', 'mode_source': 'meter', 'base_control_model_id': a frozen
+m2.1 control model; research doc 13.10, fixed before any R2 fit): each zone keeps the base model's
+structure and is refitted on train with its mode from the building meter (control.meter_mode). Nothing is
+selected on validation: adoption is decided beforehand by training-year cross-validation (twin.evaluation),
+and validation is scored once as a confirmation (frozen base controller on the same runs, rule fixed in
+advance); a candidate that fails it is saved RETIRED and must not be test-scored. The power model is the
+base model's structure refitted on train. The base model is read only (SHA-256 checked) and never changed.
 """
 
 from __future__ import annotations
@@ -47,7 +55,7 @@ import pandas as pd
 from bm_common import db, registry, validation
 from bm_common.problems import ApiError
 from twin import SERVICE, control, rc
-from twin.data import LOOKBACK, Loaded, building_info, load, window
+from twin.data import LOOKBACK, Loaded, building_info, load, meter, window
 
 log = logging.getLogger("bm.twin.control")
 KIND = "control"
@@ -57,7 +65,10 @@ MIN_FIT_RUNS = 20
 FIT_STRIDE = 48                    # 24-h fitting runs every 12 h (replay of 72 h warm-up + 24 h per run)
 PARSIMONY = 0.02
 SELECTION_CRITERION = "mean validation RMSE of closed-loop air temperature at 1h, 6h and 24h"
-PROTOCOLS = ("m2.1", "m2")
+PROTOCOLS = ("m2.1", "m2", "m2.2")
+MODE_SOURCES = ("meter",)
+R2_V1_GAIN = 0.02              # m2.2 R2 validation confirmation: V1 >= 2 % lower than the base (mean and >= 2/3 of zones)
+R2_T_TOLERANCE = 0.02          # ... and closed-loop criterion <= 2 % higher
 LAG_VALVE_GAIN = 0.02          # m2.1: lag variant must cut validation valve-replay RMSE by >= 2 %
 LAG_T_TOLERANCE = 0.02         # m2.1: ... while its closed-loop criterion is at most 2 % worse
 LAG_CRITERION = ("valve lag selected if plausible, validation valve-replay RMSE >= 2 % lower and closed-loop "
@@ -90,14 +101,26 @@ def spec(payload: Any) -> dict[str, Any]:
     thermal_id = config.get("thermal_model_id")
     if thermal_id is not None and (not isinstance(thermal_id, str) or not thermal_id):
         errors.append({"field": "config.thermal_model_id", "message": "string (default: the building's ACTIVE thermal model)"})
+    allowed = ["structures", "thermal_model_id", "protocol", "base_control_model_id", "mode_source"]
     for key in config:
-        if key not in ("structures", "thermal_model_id", "protocol"):
-            errors.append({"field": f"config.{key}", "message": "unknown; allowed: ['structures', 'thermal_model_id', 'protocol']"})
+        if key not in allowed:
+            errors.append({"field": f"config.{key}", "message": f"unknown; allowed: {allowed}"})
+    base_id, mode_source = config.get("base_control_model_id"), config.get("mode_source")
+    if protocol == "m2.2":
+        if not isinstance(base_id, str) or not base_id:
+            errors.append({"field": "config.base_control_model_id", "message": "required for m2.2: the frozen m2.1 control model"})
+        if mode_source not in MODE_SOURCES:
+            errors.append({"field": "config.mode_source", "message": f"required for m2.2: one of {list(MODE_SOURCES)}"})
+    elif base_id is not None or mode_source is not None:
+        errors.append({"field": "config", "message": "base_control_model_id and mode_source are for protocol m2.2 only"})
     if payload.get("split") not in (None, "default"):
         errors.append({"field": "split", "message": "training always fits on train and selects on validation; omit or 'default'"})
     validation.raise_if(errors, "Invalid training request")
-    return {"building_id": building_id, "algorithm": ALGORITHM, "structures": list(structures),
-            "thermal_model_id": thermal_id, "protocol": protocol}
+    out = {"building_id": building_id, "algorithm": ALGORITHM, "structures": list(structures),
+           "thermal_model_id": thermal_id, "protocol": protocol}
+    if protocol == "m2.2":
+        out.update({"base_control_model_id": base_id, "mode_source": mode_source})
+    return out
 
 
 def thermal_row(conn, building_id: str, thermal_id: str | None) -> dict[str, Any]:
@@ -160,7 +183,7 @@ def whatif_zone(frame: pd.DataFrame, rows: np.ndarray, tpart: dict[str, Any], ct
     r = control.runs(frame, rows, 96, rc.EVAL_STRIDE, kind)
     if not len(r):
         return {}
-    m0 = control.mode(kind, p, r.seg.Trm[:, 0])
+    m0 = control.run_mode(kind, p, r, ctrl)[:, 0]
     base_T, base_u = control.closed_loop(st, p, kind, ctrl, r)
     heat = lambda u: np.abs(u * (p["c"] + p["d"] * r.seg.Trm)).sum(axis=1)
     base_heat = heat(base_u)
@@ -249,7 +272,7 @@ def score_power(loaded: Loaded, rows: np.ndarray, tbundle: dict[str, Any], power
             tp = tbundle["zones"][z]
             kw: dict[str, Any] = {}
             if case == "setpoint_1k":       # each zone 1 K towards less HVAC in its own mode at the run start
-                kw = {"sp_delta": -control.mode(tp["kind"], tp["params"], runs[z].seg.Trm[:, 0])}
+                kw = {"sp_delta": -control.run_mode(tp["kind"], tp["params"], runs[z], ctrls[z])[:, 0]}
             elif case == "reduce_half":
                 kw = {"u_scale": 0.5}
             elif case == "off":
@@ -320,10 +343,172 @@ def model_version() -> str:
     return f"pi-{datetime.now(timezone.utc):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}"
 
 
+def with_meter_mode(frames: dict[str, pd.DataFrame], net: np.ndarray) -> dict[str, pd.DataFrame]:
+    """Zone frames with the R2 meter mode column 'Mm' (from steps strictly before each row)."""
+    mm = control.meter_mode(net)
+    for f in frames.values():
+        f["Mm"] = mm
+    return frames
+
+
+def base_model(conn, building_id: str, model_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    row = registry.get(conn, SERVICE, model_id)
+    m = row["metrics"] or {}
+    if m.get("kind") != KIND or row["building_id"] != building_id or m.get("protocol") != "m2.1":
+        raise ApiError("VALIDATION_FAILED", f"model {model_id} is not an m2.1 control model of '{building_id}'")
+    if row["status"] not in ("READY", "ACTIVE"):
+        raise ApiError("CONFLICT", f"base control model {model_id} is {row['status']}")
+    return row, registry.load(row)
+
+
+def fit_power_fixed(loaded: Loaded, train: np.ndarray, tbundle: dict[str, Any], base: dict[str, Any]) -> dict[str, Any] | None:
+    """m2.2: the base model's power structure and zones, refitted on train (no selection)."""
+    if not base or "hvac_power" not in loaded.weather:
+        return None
+    zones, structure = base["zones"], base["structure"]
+    P = loaded.weather["hvac_power"].to_numpy(float)
+    q = zone_q(loaded, tbundle, zones)
+    X = weather_x(loaded)
+    ok = train & np.isfinite(P) & np.isfinite(q).all(axis=1) & np.isfinite(X).all(axis=1)
+    if ok.sum() < 96 * MIN_FIT_RUNS:
+        return None
+    fit = control.fit_power(q[ok], P[ok], structure)
+    return {"zones": zones, "fits": {structure: fit}, "weather_linear": control.fit_weather_power(X[ok], P[ok]),
+            "train_steps": float(ok.sum()), "structure": structure,
+            "selection": {"rule": "structure held at the base m2.1 model (no selection)", "zero_valve_kw": {structure: control.zero_valve_kw(fit)}}}
+
+
+def confirmation(zones: dict[str, Any]) -> dict[str, Any]:
+    """m2.2 R2 validation confirmation (research doc 13.10 rule 5; point values): building-mean valve
+    replay RMSE at least R2_V1_GAIN below the frozen base's and in at least 2/3 of zones, closed-loop
+    criterion at most R2_T_TOLERANCE above."""
+    v1, crit, zrel = {}, {}, {}
+    for z, p in zones.items():
+        sc, st = p["validation"], p["structure"]
+        c, b = sc["valve"].get(st, {}).get("rmse"), sc["valve"].get("m21", {}).get("rmse")
+        tc = [sc[h].get(f"cl_{st}", {}).get("rmse") for h in rc.HORIZONS]
+        tb = [sc[h].get("cl_m21", {}).get("rmse") for h in rc.HORIZONS]
+        if None in (c, b) or None in tc or None in tb:
+            continue
+        v1[z], crit[z] = (c, b), (float(np.mean(tc)), float(np.mean(tb)))
+        zrel[z] = c / b - 1.0
+    if not v1:
+        return {"passed": False, "reason": "no zone with complete validation scores"}
+    cand, base = float(np.mean([x[0] for x in v1.values()])), float(np.mean([x[1] for x in v1.values()]))
+    tc, tb = float(np.mean([x[0] for x in crit.values()])), float(np.mean([x[1] for x in crit.values()]))
+    share = float(np.mean([r <= -R2_V1_GAIN for r in zrel.values()]))
+    checks = {"v1_mean": cand <= base * (1 - R2_V1_GAIN), "v1_zone_share": share >= 2 / 3 - 1e-9,
+              "closed_loop_criterion": tc <= tb * (1 + R2_T_TOLERANCE),
+              "plausible": all(p["plausibility"]["plausible"] for p in zones.values())}
+    return {"passed": all(checks.values()), "checks": checks, "v1_rmse": {"candidate": cand, "base": base},
+            "v1_rel": cand / base - 1.0, "v1_zone_rel": zrel, "v1_zone_share_improved": share,
+            "closed_loop_criterion": {"candidate": tc, "base": tb}, "closed_loop_rel": tc / tb - 1.0,
+            "rule": "research doc 13.10 rule 5 (fixed before fitting)"}
+
+
+def train_m22(s: dict[str, Any], job_id: str | None, report) -> dict[str, Any]:
+    """Remediation R2 candidate: the base m2.1 structures refitted on train with the meter mode."""
+    from twin import training
+    started = time.time()
+    with db.connect() as conn:
+        info = building_info(conn, s["building_id"])
+        brow, base = base_model(conn, s["building_id"], s["base_control_model_id"])
+        if s["thermal_model_id"] not in (None, base["thermal_model_id"]):
+            raise ApiError("VALIDATION_FAILED", "m2.2 keeps the base model's thermal model")
+        trow = registry.get(conn, SERVICE, base["thermal_model_id"])
+        tbundle = registry.load(trow)
+        tr_start, tr_end = window(info.split, "train")
+        va_start, va_end = window(info.split, "validation")
+        loaded = load(conn, info, tr_start - LOOKBACK, va_end)
+        net, source = meter(conn, info, loaded.grid)
+    if net is None:
+        raise ApiError("VALIDATION_FAILED", f"'{s['building_id']}' has no building HVAC meter for the meter mode")
+    report(0.1, "loaded")
+    train_rows, val_rows = training.mask(loaded.grid, tr_start, tr_end), training.mask(loaded.grid, va_start, va_end)
+    frames = with_meter_mode({z: rc.zone_frame(loaded.weather, loaded.zones[z]) for z in base["zones"] if z in loaded.zones}, net)
+    mm = frames[next(iter(frames))]["Mm"].to_numpy() if frames else np.zeros(0)
+    zones: dict[str, Any] = {}
+    skipped: dict[str, str] = dict(base.get("skipped", {}))
+    for i, (z, bp) in enumerate(sorted(base["zones"].items()), 1):
+        if z not in frames:
+            skipped[z] = "no data"
+            continue
+        tp = tbundle["zones"][z]
+        kind, p, st = tp["kind"], tp["params"], bp["structure"]
+        fit_runs = control.runs(frames[z], train_rows, rc.FIT_H, FIT_STRIDE, kind)
+        if len(fit_runs) < MIN_FIT_RUNS:
+            skipped[z] = f"only {len(fit_runs)} complete 24-h training runs with setpoints (need {MIN_FIT_RUNS})"
+            continue
+        f = control.fit(st, "setpoint", kind, p, fit_runs, meter_mode=True)
+        check = control.plausibility(st, kind, tp["structure"], p, f["params"], f["at_bounds"])
+        ref = control.fit(st, "constant_ref", kind, p, fit_runs, meter_mode=True)
+        sp_median = float(np.nanmedian(frames[z].loc[train_rows, "sp"]))
+        val_scores = score_zone(frames[z], val_rows, tp, {st: f["params"], "m21": bp["controller"],
+                                                          "constant_ref": ref["params"]}, sp_median)
+        v = val_scores["valve"]
+        zones[z] = {"kind": kind, "thermal_structure": tp["structure"], "structure": st, "controller": f["params"],
+                    "constant_ref": ref["params"], "fits": {st: f}, "plausibility": check, "checks": {st: check},
+                    "selection": {"rule": "structure held at the base m2.1 model; parameters refitted on train with the meter mode"},
+                    "mode_source": "meter", "base_controller": bp["controller"], "base_structure": bp["structure"],
+                    "setpoint_median_degc": sp_median,
+                    "setpoint_evidence": control.evidence(v.get(f"{st}_departure", {}), v.get("constant_ref_departure", {})),
+                    "validation": val_scores, "whatif": whatif_zone(frames[z], val_rows, tp, f["params"]),
+                    "train_runs": len(fit_runs), "switch_over_trm_degc": control.switch_over(kind, p)}
+        report(0.1 + 0.7 * i / len(base["zones"]), f"zone {z}")
+    if not zones:
+        raise ApiError("VALIDATION_FAILED", f"No zone of '{s['building_id']}' could get a controller: {skipped}")
+    ctrls = {z: p["controller"] for z, p in zones.items()}
+    power = fit_power_fixed(loaded, train_rows, tbundle, base.get("power"))
+    power_val = None
+    if power:
+        power_val = score_power(loaded, val_rows, tbundle, power, ctrls, frames, whatif=True)
+        comp = score_power(loaded, val_rows, tbundle, power, {z: p["base_controller"] for z, p in zones.items()}, frames)
+        power_val["energy"]["model_closed_loop_m21"] = comp.get("energy", {}).get("model_closed_loop", {})
+        power["validation"] = power_val
+    conf = confirmation(zones)
+    metrics = summarise(zones, power_val, "val")
+    metrics.update({"kind": KIND, "protocol": "m2.2", "mode_source": "meter", "base_control_model_id": brow["model_id"],
+                    "thermal_model_id": trow["model_id"], "zones": float(len(zones)), "zones_skipped": float(len(skipped)),
+                    "zones_plausible": float(sum(p["plausibility"]["plausible"] for p in zones.values())),
+                    "energy_basis": "HVAC_THERMAL" if power else "UNAVAILABLE", "meter_source": source,
+                    "train_meter_mode_clear_share": float(np.mean(mm[train_rows] != 0)),
+                    "val_meter_mode_clear_share": float(np.mean(mm[val_rows] != 0)),
+                    "val_r2_confirmation_passed": float(conf["passed"]), "val_r2_v1_rel": conf.get("v1_rel"),
+                    "val_r2_closed_loop_rel": conf.get("closed_loop_rel"),
+                    "train_seconds": round(time.time() - started, 1)})
+    for z, p in zones.items():
+        metrics[f"{z}_structure_{p['structure']}"] = 1.0
+        metrics[f"{z}_setpoint_evidence_{p['setpoint_evidence']}"] = 1.0
+    version = model_version()
+    bundle = {"kind": KIND, "version": version, "building_id": s["building_id"], "thermal_model_id": trow["model_id"],
+              "thermal_version": trow["version"], "split": info.split, "spec": s, "zones": zones, "skipped": skipped,
+              "power": power, "base_control_model": {"id": brow["model_id"], "version": brow["version"],
+                                                     "sha256": brow["artefact_sha256"]},
+              "meter": {"source": source, "window_steps": control.METER_MODE_WINDOW, "min_steps": control.METER_MODE_MIN_STEPS,
+                        "min_kw": control.METER_MODE_MIN_KW, "dominance": control.METER_MODE_DOMINANCE},
+              "confirmation": conf,
+              "result_types": {"measured": "sensor and meter data", "fitted": "model output scored against measured data",
+                               "extrapolated": "what-if interventions without ground truth (direction checked only)"}}
+    with db.connect() as conn:
+        row = registry.save(conn, SERVICE, bundle, building_id=s["building_id"], dataset_id=info.dataset_id,
+                            algorithm=ALGORITHM, name=f"{s['building_id']}-twin-control", version=version,
+                            feature_set=FEATURE_SET, metrics=registry.clean(metrics),
+                            config={"thermal_model_id": trow["model_id"], "protocol": "m2.2", "mode_source": "meter",
+                                    "base_control_model_id": brow["model_id"]},
+                            split="validation", job_id=job_id)
+        if not conf["passed"]:
+            conn.execute("UPDATE ml.model SET status = 'RETIRED' WHERE id = %s", (row["model_id"],))
+            row = registry.get(conn, SERVICE, row["model_id"])
+    log.info("m2.2 R2 control %s for %s: confirmation %s", version, s["building_id"], conf["passed"])
+    return registry.summary(row)
+
+
 def train(payload: dict[str, Any], job_id: str | None = None, progress=None) -> dict[str, Any]:
     from twin import training
     s = spec(payload)
     report = progress or (lambda f, m: None)
+    if s["protocol"] == "m2.2":
+        return train_m22(s, job_id, report)
     started = time.time()
     with db.connect() as conn:
         info = building_info(conn, s["building_id"])
@@ -478,6 +663,8 @@ def summarise(zones: dict[str, Any], power: dict[str, Any] | None, prefix: str) 
                      ("open_loop", "open_loop"), ("persistence", "persistence")]
             if inst:
                 pairs.append(("closed_loop_instant", f"cl_{inst}"))
+            if "cl_m21" in res:                           # m2.2: frozen base controller on the same runs
+                pairs.append(("closed_loop_m21", "cl_m21"))
             for name, key in pairs:
                 e = res.get(key, {})
                 for k in ("mae", "rmse"):
@@ -489,6 +676,8 @@ def summarise(zones: dict[str, Any], power: dict[str, Any] | None, prefix: str) 
                   ("controller_departure", f"{sel}_departure"), ("constant_ref_departure", "constant_ref_departure")]
         if inst:
             vpairs.append(("controller_instant", inst))
+        if "m21" in v:
+            vpairs.append(("m21", "m21"))
         for name, key in vpairs:
             e = v.get(key, {})
             if "rmse" in e:
@@ -529,7 +718,8 @@ def summarise(zones: dict[str, Any], power: dict[str, Any] | None, prefix: str) 
         out[f"{prefix}_energy_runs_24h"] = en.get("runs", 0.0)
         if "meter_mean_kwh" in en:
             out[f"{prefix}_energy_meter_mean_kwh_24h"] = en["meter_mean_kwh"]
-        for name in ("model_measured_valves", "model_closed_loop", "persistence_yesterday", "weather_linear"):
+        for name in ("model_measured_valves", "model_closed_loop", "model_closed_loop_m21", "persistence_yesterday",
+                     "weather_linear"):
             e = en.get(name, {})
             for k in ("mae", "rmse", "bias"):
                 if k in e:
@@ -551,11 +741,17 @@ def evaluate_locked(conn, row: dict[str, Any], name: str) -> dict[str, Any]:
     loaded = load(conn, info, start - LOOKBACK, end)
     rows = training.mask(loaded.grid, start, end)
     frames = {z: rc.zone_frame(loaded.weather, loaded.zones[z]) for z in tbundle["zones"] if z in loaded.zones}
+    m22 = bundle["spec"].get("protocol") == "m2.2"
+    if m22:                                              # R2: meter mode from steps strictly before each row
+        net, _ = meter(conn, info, loaded.grid)
+        frames = with_meter_mode(frames, net if net is not None else np.full(len(loaded.grid), np.nan))
     zones = {}
     for z, p in bundle["zones"].items():
         if z not in frames:
             continue
         ctrls_z = {p["structure"]: p["controller"], "constant_ref": p["constant_ref"]}
+        if m22:                                          # frozen base controller on the same runs (comparator)
+            ctrls_z["m21"] = p["base_controller"]
         inst = p.get("instant_structure")
         if inst and inst != p["structure"]:                # m2.1: instant controller scored for comparison only
             ctrls_z[inst] = p["fits"][inst]["params"]
@@ -563,7 +759,12 @@ def evaluate_locked(conn, row: dict[str, Any], name: str) -> dict[str, Any]:
         zones[z] = {**p, name: sc}
     ctrls = {z: p["controller"] for z, p in bundle["zones"].items()}
     power = score_power(loaded, rows, tbundle, bundle["power"], ctrls, frames) if bundle["power"] else None
+    if power and m22:
+        comp = score_power(loaded, rows, tbundle, bundle["power"], {z: p["base_controller"] for z, p in bundle["zones"].items()}, frames)
+        power["energy"]["model_closed_loop_m21"] = comp.get("energy", {}).get("model_closed_loop", {})
     out = summarise(zones, power, name)
+    if m22:
+        out[f"{name}_meter_mode_clear_share"] = float(np.mean(frames[next(iter(frames))]["Mm"].to_numpy()[rows] != 0))
     for z, p in zones.items():
         v = p[name]["valve"]
         out[f"{z}_{name}_setpoint_evidence_{control.evidence(v.get(p['structure'] + '_departure', {}), v.get('constant_ref_departure', {}))}"] = 1.0
