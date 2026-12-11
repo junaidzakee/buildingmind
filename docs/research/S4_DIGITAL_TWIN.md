@@ -1472,3 +1472,39 @@ If a building fails any rule, the candidate is rejected for that building.
 - The code refuses a gated controller in any closed-loop run with an intervention (setpoint shift,
   valve scaling or valve off).
 - Observational prediction errors say nothing about intervention accuracy.
+
+**R3 outcome (2026-12-11, training-year cross-validation; `eval-cv --r3`, commit `02ead7b`; rerun identical):**
+only candidate B passes, and only in DFAB.
+
+Change in V1 relative to M2.1 refit; negative is better.
+
+| | DFAB A | DFAB B | SolAce A | SolAce B | UMAR A | UMAR B |
+|---|---|---|---|---|---|---|
+| 1. V1 average [95 % interval] | −10.5 % [−16.8, −4.2] | −8.5 % [−14.7, −2.4] | −10.8 % [−17.5, −3.3] | −10.7 % [−17.4, −3.2] | −5.5 % [−8.8, −2.4] | −4.4 % [−7.9, −1.2] |
+| 2. A→B / B→A | −2.5 / −18.6 | −2.8 / −14.2 | **+0.2** / −21.9 | **0.0** / −21.4 | −0.2 / −10.8 | −0.3 / −8.5 |
+| 4. Zones improving in both directions | **4/7** | 5/7 | **0/2** | **0/2** | **1/3** | 3/3 |
+| 5. Operating days, average (A→B / B→A) | **+3.4** (+2.6 / +4.3) | +1.6 (+1.7 / +1.5) | −0.4 | −0.6 | −0.3 | 0.0 |
+| 6. Worst season | DJF +0.9 | DJF +0.1 | MAM +1.2 | MAM +1.1 | DJF −1.0 | DJF +0.1 |
+| 7. Closed-loop criterion, average (A→B / B→A) | +0.4 | +0.2 | +0.1 | +0.1 | +1.5 (+0.5 / **+2.4**) | +1.1 (+0.2 / **+2.0**, just above the limit) |
+| 8. False openings on shut days (M2.1 → candidate) | 43.5 → 14.5 % | 43.5 → 25.3 % | 83.4 → 24.5 % | 83.4 → 31.1 % | 86.7 → 38.9 % | 86.7 → 54.6 % |
+| **Decision** | fail (4, 5) | **pass** | fail (2, 4) | fail (2, 4) | fail (4, 7) | fail (7) |
+
+Bold values are the ones that break a rule.
+
+**Reading of the result:**
+- The gate removes a large share of false openings in every building. It also improves V1 against
+  persistence by 12–25 %.
+- **Its benefit depends strongly on the year scored.** In SolAce it changes almost nothing when year 2
+  is scored, because the gate fires on only 1–2 % of runs there. In DFAB and UMAR the gain is mostly in
+  the B→A direction.
+- **UMAR B** fails only the closed-loop temperature limit in one direction (+2.0 %, just above the
+  +2 % limit).
+- **DFAB B, which passes, has these weaknesses:**
+  - one direction improves by only −2.8 %;
+  - zones 476 and 573 get slightly worse in that direction;
+  - V1 on operating days is +1.6 %;
+  - closed-loop energy and peak, reported only, are +1.6 % and +1.5 % against M2.1;
+  - 21–46 % of gated runs are not fully shut days.
+
+No R3 model was trained or frozen. No validation or test data was read. The thresholds were not
+changed. A validation stage for DFAB candidate B needs separate approval.
