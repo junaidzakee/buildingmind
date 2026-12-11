@@ -53,6 +53,13 @@ mean signed meter power over the 96 steps strictly before t, if it is clear (at 
 (ambiguous: near zero, conflicting or missing) the switch-over mode is used per step, as before. Mixed
 valves only. The frozen thermal model (valve heat c + d Trm) is not changed. Controllers without the flag
 behave exactly as before.
+
+Remediation R3 (research doc 13.11): a controller with `closure_gate` = 1 (candidate A) or 2 (candidate
+B) is an unfitted M2.1 controller whose valve is held at zero over a run when the zone valve was closed
+over the whole previous 24 h (A), and the building meter was also quiet (B). The gate reads only data
+before the run start, from the frame columns 'Gv' and 'Gm'. It is for historical forecasting only:
+closed_loop refuses a gated controller in any what-if run. It is a forecasting heuristic, not a
+plant-availability model.
 """
 
 from __future__ import annotations
@@ -84,6 +91,9 @@ METER_MODE_WINDOW = 96              # R2: steps strictly before the run start (2
 METER_MODE_MIN_STEPS = 48
 METER_MODE_MIN_KW = 0.1
 METER_MODE_DOMINANCE = 0.8
+GATE_WINDOW = 96                    # R3 closure gate (research doc 13.11): steps strictly before the run start
+GATE_CLOSED = 0.01                  # valve readings below this count as closed (evaluation.CLOSED)
+GATE_CANDIDATES = {1.0: "A", 2.0: "B"}   # controller flag 'closure_gate': A valve history; B valve history and quiet meter
 
 
 def base(structure: str) -> str:
@@ -123,6 +133,8 @@ class Runs:
     spw: np.ndarray      # [S, WARMUP]
     Tr: np.ndarray       # [S, H] measured T at step k (gaps up to 2 h carried)
     mm: np.ndarray | None = None   # [S] R2 meter mode at the start (+1, -1; 0 ambiguous); None: no meter
+    vc: np.ndarray | None = None   # [S] R3: zone valve closed over the whole previous 24 h (complete history)
+    mq: np.ndarray | None = None   # [S] R3: building meter quiet over the previous 24 h
 
     def __len__(self) -> int:
         return len(self.seg)
@@ -132,7 +144,8 @@ def subset(runs: Runs, keep: np.ndarray) -> Runs:
     s = runs.seg
     seg = rc.Segments(s.starts[keep], s.T0[keep], s.Tw[keep], s.uw[keep], s.Trmw[keep], s.To[keep], s.I[keep],
                       s.u[keep], s.Trm[keep], s.Y[keep])
-    return Runs(seg, runs.sp[keep], runs.spw[keep], runs.Tr[keep], None if runs.mm is None else runs.mm[keep])
+    pick = lambda a: None if a is None else a[keep]
+    return Runs(seg, runs.sp[keep], runs.spw[keep], runs.Tr[keep], pick(runs.mm), pick(runs.vc), pick(runs.mq))
 
 
 def runs(frame: pd.DataFrame, rows: np.ndarray, H: int, stride: int, kind: str) -> Runs:
@@ -150,8 +163,8 @@ def runs(frame: pd.DataFrame, rows: np.ndarray, H: int, stride: int, kind: str) 
     warm_sp = sliding_window_view(sp, W)[seg.starts - W]
     run_T = sliding_window_view(tff, H)[seg.starts]
     keep = np.isfinite(run_sp).all(axis=1) & np.isfinite(warm_sp).all(axis=1) & np.isfinite(run_T).all(axis=1)
-    mm = frame["Mm"].to_numpy(float)[seg.starts] if "Mm" in frame else None
-    return subset(Runs(seg, run_sp, warm_sp, run_T, mm), keep)
+    col = lambda c, t: frame[c].to_numpy(t)[seg.starts] if c in frame else None
+    return subset(Runs(seg, run_sp, warm_sp, run_T, col("Mm", float), col("Gv", bool), col("Gm", bool)), keep)
 
 
 def meter_mode(net: np.ndarray) -> np.ndarray:
@@ -168,6 +181,51 @@ def meter_mode(net: np.ndarray) -> np.ndarray:
         dom = np.maximum(pos, neg) / (pos + neg)
     clear = (n >= METER_MODE_MIN_STEPS) & (np.abs(mean) >= METER_MODE_MIN_KW) & (dom >= METER_MODE_DOMINANCE)
     return np.where(clear, np.sign(mean), 0.0)
+
+
+def valve_closed_history(u: np.ndarray) -> np.ndarray:
+    """R3 condition VC at each step t: all GATE_WINDOW valve readings strictly before t are present and
+    below GATE_CLOSED. Incomplete history (missing readings, or fewer than GATE_WINDOW earlier steps):
+    False. Uses nothing at or after t."""
+    x = pd.Series(np.asarray(u, dtype=float))
+    W = GATE_WINDOW
+    n = x.notna().astype(float).rolling(W, min_periods=W).sum().shift(1).to_numpy()
+    hi = x.rolling(W, min_periods=1).max().shift(1).to_numpy()
+    with np.errstate(invalid="ignore"):
+        return (n == W) & (hi < GATE_CLOSED)
+
+
+def valve_history_complete(u: np.ndarray) -> np.ndarray:
+    """All GATE_WINDOW readings strictly before t are present (for reporting missing history)."""
+    x = pd.Series(np.asarray(u, dtype=float))
+    n = x.notna().astype(float).rolling(GATE_WINDOW, min_periods=GATE_WINDOW).sum().shift(1).to_numpy()
+    return n == GATE_WINDOW
+
+
+def meter_quiet(net: np.ndarray | None, size: int) -> np.ndarray:
+    """R3 condition MQ at each step t: at least METER_MODE_MIN_STEPS meter readings in the GATE_WINDOW
+    steps strictly before t and |mean| below METER_MODE_MIN_KW (R2 constants). No meter or too few
+    readings: False. Uses nothing at or after t."""
+    if net is None:
+        return np.zeros(size, bool)
+    x = pd.Series(np.asarray(net, dtype=float))
+    W = GATE_WINDOW
+    n = x.notna().astype(float).rolling(W, min_periods=1).sum().shift(1).to_numpy()
+    s = x.fillna(0.0).rolling(W, min_periods=1).sum().shift(1).to_numpy()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return (n >= METER_MODE_MIN_STEPS) & (np.abs(s / n) < METER_MODE_MIN_KW)
+
+
+def gated(ctrl: dict[str, float] | None, r: Runs) -> np.ndarray | None:
+    """Runs [S] whose valve an R3 gated controller holds at zero; None for any other controller."""
+    flag = (ctrl or {}).get("closure_gate")
+    if not flag:
+        return None
+    if flag not in GATE_CANDIDATES:
+        raise ValueError(f"unknown closure gate {flag}")
+    if r.vc is None or (flag == 2.0 and r.mq is None):
+        raise ValueError("a gated controller needs the gate history columns 'Gv' and 'Gm'")
+    return r.vc.copy() if flag == 1.0 else r.vc & r.mq
 
 
 def switch_over(kind: str, thermal: dict[str, float]) -> float | None:
@@ -240,6 +298,9 @@ def replay(ctrl: dict[str, float], kind: str, thermal: dict[str, float], r: Runs
         uv = lagged(ctrl, cmd, uv)
         out[:, k] = uv
         prev = m[:, k]
+    g = gated(ctrl, r)
+    if g is not None:
+        out[g] = 0.0
     return out
 
 
@@ -253,6 +314,10 @@ def closed_loop(structure: str, thermal: dict[str, float], kind: str, ctrl: dict
     seg = r.seg
     S, H = seg.To.shape
     p = thermal
+    g = None if measured_valve else gated(ctrl, r)
+    if g is not None and (np.any(np.asarray(sp_delta) != 0) or u_scale != 1.0 or valve_off):
+        raise ValueError("the R3 closure gate reads measured valve history: historical forecasting only, "
+                         "never in what-if runs (research doc 13.11)")
     T = seg.T0.astype(float).copy()
     Tm = rc.mass_start(p, seg) if structure == "2r2c" else None
     if not measured_valve:
@@ -270,6 +335,8 @@ def closed_loop(structure: str, thermal: dict[str, float], kind: str, ctrl: dict
             prev = m[:, k]
             uv = lagged(ctrl, cmd, uv)
             u = np.zeros_like(uv) if valve_off else uv * u_scale
+            if g is not None:
+                u = np.where(g, 0.0, u)
         q = u * (p["c"] + p["d"] * seg.Trm[:, k])
         if structure == "1r1c":
             T = T + p["a"] * (seg.To[:, k] - T) + p["b"] * seg.I[:, k] + q + p["e"]

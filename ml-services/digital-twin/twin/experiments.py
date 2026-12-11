@@ -36,6 +36,7 @@ and the single test scoring of a confirmed candidate, always by explicit model i
     ./infrastructure/scripts/run-ml.sh twin twin.experiments eval-cv --building b-dfab --control <m2.1 id> --r2
     ./infrastructure/scripts/run-ml.sh twin twin.experiments r2-train --building b-dfab --control <m2.1 id>
     ./infrastructure/scripts/run-ml.sh twin twin.experiments r2-test --building b-dfab --model <candidate id>
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments eval-cv --building b-dfab --control <m2.1 id> --r3
 
 `train --activate` activates the new model: selection uses validation only, never test.
 """
@@ -167,9 +168,9 @@ def pairing_command(args: argparse.Namespace) -> None:
         raise SystemExit(f"{exc.code}: {exc.detail}") from None
 
 
-def eval_cv(building: str, control_id: str, boot: int, r2: bool = False) -> None:
+def eval_cv(building: str, control_id: str, boot: int, r2: bool = False, r3: bool = False) -> None:
     try:
-        result = evaluation.cross_validate(building, control_id, boot, r2=r2)
+        result = evaluation.cross_validate(building, control_id, boot, r2=r2, r3=r3)
     except ApiError as exc:
         raise SystemExit(f"{exc.code}: {exc.detail}") from None
     path = evaluation.save(result)
@@ -185,6 +186,11 @@ def eval_cv(building: str, control_id: str, boot: int, r2: bool = False) -> None
     if "r2_decision" in result:
         d = result["r2_decision"]
         print(f"R2 decision for {building}: {'PASSED' if d['passed'] else 'FAILED'}")
+        for k, v in d.get("checks", {}).items():
+            print(f"  {'ok  ' if v else 'FAIL'} {k}")
+    for name, d in result.get("r3_decision", {}).items():
+        print(f"R3 decision for {building}, {name}: {'PASSED' if d['passed'] else 'FAILED'} "
+              f"(training-year cross-validation only; nothing trained, validated or test-scored)")
         for k, v in d.get("checks", {}).items():
             print(f"  {'ok  ' if v else 'FAIL'} {k}")
 
@@ -204,6 +210,7 @@ def main() -> None:
     parser.add_argument("--replace", action="store_true", help="pairing-activate: retire the building's ACTIVE pairing")
     parser.add_argument("--boot", type=int, default=evaluation.BOOTSTRAP, help="eval-cv: bootstrap resamples")
     parser.add_argument("--r2", action="store_true", help="eval-cv: also the R2 meter-mode candidate and its decision")
+    parser.add_argument("--r3", action="store_true", help="eval-cv: also the R3 closure-gate candidates A and B and their decisions")
     parser.add_argument("--model", help="r2-test: the candidate control model id")
     args = parser.parse_args()
     if args.command in PAIRING_COMMANDS:
@@ -240,7 +247,7 @@ def main() -> None:
     elif args.command == "eval-cv":
         if not args.control:
             parser.error("eval-cv needs --control (an explicit control model id)")
-        eval_cv(args.building, args.control, args.boot, args.r2)
+        eval_cv(args.building, args.control, args.boot, args.r2, args.r3)
     elif args.command == "r2-train":
         if not args.control:
             parser.error("r2-train needs --control (the frozen m2.1 control model id)")
