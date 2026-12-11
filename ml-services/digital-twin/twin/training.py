@@ -323,6 +323,8 @@ def evaluate(model_ids: Any, split: Any = "test", progress: Progress | None = No
             if name == "test" and metrics.get("test_scored_at"):
                 raise ApiError("CONFLICT", f"Model {model_id} was already scored on test at {metrics['test_scored_at']}; "
                                            "the test split is scored once per model")
+            if name == "test" and metrics.get("protocol") == "m2.2" and row["status"] == "RETIRED":
+                raise ApiError("CONFLICT", f"Model {model_id} failed its m2.2 validation confirmation and is not test-scored")
             if metrics.get("kind") == "control":
                 from twin import control_training
                 out = registry.clean(control_training.evaluate_locked(conn, row, name))

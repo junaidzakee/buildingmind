@@ -29,6 +29,14 @@ file under the artefact root, never a model row):
 
     ./infrastructure/scripts/run-ml.sh twin twin.experiments eval-cv --building b-dfab --control <id> [--boot 1000]
 
+Remediation step R2 (research doc 13.10): cross-validated decision for the meter-mode candidate, then (only
+for a building that passes) the candidate fitted on the training split with its validation confirmation,
+and the single test scoring of a confirmed candidate, always by explicit model id:
+
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments eval-cv --building b-dfab --control <m2.1 id> --r2
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments r2-train --building b-dfab --control <m2.1 id>
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments r2-test --building b-dfab --model <candidate id>
+
 `train --activate` activates the new model: selection uses validation only, never test.
 """
 
@@ -159,9 +167,9 @@ def pairing_command(args: argparse.Namespace) -> None:
         raise SystemExit(f"{exc.code}: {exc.detail}") from None
 
 
-def eval_cv(building: str, control_id: str, boot: int) -> None:
+def eval_cv(building: str, control_id: str, boot: int, r2: bool = False) -> None:
     try:
-        result = evaluation.cross_validate(building, control_id, boot)
+        result = evaluation.cross_validate(building, control_id, boot, r2=r2)
     except ApiError as exc:
         raise SystemExit(f"{exc.code}: {exc.detail}") from None
     path = evaluation.save(result)
@@ -174,13 +182,18 @@ def eval_cv(building: str, control_id: str, boot: int) -> None:
         avg = (f"avg {a['rel'] * 100:+.1f}% [{a['rel_ci95'][0] * 100:+.1f}, {a['rel_ci95'][1] * 100:+.1f}] {a['verdict']}"
                f"{'' if a['consistent'] else ' (directions disagree)'}") if a.get("rel") is not None else "avg n/a"
         print(f"{name:55s} {dirs}  |  {avg}")
+    if "r2_decision" in result:
+        d = result["r2_decision"]
+        print(f"R2 decision for {building}: {'PASSED' if d['passed'] else 'FAILED'}")
+        for k, v in d.get("checks", {}).items():
+            print(f"  {'ok  ' if v else 'FAIL'} {k}")
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["train", "test", "filters", "table", "control-train", "control-test",
-                                            "control-table", "eval-cv", *PAIRING_COMMANDS])
+                                            "control-table", "eval-cv", "r2-train", "r2-test", *PAIRING_COMMANDS])
     parser.add_argument("--building")
     parser.add_argument("--activate", action="store_true")
     parser.add_argument("--thermal", help="thermal model id (pairing-create)")
@@ -190,6 +203,8 @@ def main() -> None:
     parser.add_argument("--note")
     parser.add_argument("--replace", action="store_true", help="pairing-activate: retire the building's ACTIVE pairing")
     parser.add_argument("--boot", type=int, default=evaluation.BOOTSTRAP, help="eval-cv: bootstrap resamples")
+    parser.add_argument("--r2", action="store_true", help="eval-cv: also the R2 meter-mode candidate and its decision")
+    parser.add_argument("--model", help="r2-test: the candidate control model id")
     args = parser.parse_args()
     if args.command in PAIRING_COMMANDS:
         pairing_command(args)
@@ -225,7 +240,35 @@ def main() -> None:
     elif args.command == "eval-cv":
         if not args.control:
             parser.error("eval-cv needs --control (an explicit control model id)")
-        eval_cv(args.building, args.control, args.boot)
+        eval_cv(args.building, args.control, args.boot, args.r2)
+    elif args.command == "r2-train":
+        if not args.control:
+            parser.error("r2-train needs --control (the frozen m2.1 control model id)")
+        try:
+            summary = training.train({"building_id": args.building, "algorithm": "pi",
+                                      "config": {"protocol": "m2.2", "mode_source": "meter",
+                                                 "base_control_model_id": args.control}})
+        except ApiError as exc:
+            raise SystemExit(f"{exc.code}: {exc.detail}") from None
+        with db.connect() as conn:
+            row = registry.get(conn, SERVICE, summary["model_id"])
+        m = row["metrics"]
+        print(json.dumps({"model_id": row["model_id"], "version": row["version"], "status": row["status"],
+                          "artefact_sha256": row["artefact_sha256"],
+                          "validation_confirmation_passed": bool(m.get("val_r2_confirmation_passed")),
+                          "val_v1_rel": m.get("val_r2_v1_rel"), "val_closed_loop_rel": m.get("val_r2_closed_loop_rel")}, indent=1))
+    elif args.command == "r2-test":
+        if not args.model:
+            parser.error("r2-test needs --model (an explicit candidate id)")
+        with db.connect() as conn:
+            row = registry.get(conn, SERVICE, args.model)
+        if (row["metrics"] or {}).get("protocol") != "m2.2" or row["building_id"] != args.building:
+            raise SystemExit(f"{args.model} is not an m2.2 candidate of {args.building}")
+        try:
+            result = training.evaluate([args.model], "test")
+        except ApiError as exc:
+            raise SystemExit(f"{exc.code}: {exc.detail}") from None
+        print(json.dumps({k: v for k, v in result["results"][0]["metrics"].items() if not k.startswith("z-")}, indent=1))
     elif args.command == "control-table":
         control_table(args.building)
     else:
