@@ -1619,9 +1619,20 @@ the validation result is seen.
   - observational errors are not evidence of intervention accuracy.
 
 **11. Limitations, disclosed with the result:**
-- Validation is not fully independent of the M2.1 baseline (13.7).
+- **Validation is not a fully independent confirmation** (13.7). Every model in this comparison had its
+  structure selected using validation data. Only parameters were fitted on training alone.
+  - The M1 thermal model: 1R1C or 2R2C per zone, selected on validation simulation RMSE (section 4).
+  - The M2.1 controller: P or PI, and instant or lag, selected on validation closed-loop temperature
+    and valve-replay RMSE (sections 9.3 and 10.1).
+  - The DFAB power model: pooled or per-zone, then 'split' or 'pooled', selected on validation power
+    RMSE and the plausibility rule (sections 9.3 and 10.1).
+  - The section 12 diagnostics also used validation.
+  - So the validation year has already influenced the baseline that candidate B is compared with,
+    and the thermal and power models used for the closed loop.
+  - (Expanded 2026-12-11 in the R3-P5 remediation, after the result; no rule or outcome changed.)
 - One validation year contains one spring. The training gain came mostly from spring.
-- Closed-loop temperature uses the frozen M1 model, which is out of sample on validation.
+- Closed-loop temperature uses the frozen M1 model. Its parameters were fitted on training, but its
+  structure was selected on validation (above).
 - Weekly blocks with about 52 weeks give approximate intervals.
 
 **R3 validation outcome (2026-12-11; `r3-validate`, harness `84165d1`, protocol `daeaf43`; scored once):**
@@ -1648,7 +1659,7 @@ what happens next.
   - Zones 474 and 574 give 58 % of the gain.
   - Zone 571 is +6.5 % in spring.
 - **Operating days:** +1.7 to +2.5 % in six zones and −0.3 % in 574. The extra operating-day error
-  comes from spring (58 %) and summer (37 %).
+  comes from spring (57 %) and summer (37 %).
 - **Gate activity:**
   - fires on 8.2 % of runs: spring 21–30 %, autumn 3–5 %, summer 1 %, winter ≤ 1 %;
   - 20.8 % of gated runs were not fully shut days;
@@ -1659,8 +1670,8 @@ what happens next.
   - both are larger losses than in cross-validation (+1.6 % and +1.5 %).
 
 **Compared with cross-validation:**
-- The direction and size of the V1 gain, and its concentration in spring, are reproduced on the third
-  year.
+- The validation result has the same direction and a similar point estimate to training; however, its
+  95 % interval includes zero. The gain is again concentrated in spring.
 - The operating-day, summer, energy and peak losses are larger than in cross-validation.
 - The V1 interval includes zero.
 
@@ -1668,3 +1679,17 @@ what happens next.
 - Nothing was fitted on validation. No model row or artefact was written.
 - The test year was not read: the loaded data ends 2022-06-30 23:45 UTC.
 - The marker `r3-val-r3_gate_B.started` blocks a second run.
+
+**Provenance:**
+- Result: `<artefact root>/evaluations/digital-twin/b-dfab/r3-val-20261211101345-223bdb29.json`.
+- SHA-256, from its sidecar `.sha256` file and re-verified on 2026-12-11:
+  `2e8e185a1d6cef96cbd2094df801b6ffecf3e122c6965d12d313d7574c89651b`.
+- The result's metadata records commit `daeaf43`. The working tree was clean at the run; this was
+  checked before the run but not recorded in the file. The harness has recorded `git_tree_clean`
+  since R3-P5.
+
+**R3-P5 remediation (2026-12-11):**
+- The validation harness now refuses every (building, candidate) pair except `b-dfab` / `r3_gate_B`,
+  in `validate_r3` itself. The refusal is 403 `FORBIDDEN` and happens before any database read.
+- Another pair needs its own protocol amendment and approval.
+- The saved result, its checksum and the marker are unchanged, and nothing was re-scored.
