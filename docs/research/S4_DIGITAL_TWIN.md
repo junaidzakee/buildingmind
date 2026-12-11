@@ -1367,3 +1367,329 @@ adoption requires.
 - The meter's 24-h lag and the building-wide meter are imperfect stand-ins for each zone's mode.
 - The larger valve errors identified in R1, such as valves opened on days the real valve stayed shut,
   are not addressed by the mode.
+
+### 13.11 Amendment 3: R3 closure gate protocol (2026-12-11, before any closure-gate evaluation)
+
+This amendment is committed before any closure-gate code is run on building data. Its thresholds are not
+changed after the cross-validation results are seen.
+
+**1. Hypothesis and rationale.** The R3-P0 diagnostic (training years, read-only) found:
+- Valves stay shut for whole days 7–27 % of the time, mostly in spring and autumn (SolAce: summer).
+- The M2.1 controller predicts an opening on many of those days (DFAB 28–60 % of zones' shut days,
+  SolAce 67–100 %, UMAR 79–97 %).
+- Shut days carry 17–32 % of M2.1's squared valve error.
+- No independent plant-status signal exists.
+
+Hypothesis: holding the predicted valve at zero when the zone's own valve has been shut for the whole of
+the previous 24 h lowers M2.1's valve error without making operating days worse. The gate is a
+forecasting heuristic. **It is not a plant-availability model and is never described as detecting
+plant-off.**
+
+**2. Gate equations.** For a run starting at step t0, with zone valve opening u and building meter P
+(signed, as in R2: `hvac_power`, or heating − cooling):
+- History window: steps t0−96 … t0−1 (24 h), strictly before the start.
+- Valve history closed: `VC(t0) = [all 96 valve readings present] and [max u < 0.01]`. The 0.01 is the
+  closed threshold `CLOSED` of R1 and R3-P0.
+- Meter quiet: `MQ(t0) = [at least 48 meter readings present] and [|mean P| < 0.1 kW]`. These are R2's
+  `METER_MODE_MIN_STEPS` and `METER_MODE_MIN_KW`, reused unchanged.
+- **Candidate A** (`r3_gate_A`): gate `G = VC`.
+- **Candidate B** (`r3_gate_B`): gate `G = VC and MQ`.
+- Gated run: the predicted valve is 0 at every step of the run, and in the closed loop the valve heat
+  is 0. Ungated run: M2.1's prediction, unchanged.
+- No parameter is fitted. The controller underneath is the M2.1 refit of the same fold, so a candidate
+  differs from its comparator only by the gate.
+
+Disclosure: the 0.01 and 0.1 kW thresholds are the ones used in the R3-P0 diagnostic. That diagnostic
+looked at the precision and recall of these signals on the same training years, but not at any
+candidate's valve or temperature error. No other threshold has been tried, and none will be.
+
+**3. Information boundary.**
+- The gate at t0 reads only data before t0. Nothing inside the forecast horizon is used.
+- The "fully shut day" label (every valve reading in the run below 0.01) uses the run itself, so it is
+  used **only** to group results after scoring, never as an input.
+
+**4. Missing and incomplete history.**
+- Fewer than 96 present valve readings in the window: VC is false, so no gate.
+- Fewer than 48 present meter readings, or no meter: MQ is false, so candidate B does not gate.
+- Run starts within the first 24 h of the data: incomplete history, so no gate.
+- The shares of incomplete valve history, insufficient meter history and gate activation are reported
+  per zone, direction and season.
+
+**5. Cross-validation.**
+- Training years only, using the R1 framework (13.9) unchanged:
+  - two chronological folds, both directions, the 384-step embargo for refits;
+  - 24-h runs every hour;
+  - weekly-block bootstrap (B = 1000, seed 0);
+  - zones weighted equally;
+  - buildings never pooled.
+- Every candidate is scored on the same runs as M2.1 refit and persistence (fingerprints checked).
+- The history window of a run near the start of the scored fold may lie in the other training fold.
+  That is past data, and the gate fits nothing.
+
+**6. Comparisons.** For each building and each of A and B:
+- V1 against M2.1 refit;
+- V1 against persistence;
+- the closed-loop criterion (13.10) against M2.1 refit;
+- V1 on operating days and on each season against M2.1 refit;
+- T_1h, T_6h, T_24h and V2 against M2.1 refit, reported only;
+- DFAB closed-loop energy and peak, reported only.
+
+Also reported:
+- per-zone and per-season tables;
+- the false-opening rate on fully shut days: share of shut-day runs with mean predicted opening > 0.05.
+
+**7. Adoption rules** (per building and per candidate; all must hold):
+1. V1 relative to M2.1 refit: the average of the two directions is ≤ −3 %.
+2. V1 is lower in both directions.
+3. The upper end of the 95 % bootstrap interval of the averaged V1 difference is below zero.
+4. At least ⅔ of zones improve V1 in both directions.
+5. V1 on operating days (runs not fully shut): the average and each direction are ≤ +2 %.
+6. V1 per season (DJF, MAM, JJA, SON; average of directions): every season is ≤ +5 %. A season without
+   scored runs is skipped and named.
+7. Closed-loop criterion: the average and each direction are ≤ +2 %, and the interval upper end is
+   ≤ +6 %.
+8. False-opening rate on fully shut days, pooled over zones and both directions: falls by at least 25 %
+   relative to M2.1 refit.
+
+If a building fails any rule, the candidate is rejected for that building.
+
+**8. What follows.**
+- Even if a candidate passes, no R3 model is trained or frozen at this stage. There is no validation or
+  test scoring.
+- A passing candidate is only proposed for a later, separately approved validation stage.
+- Validation and test rows are not read.
+
+**9. Limitations and risks.**
+- The gate is largely valve persistence. A gain shows only that recent closure predicts closure.
+- On the first day after a long closure ends, the gate predicts shut, so start-up days are expected to
+  get worse.
+- The meter is building-wide, and in SolAce and UMAR it is heating − cooling.
+- Closed-loop temperature uses the frozen M1 model, which is partly in-sample for every controller alike.
+
+**10. Restrictions.**
+- The gate reads measured valve history, so it applies only to historical forecasting.
+- It is **never** used in what-if simulation, where valves are simulated, nor in the production default.
+- The code refuses a gated controller in any closed-loop run with an intervention (setpoint shift,
+  valve scaling or valve off).
+- Observational prediction errors say nothing about intervention accuracy.
+
+**R3 outcome (2026-12-11, training-year cross-validation; `eval-cv --r3`, commit `02ead7b`; rerun identical):**
+only candidate B passes, and only in DFAB.
+
+Change in V1 relative to M2.1 refit; negative is better.
+
+| | DFAB A | DFAB B | SolAce A | SolAce B | UMAR A | UMAR B |
+|---|---|---|---|---|---|---|
+| 1. V1 average [95 % interval] | −10.5 % [−16.8, −4.2] | −8.5 % [−14.7, −2.4] | −10.8 % [−17.5, −3.3] | −10.7 % [−17.4, −3.2] | −5.5 % [−8.8, −2.4] | −4.4 % [−7.9, −1.2] |
+| 2. A→B / B→A | −2.5 / −18.6 | −2.8 / −14.2 | **+0.2** / −21.9 | **0.0** / −21.4 | −0.2 / −10.8 | −0.3 / −8.5 |
+| 4. Zones improving in both directions | **4/7** | 5/7 | **0/2** | **0/2** | **1/3** | 3/3 |
+| 5. Operating days, average (A→B / B→A) | **+3.4** (+2.6 / +4.3) | +1.6 (+1.7 / +1.5) | −0.4 | −0.6 | −0.3 | 0.0 |
+| 6. Worst season | DJF +0.9 | DJF +0.1 | MAM +1.2 | MAM +1.1 | DJF −1.0 | DJF +0.1 |
+| 7. Closed-loop criterion, average (A→B / B→A) | +0.4 | +0.2 | +0.1 | +0.1 | +1.5 (+0.5 / **+2.4**) | +1.1 (+0.2 / **+2.0**, just above the limit) |
+| 8. False openings on shut days (M2.1 → candidate) | 43.5 → 14.5 % | 43.5 → 25.3 % | 83.4 → 24.5 % | 83.4 → 31.1 % | 86.7 → 38.9 % | 86.7 → 54.6 % |
+| **Decision** | fail (4, 5) | **pass** | fail (2, 4) | fail (2, 4) | fail (4, 7) | fail (7) |
+
+Bold values are the ones that break a rule.
+
+**Reading of the result:**
+- The gate removes a large share of false openings in every building. It also improves V1 against
+  persistence by 12–25 %.
+- **Its benefit depends strongly on the year scored.** In SolAce it changes almost nothing when year 2
+  is scored, because the gate fires on only 1–2 % of runs there. In DFAB and UMAR the gain is mostly in
+  the B→A direction.
+- **UMAR B** fails only the closed-loop temperature limit in one direction (+2.0 %, just above the
+  +2 % limit).
+- **DFAB B, which passes, has these weaknesses:**
+  - one direction improves by only −2.8 %;
+  - zones 476 and 573 get slightly worse in that direction;
+  - V1 on operating days is +1.6 %;
+  - closed-loop energy and peak, reported only, are +1.6 % and +1.5 % against M2.1;
+  - 21–46 % of gated runs are not fully shut days.
+
+No R3 model was trained or frozen. No validation or test data was read. The thresholds were not
+changed. A validation stage for DFAB candidate B needs separate approval.
+
+### 13.12 Amendment 4: R3 validation confirmation protocol, DFAB candidate B (2026-12-11, before any validation row is read)
+
+This amendment is committed before the validation year is read for R3. Nothing below is changed after
+the validation result is seen.
+
+**What was known when this was written:**
+- R3 training-year cross-validation (13.11): only DFAB candidate B passed.
+- The R3-P2 audit of the saved cross-validation output found that the gain:
+  - comes mostly from spring (MAM) and from the B→A direction;
+  - is inconclusive in A→B on its own;
+  - comes with small, systematic losses on operating-day V1 (+1.6 %), the closed-loop criterion
+    (+0.2 %), energy (+1.6 %) and peak (+1.5 %).
+- No R3 code had read validation or test rows.
+- The section 12 diagnostics used validation, and M2.1's zone structures were chosen on validation
+  (13.7). Validation is therefore not fully independent of the M2.1 baseline.
+
+**1. Scope.** One confirmation only:
+- DFAB only, candidate B only (`r3_gate_B`); candidate A, SolAce and UMAR are not evaluated.
+- The gate is exactly as in 13.11 §2. The gate code (`twin/control.py`) is unchanged since `02ead7b`.
+- The harness is `twin/evaluation.py` `validate_r3`, CLI `r3-validate`, added in commit `84165d1`.
+  The commit used is stored in the result's metadata.
+
+**2. Models** (explicit ids; nothing is chosen by recency):
+- **M2.1 baseline (reference `m21_frozen`):** DFAB control model `90c0fa5c-c8f2-4d9a-a058-afec4e15f82c`,
+  version `pi-20261209104457-4f10aaba`, artefact SHA-256 `61dd1aa5…d33468c`.
+  - Loaded read-only, SHA-256 checked.
+  - Zone structures: lag for 371, 472, 474, 476, 571 and 573; instant for 574.
+  - This is M2.1 fitted on the whole training split (13.2 "refitted on the whole training split").
+- **Thermal model:** the frozen M1 model `2445844f-3c9e-4463-9054-bd40721e5b99`, version
+  `rc-20261209085828`, SHA-256 `f4a25147…b242b`, fitted on training only.
+- **Candidate B:** the same frozen controller with the closure gate (`closure_gate = 2`).
+- **Nothing is fitted, tuned or selected on validation.**
+  - The only fit in the run is for the secondary energy/peak outcome. The DFAB 'split' power
+    structure of the frozen model is refitted on the whole training split (the R1 training-only
+    recipe), and the same power model is used for both controllers. The weather-only regression is
+    also fitted on training.
+  - No model row, artefact, metric or test stamp is written.
+
+**3. Data.**
+- Read: the training split, with its 5-day lookback, for warm-up, gate history and the power fit;
+  and the validation year (2021-07-01 to 2022-07-01).
+- The loader stops at the end of validation and asserts that no row of the test year
+  (from 2022-07-01) is read.
+- The gate of a run at the start of validation reads the last 24 h of training. That is past data.
+
+**4. Runs and conventions** (as in R1 and R3-P1):
+- 24-h runs starting every hour, with targets inside the validation year.
+- The same start states, weather, setpoints and measured valves for every controller; run
+  fingerprints stored.
+- V1: valve RMSE over every step. V2 and V3 reported.
+- Temperature RMSE at 1, 6 and 24 h. Closed-loop criterion: the mean over zones and horizons, every
+  (zone, horizon) weighted equally.
+- Building values: the mean of zone RMSEs, zones weighted equally.
+- Seasons: DJF, MAM, JJA, SON. Fully shut runs: every valve reading in the run below 0.01. This label
+  is used only to group results after scoring.
+- False opening: on a fully shut run, the mean predicted opening is above 0.05.
+
+**5. Missing data** (13.11 §4, unchanged):
+- Fewer than 96 present valve readings, or fewer than 48 meter readings, in the 24 h before a run:
+  no gate.
+- Runs with incomplete inputs are not scored for any controller.
+- The shares of incomplete valve history, insufficient meter history and gate activation are
+  reported per zone and season.
+
+**6. Decision: the eight rules of 13.11 §7 as point values on validation** (13.9 rule 7). All must hold:
+1. V1 relative to `m21_frozen` is ≤ −3 %.
+2. V1 is lower on validation. On one scored period, this replaces "lower in both directions".
+3. The 95 % interval of V1 is **reported only**. It does not decide (13.9 rule 7: "no interval is
+   required there").
+4. At least ⅔ of zones (at least 5 of 7) have lower V1 on validation.
+5. V1 on operating days (runs not fully shut) is ≤ +2 %.
+6. V1 in every season is ≤ +5 %. A season without scored runs is skipped and named.
+7. The closed-loop criterion is ≤ +2 %. Its 95 % interval, and whether the upper end is ≤ +6 %, are
+   **reported only**.
+8. The false-opening rate on fully shut days, pooled over zones, falls by at least 25 % relative to
+   `m21_frozen`.
+
+**7. Intervals.** For every comparison: a paired weekly-block bootstrap on the validation year
+(ISO weeks, 1,000 resamples, seed 0, the same weeks for every zone). Reported, never used to decide.
+
+**8. Reported, not deciding:**
+- Per zone and per season (V1, operating and shut days); spring is shown explicitly.
+- V1 on fully shut days.
+- V2, and temperature at 1, 6 and 24 h.
+- V1, V2 and T_24h against persistence. M2.1 against persistence is reported for context.
+- DFAB closed-loop 24-h energy and peak, against the same controller without the gate and against
+  yesterday's meter (secondary outcomes).
+- Gate activation, false-gate share (gated runs that are not fully shut) and missing-history shares.
+- Comparison with the cross-validation findings.
+
+**9. One time only.**
+- Before any validation row is read, the harness writes a marker
+  `r3-val-r3_gate_B.started` under the evaluation folder. It refuses to run again while the marker
+  exists. A run that stops after the marker is written is not repeated without separate approval.
+- The result is saved as `r3-val-*.json` with a SHA-256 sidecar.
+
+**10. Outcomes.**
+- **PASS:** every rule in §6 holds. Candidate B has passed its one-time confirmation. A separate review
+  is needed before any freezing, test scoring, pairing, deployment or merge decision. No model is
+  created at this stage.
+- **FAIL:** any rule fails. Candidate B is rejected for DFAB. It is not tuned, no variant is created,
+  and the validation result is not used for another attempt.
+- Either way:
+  - the test year stays untouched;
+  - the gate remains a historical forecasting aid, never used in what-if runs, nor for energy or peak
+    prediction;
+  - it is never described as detecting plant state;
+  - observational errors are not evidence of intervention accuracy.
+
+**11. Limitations, disclosed with the result:**
+- **Validation is not a fully independent confirmation** (13.7). Every model in this comparison had its
+  structure selected using validation data. Only parameters were fitted on training alone.
+  - The M1 thermal model: 1R1C or 2R2C per zone, selected on validation simulation RMSE (section 4).
+  - The M2.1 controller: P or PI, and instant or lag, selected on validation closed-loop temperature
+    and valve-replay RMSE (sections 9.3 and 10.1).
+  - The DFAB power model: pooled or per-zone, then 'split' or 'pooled', selected on validation power
+    RMSE and the plausibility rule (sections 9.3 and 10.1).
+  - The section 12 diagnostics also used validation.
+  - So the validation year has already influenced the baseline that candidate B is compared with,
+    and the thermal and power models used for the closed loop.
+  - (Expanded 2026-12-11 in the R3-P5 remediation, after the result; no rule or outcome changed.)
+- One validation year contains one spring. The training gain came mostly from spring.
+- Closed-loop temperature uses the frozen M1 model. Its parameters were fitted on training, but its
+  structure was selected on validation (above).
+- Weekly blocks with about 52 weeks give approximate intervals.
+
+**R3 validation outcome (2026-12-11; `r3-validate`, harness `84165d1`, protocol `daeaf43`; scored once):**
+DFAB candidate B **passes** all point-value rules of §6. This is not adoption: a separate review decides
+what happens next.
+
+| Rule (validation, against frozen M2.1) | Result | Limit | |
+|---|---|---|---|
+| 1. V1 | −7.8 % | ≤ −3 % | pass |
+| 2. V1 lower | yes | < 0 | pass |
+| 3. V1 95 % interval (reported only) | [−18.0, +0.6] | not used | upper end above 0 |
+| 4. Zones with lower V1 | 7 of 7 | ≥ 5 of 7 | pass |
+| 5. Operating days | +1.8 % [+0.1, +4.0] | ≤ +2 % | pass (narrow) |
+| 6. Worst season | JJA +4.6 % | ≤ +5 % | pass (narrow) |
+| 7. Closed-loop criterion | +0.13 % [+0.00, +0.30] | ≤ +2 % (interval ≤ +6 %, reported only) | pass |
+| 8. False openings on shut days | 58.2 → 22.9 % (−61 %) | cut ≥ 25 % | pass |
+
+**Other results:**
+- **Seasons, V1:** DJF −0.3 %, MAM −18.9 % [−42.2, +2.8], JJA +4.6 %, SON −4.4 %.
+- **Fully shut days, V1:** −48.8 %.
+- **V2:** −14.9 % [−31.1, +1.6].
+- **Against persistence:** V1 −21.9 %; M2.1 itself −15.3 %.
+- **Per zone, V1:** 371 −6.6, 472 −7.9, 474 −16.0, 476 −2.5, 571 −1.1, 573 −5.3, 574 −14.4 %.
+  - Zones 474 and 574 give 58 % of the gain.
+  - Zone 571 is +6.5 % in spring.
+- **Operating days:** +1.7 to +2.5 % in six zones and −0.3 % in 574. The extra operating-day error
+  comes from spring (57 %) and summer (37 %).
+- **Gate activity:**
+  - fires on 8.2 % of runs: spring 21–30 %, autumn 3–5 %, summer 1 %, winter ≤ 1 %;
+  - 20.8 % of gated runs were not fully shut days;
+  - missing valve history 0 %, insufficient meter history 0 %.
+- **Energy and peak (secondary; same power model, closed loop):**
+  - 24-h energy +4.3 % [+0.4, +9.6]; spring +12.4 %, summer +5.1 %;
+  - peak +3.6 % [+1.0, +6.8];
+  - both are larger losses than in cross-validation (+1.6 % and +1.5 %).
+
+**Compared with cross-validation:**
+- The validation result has the same direction and a similar point estimate to training; however, its
+  95 % interval includes zero. The gain is again concentrated in spring.
+- The operating-day, summer, energy and peak losses are larger than in cross-validation.
+- The V1 interval includes zero.
+
+**Status:**
+- Nothing was fitted on validation. No model row or artefact was written.
+- The test year was not read: the loaded data ends 2022-06-30 23:45 UTC.
+- The marker `r3-val-r3_gate_B.started` blocks a second run.
+
+**Provenance:**
+- Result: `<artefact root>/evaluations/digital-twin/b-dfab/r3-val-20261211101345-223bdb29.json`.
+- SHA-256, from its sidecar `.sha256` file and re-verified on 2026-12-11:
+  `2e8e185a1d6cef96cbd2094df801b6ffecf3e122c6965d12d313d7574c89651b`.
+- The result's metadata records commit `daeaf43`. The working tree was clean at the run; this was
+  checked before the run but not recorded in the file. The harness has recorded `git_tree_clean`
+  since R3-P5.
+
+**R3-P5 remediation (2026-12-11):**
+- The validation harness now refuses every (building, candidate) pair except `b-dfab` / `r3_gate_B`,
+  in `validate_r3` itself. The refusal is 403 `FORBIDDEN` and happens before any database read.
+- Another pair needs its own protocol amendment and approval.
+- The saved result, its checksum and the marker are unchanged, and nothing was re-scored.
