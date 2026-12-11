@@ -139,13 +139,16 @@ def test_r3_cross_validation_decides_without_touching_any_model(env, trained, co
 
 # ---------------------------------------------------------------- validation confirmation on b-twin
 
-def test_r3_validation_confirmation_scores_once_without_touching_any_model(env, trained, control_m21_trained):
+def test_r3_validation_confirmation_scores_once_without_touching_any_model(env, trained, control_m21_trained, monkeypatch):
+    # b-twin is not an approved pair; the harness is exercised on it by widening the approved set in this test only
+    monkeypatch.setattr(evaluation, "R3_VALIDATION_APPROVED", evaluation.R3_VALIDATION_APPROVED | {("b-twin", "r3_gate_B")})
     before = _rows(env)
     mid = control_m21_trained["model_id"]
     result = evaluation.validate_r3("b-twin", mid, "r3_gate_B", boot=50)
     assert _rows(env) == before                                       # no model row written or changed
     meta = result["meta"]
     assert meta["candidate"] == "r3_gate_B" and meta["reference"] == evaluation.VAL_REF
+    assert meta["git_tree_clean"] in (True, False, None)
     assert pd.Timestamp(meta["data_window"][1]) < pd.Timestamp(meta["validation"][1])   # never the test year
     d = result["r3_validation_decision"]
     assert isinstance(d["passed"], bool) and len(d["checks"]) == 7
@@ -160,3 +163,42 @@ def test_r3_validation_confirmation_scores_once_without_touching_any_model(env, 
     with pytest.raises(ApiError):                                     # one time only
         evaluation.validate_r3("b-twin", mid, "r3_gate_B", boot=10)
     assert evaluation.save(result, tag="val").name.startswith("r3-val-")
+
+
+# ---------------------------------------------------------------- validation restricted to the approved pair
+
+class _Touched(Exception):
+    pass
+
+
+def _forbid_reads(monkeypatch, marker=None):
+    """Any database connection, data load or marker lookup raises, so a test can show where the run stops."""
+    def boom(*a, **k):
+        raise _Touched("read attempted")
+    monkeypatch.setattr(evaluation.db, "connect", boom)
+    monkeypatch.setattr(evaluation, "load", boom)
+    monkeypatch.setattr(evaluation, "validation_marker", (lambda b, c: marker) if marker else boom)
+
+
+@pytest.mark.parametrize("building, cand", [("b-solace", "r3_gate_B"), ("b-umar", "r3_gate_B"), ("b-dfab", "r3_gate_A"),
+                                            ("b-solace", "r3_gate_A"), ("b-twin", "r3_gate_B")])
+def test_r3_validation_rejects_unapproved_pairs_before_reading_anything(monkeypatch, building, cand):
+    _forbid_reads(monkeypatch)
+    with pytest.raises(ApiError) as exc:
+        evaluation.validate_r3(building, "any-model-id", cand, boot=10)
+    assert exc.value.code == "FORBIDDEN" and "b-dfab/r3_gate_B" in exc.value.detail
+
+
+def test_r3_validation_rejects_unknown_candidates_before_reading_anything(monkeypatch):
+    _forbid_reads(monkeypatch)
+    with pytest.raises(ValueError):
+        evaluation.validate_r3("b-dfab", "any-model-id", "r3_gate_C", boot=10)
+
+
+def test_r3_validation_accepts_the_approved_pair(monkeypatch, tmp_path):
+    assert evaluation.R3_VALIDATION_APPROVED == {("b-dfab", "r3_gate_B")}
+    evaluation.require_approved_validation("b-dfab", "r3_gate_B")            # no error
+    _forbid_reads(monkeypatch, marker=tmp_path / "r3-val-r3_gate_B.started")
+    with pytest.raises(_Touched):                                         # passes the restriction, stops at the database
+        evaluation.validate_r3("b-dfab", "any-model-id", "r3_gate_B", boot=10)
+    assert not (tmp_path / "r3-val-r3_gate_B.started").exists()

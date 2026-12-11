@@ -38,7 +38,8 @@ and the single test scoring of a confirmed candidate, always by explicit model i
     ./infrastructure/scripts/run-ml.sh twin twin.experiments r2-test --building b-dfab --model <candidate id>
     ./infrastructure/scripts/run-ml.sh twin twin.experiments eval-cv --building b-dfab --control <m2.1 id> --r3
 
-R3 validation confirmation (research doc 13.12), once per building and candidate, by explicit ids; it
+R3 validation confirmation (research doc 13.12), once, by explicit ids, for the only approved pair
+(b-dfab, r3_gate_B; any other pair is refused before anything is read); it
 reads the validation year (never the test year), fits nothing and writes a JSON file, never a model row:
 
     ./infrastructure/scripts/run-ml.sh twin twin.experiments r3-validate --building b-dfab --control <m2.1 id> --candidate r3_gate_B

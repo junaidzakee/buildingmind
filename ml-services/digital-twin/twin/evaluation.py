@@ -555,6 +555,16 @@ def _summaries(losses: dict[str, dict[str, Loss]], seasons: bool) -> dict[str, A
     return out
 
 
+def _git_clean() -> bool | None:
+    """True when the repository's working tree has no uncommitted changes; None if git is unavailable."""
+    try:
+        out = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, timeout=5,
+                             cwd=get_settings().repo_root)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if out.returncode != 0 else out.stdout.strip() == ""
+
+
 def _git_commit() -> str | None:
     try:
         return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5,
@@ -776,6 +786,9 @@ def r2_decision(result: dict[str, Any]) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- R3 validation confirmation (research doc 13.12)
 
+# The only (building, candidate) pair with an approved validation protocol (research doc 13.12). Any other
+# pair needs its own protocol amendment and approval before this set changes.
+R3_VALIDATION_APPROVED = frozenset({("b-dfab", "r3_gate_B")})
 VAL_KEY = "train->validation"
 VAL_REF = "m21_frozen"              # the frozen M2.1 controller: M2.1 fitted on the whole training split
 R3_VAL_ZONE_COMPARISONS = (
@@ -893,13 +906,24 @@ def validation_marker(building_id: str, cand: str) -> Path:
     return get_settings().artefact_root / "evaluations" / SERVICE / building_id / f"r3-val-{cand}.started"
 
 
+def require_approved_validation(building_id: str, cand: str) -> None:
+    """Refuse a validation confirmation for any (building, candidate) pair without an approved protocol.
+    Checked before anything is read from the database."""
+    if (building_id, cand) not in R3_VALIDATION_APPROVED:
+        approved = ", ".join(f"{b}/{c}" for b, c in sorted(R3_VALIDATION_APPROVED))
+        raise ApiError("FORBIDDEN", f"no approved R3 validation protocol for {building_id}/{cand}; approved: {approved} "
+                                    "(research doc 13.12)")
+
+
 def validate_r3(building_id: str, control_model_id: str, cand: str, boot: int = BOOTSTRAP) -> dict[str, Any]:
     """One-time validation confirmation of one R3 closure-gate candidate (research doc 13.12): the frozen
     M2.1 controller with and without the gate, scored on the validation year only. Reads the training
     split (lookback, warm-up and gate history, power fit) and the validation year; never the test year.
-    Refuses a second run for the same building and candidate."""
+    Refuses any (building, candidate) pair outside R3_VALIDATION_APPROVED, and a second run for the
+    approved pair, before reading anything."""
     if cand not in R3_CANDIDATES:
         raise ValueError(f"unknown R3 candidate {cand!r}")
+    require_approved_validation(building_id, cand)
     marker = validation_marker(building_id, cand)
     if marker.exists():
         raise ApiError("CONFLICT", f"{cand} of '{building_id}' already had its one validation confirmation ({marker.name})")
@@ -917,9 +941,10 @@ def validate_r3(building_id: str, control_model_id: str, cand: str, boot: int = 
         te_start, _ = window(info.split, "test")
         if not (tr_end <= va_start < va_end <= te_start):
             raise AssertionError("validation must lie after training and end before the test year")
+        tree_clean = _git_clean()
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(json.dumps({"started_at": datetime.now(timezone.utc).isoformat(), "git_commit": _git_commit(),
-                                      "control_model_id": crow["model_id"]}) + "\n")
+                                      "git_tree_clean": tree_clean, "control_model_id": crow["model_id"]}) + "\n")
         loaded = load(conn, info, tr_start - LOOKBACK, va_end)
         if len(loaded.grid) and loaded.grid[-1] >= te_start:
             raise AssertionError("validation confirmation loaded data from the test year")
@@ -934,6 +959,7 @@ def validate_r3(building_id: str, control_model_id: str, cand: str, boot: int = 
                  "protocol_section": "research doc 13.12 (committed before validation data was read)",
                  "candidate": cand, "reference": VAL_REF, "building_id": building_id,
                  "created_at": datetime.now(timezone.utc).isoformat(), "git_commit": _git_commit(),
+                 "git_tree_clean": tree_clean,
                  "control_model": {"id": crow["model_id"], "version": crow["version"], "sha256": crow["artefact_sha256"],
                                    "protocol": cm.get("protocol")},
                  "thermal_model": {"id": trow["model_id"], "version": trow["version"], "sha256": trow["artefact_sha256"]},
