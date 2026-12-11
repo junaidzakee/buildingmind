@@ -163,8 +163,10 @@ def check(conn: psycopg.Connection, building_id: str, thermal_model_id: str, con
 
 
 def control_protocol(model: dict[str, Any]) -> str:
-    """The controller protocol recorded in a control model's metrics (milestone 2 when absent)."""
-    return str((model["metrics"] or {}).get("protocol", DEFAULT_PROTOCOL))
+    """The controller protocol recorded in a control model's metrics. Missing and JSON null both mean
+    milestone 2, as in the database (COALESCE(metrics ->> 'protocol', 'm2'), migration V11)."""
+    protocol = (model["metrics"] or {}).get("protocol")
+    return DEFAULT_PROTOCOL if protocol is None else str(protocol)
 
 
 def require(report: dict[str, Any]) -> None:

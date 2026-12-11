@@ -515,6 +515,117 @@ def test_v11_preflight_refuses_bad_pairings_then_applies_cleanly_keeping_every_r
         db.execute("UPDATE twin.model_pairing SET status = 'ACTIVE', activated_at = now() WHERE id = %s", (ids["p_m22"],))
 
 
+# ---------------------------------------------------------------- protocol resolution and adversarial cases (R3-P10)
+
+@pytest.mark.parametrize(("metrics", "expected", "approved"), [
+    ({}, "m2", True),                                  # milestone-2 models carry no protocol
+    ({"protocol": None}, "m2", True),                  # JSON null: m2, as COALESCE(metrics ->> 'protocol', 'm2')
+    (None, "m2", True),
+    ({"protocol": "m2"}, "m2", True),
+    ({"protocol": "m2.1"}, "m2.1", True),
+    ({"protocol": "m2.2"}, "m2.2", False),
+    ({"protocol": "m9"}, "m9", False),
+    ({"protocol": " m2.1"}, " m2.1", False),           # padded values are not normalised into approval
+])
+def test_control_protocol_resolution_matches_the_database_default(metrics, expected, approved):
+    from twin import pairing
+    assert pairing.control_protocol({"metrics": metrics}) == expected
+    assert (expected in pairing.APPROVED_CONTROL_PROTOCOLS) is approved
+
+
+def test_json_null_protocol_is_m2_in_both_layers(env, pg, scored, copies):
+    from bm_common import db
+    from twin import pairing
+    model = copies(scored["m2"], protocol=None)
+    assert env.execute("SELECT metrics -> 'protocol' = 'null'::jsonb FROM ml.model WHERE id = %s", (model,)).fetchone()[0]
+    with db.connect() as conn:
+        row = pairing.create(conn, "b-twin", scored["thermal"], model)
+        conn.commit()
+    assert row["protocol"] == "m2" and row["status"] == "DRAFT"              # the trigger accepted the label m2
+
+
+def test_padded_protocols_are_refused_in_both_layers(env, pg, scored, copies):
+    from bm_common import db
+    from bm_common.problems import ApiError
+    from twin import pairing
+    padded = copies(scored["m21"], protocol=" m2.1")
+    with db.connect() as conn, pytest.raises(ApiError) as exc:
+        pairing.create(conn, "b-twin", scored["thermal"], padded)
+    assert exc.value.code == "VALIDATION_FAILED" and "control_protocol_approved" in exc.value.detail
+    ins = ("INSERT INTO twin.model_pairing (id, building_id, thermal_model_id, control_model_id, status, protocol, "
+           "composed_at, activated_at) VALUES (gen_random_uuid(), 'b-twin', %s, %s, 'ACTIVE', %s, now(), now())")
+    with _twin_conn(pg) as twin:
+        for model, label in ((scored["m21"], " m2.1"), (scored["m21"], "m2.1 "), (padded, " m2.1")):
+            with pytest.raises(psycopg.errors.CheckViolation):
+                twin.execute(ins, (scored["thermal"], model, label))
+    assert env.execute("SELECT count(*) FROM twin.model_pairing WHERE building_id = 'b-twin'").fetchone()[0] == 0
+
+
+def test_twin_login_cannot_switch_off_the_safeguards(env, pg):
+    attempts = ["ALTER TABLE twin.model_pairing DISABLE TRIGGER model_pairing_check",
+                "ALTER TABLE twin.model_pairing DISABLE TRIGGER ALL",
+                "ALTER TABLE twin.model_pairing DROP CONSTRAINT model_pairing_active_protocol_ck",
+                "DROP TRIGGER model_pairing_check ON twin.model_pairing",
+                "CREATE OR REPLACE FUNCTION twin.check_model_pairing() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$",
+                "SET session_replication_role = replica"]
+    with _twin_conn(pg) as twin:
+        for sql in attempts:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                twin.execute(sql)
+    state = env.execute("""SELECT t.tgenabled, t.tgfoid::regproc::text,
+                                  (SELECT count(*) FROM pg_constraint WHERE conname = 'model_pairing_active_protocol_ck')
+                             FROM pg_trigger t WHERE t.tgname = 'model_pairing_check'""").fetchone()
+    assert tuple(state) == ("O", "twin.check_model_pairing", 1)
+
+
+@pytest.fixture(scope="module")
+def v10_db_preflight():
+    with PostgresContainer("postgres:16.16-alpine", username="postgres", password="postgres", dbname="buildingmind") as c:
+        conn = psycopg.connect(host=c.get_container_host_ip(), port=c.get_exposed_port(5432), user="postgres",
+                               password="postgres", dbname="buildingmind", autocommit=True)
+        for m in MIGRATIONS:
+            if m.name.startswith("V11__"):
+                break
+            conn.execute(m.read_text())
+        yield conn
+        conn.close()
+
+
+@pytest.mark.parametrize("condition", ["mislabelled_draft", "active_m22", "active_unknown"])
+def test_each_v11_preflight_condition_alone_stops_the_migration(v10_db_preflight, condition):
+    """V11 never succeeds on this database: every case leaves it at V10, unchanged."""
+    db = v10_db_preflight
+    n = {"mislabelled_draft": 1, "active_m22": 2, "active_unknown": 3}[condition]
+    building, thermal, control, pid = (f"b-pf{n}", f"00000000-0000-0000-0000-0000000003{n}0",
+                                       f"00000000-0000-0000-0000-0000000003{n}1", f"00000000-0000-0000-0000-0000000003{n}2")
+    model_protocol, label, status = {"mislabelled_draft": ("m2.2", "m2.1", "DRAFT"),
+                                     "active_m22": ("m2.2", "m2.2", "ACTIVE"),
+                                     "active_unknown": ("m9", "m9", "ACTIVE")}[condition]
+    db.execute("INSERT INTO core.building (id, name, timezone) VALUES (%s, %s, 'UTC')", (building, building))
+    for mid, kind, extra in ((thermal, "thermal", {}), (control, "control", {"thermal_model_id": thermal, "protocol": model_protocol})):
+        db.execute("""INSERT INTO ml.model (id, module, building_id, name, version, algorithm, status, metrics, trained_at)
+                      VALUES (%s, 'digital-twin', %s, %s, 'v', 'x', 'READY', %s, now())""",
+                   (mid, building, f"{building}-{kind}", Jsonb({"kind": kind, "test_scored_at": "2026-12-09T10:45:34+00:00", **extra})))
+    db.execute("INSERT INTO twin.twin_model (id, building_id, backend, version) VALUES (%s, %s, 'DATA_DRIVEN', 'v')", (thermal, building))
+    db.execute("""INSERT INTO twin.model_pairing (id, building_id, thermal_model_id, control_model_id, status, protocol,
+                                                  composed_at, activated_at)
+                  VALUES (%s, %s, %s, %s, %s, %s, now(), CASE WHEN %s = 'ACTIVE' THEN now() END)""",
+               (pid, building, thermal, control, status, label, status))
+    schema = _schema_state(db)
+    data = db.execute("SELECT id::text, p::text FROM twin.model_pairing p ORDER BY id").fetchall()
+    with pytest.raises(psycopg.errors.CheckViolation) as exc:
+        db.execute(V11.read_text())
+    message = str(exc.value)
+    mislabelled, unapproved = message.split("control model's: [")[1].split("]")[0], message.split("unapproved protocol: [")[1].split("]")[0]
+    if condition == "mislabelled_draft":
+        assert (mislabelled, unapproved) == (pid, "")
+    else:
+        assert (mislabelled, unapproved) == ("", pid)
+    assert _schema_state(db) == schema
+    assert db.execute("SELECT id::text, p::text FROM twin.model_pairing p ORDER BY id").fetchall() == data
+    db.execute("DELETE FROM twin.model_pairing WHERE id = %s", (pid,))           # test rows only
+
+
 # ---------------------------------------------------------------- CLI
 
 def _cli(monkeypatch, capsys, *argv):
