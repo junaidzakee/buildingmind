@@ -85,6 +85,30 @@ Last updated: 2026-12-09
 - Review (section 9.8 of the research doc): controllers stable (no oscillatory modes), but the twin's valve reacts at once where real valves lag 2–28 h; DFAB power offset (0.39 kW) is not physical (meter ~0 kW with valves closed) and, with energy as |P|, cancels in heating differences but understates cooling savings by up to 2 × 0.39 kW (~18.6 kWh/day, sign can flip) and adds ~9.3 kWh/day to absolute energy.
 - Milestone 3 rules (section 9.9): models chosen by explicit thermal and controller ids, not the ACTIVE flag; DFAB setpoint scenarios assumption-dependent; SolAce and UMAR setpoint what-ifs not usable; UMAR 275/276 and ROBOD excluded.
 
+### S4 diagnostic review and corrections (2026-12-11; research doc sections 12–13)
+
+Read-only review using training and validation data only. No model, result, migration or contract was changed.
+- **Corrected descriptions:**
+  - SolAce and UMAR have `heating_power` and `cooling_power` meters that the twin does not read, so their energy is `UNAVAILABLE` for lack of a power model, not of a measurement.
+  - DFAB and UMAR valves are on/off: the 15-min value is the share of time open, and DFAB zones have 1–7 valves, not 3.
+  - Measured meter power and modelled HVAC power are separate result types.
+- **DFAB power model:**
+  - The M2 'pooled' offset understates cooling savings by up to 2 × 0.39 kW.
+  - M2.1 'split' has seasonal bias on validation: winter −0.46 kW, autumn −0.47, summer +0.24. Heat per open valve rises in the cold, and the supply temperature is unobserved.
+  - Daily energy is worse than yesterday's measured energy.
+- **Valve dynamics:**
+  - The measured valve stays open or shut for hours because the thermostat cycles against a slow slab. The actuators respond within about 2 h of a setpoint step.
+  - M2 (instant) does not reproduce this persistence, and M2.1's 2.5–27 h lag is a weakly identified statistical relaxation.
+  - Temperature over 24 h cannot identify valve timing.
+- **Scenario consequences:** energy differences, onset and recovery timing, rebound peaks and `peak_kw` are indicative extrapolations; no intervention accuracy is known.
+- **Remediation protocol `m2.2`:**
+  - Metrics, including valve average-opening error as a co-primary metric, fixed before any fit.
+  - Training-year cross-validation for selection; the validation year for confirmation.
+  - Identical runs against persistence and M2.1.
+  - Adoption thresholds fixed in advance; freeze, then test once.
+  - Leakage disclosed: the hypotheses were formed after the M2 and M2.1 test results were seen.
+- **Order:** R0 (docs, done) → R1 (evaluation code) → R2 (mode from the meter) → R3 (valve dynamics); R4 (DFAB power) after R1; R6 (HVAC_OFF coverage rule) and R5 (SolAce power) need approval; R7 (SolAce and UMAR setpoint support) after R2. Each step is reviewed before the next. **M3 stage 2 is paused** until R2–R4 and R6 are settled.
+
 ### S4 limitations still open (milestone 1)
 
 - DFAB `zone_setpoint` meaning unconfirmed; setpoints are not a model input yet, and no result verifies setpoint behaviour.
@@ -128,7 +152,7 @@ Last updated: 2026-12-09
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) on `feat/twin-m3`, awaiting review** (see below)), then optimisation.
+4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) on `feat/twin-m3`, awaiting review; stage 2 paused for model remediation `m2.2` (R0 documentation done, R1 next after approval)** (see below)), then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
@@ -148,7 +172,7 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
   - Tests: 12 new (63 S4).
   - Finding for stage 3: training has closed-valve runs of 9–18 days, so the approved 6-h HVAC_OFF rule will be
     rechecked against closed valves under demand; any change goes up for approval.
-- **Remaining stages** (each reviewed before the next): 2 timeline simulation (equal to the milestone-2 closed loop
+- **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13): 2 timeline simulation (equal to the milestone-2 closed loop
   for constant timelines); 3 inputs and validity checks; 4 results (energy, peak, stored heat); 5 S2 comfort
   client, orchestrator, input hash and `scenario-verify`; 6 real-data runs on training/validation dates and docs;
   then full regression and PR.
