@@ -70,7 +70,7 @@ Last updated: 2026-12-09
   - Real data (test year, scored once): closed-loop air temperature at 24 h beats the open loop in all three buildings (DFAB 0.72 vs 0.75 K) and persistence in the building means; every zone selected P; all 12 controllers stable and plausible; valve prediction worse than valve persistence in DFAB and SolAce; SolAce and UMAR gains near zero. DFAB setpoint evidence consistent with a room setpoint in 7/7 zones (validation) and 6/7 (test) — evidence, not confirmation. DFAB power: 15-min RMSE 0.96 kW vs 1.01 weather-only; 24-h energy RMSE 15.2 kWh vs 9.8 for yesterday's energy (worse).
   - Tests: 14 new (40 S4 in all): PI recovery with anti-windup, mode reset, plausibility and instability flags, evidence rule, power recovery, closed loop on the measured valve equal to the open loop, synthetic controller and meter recovery, leakage, test-once, thermal model untouched, activation refused, request validation.
 
-- **Build step 5 — S4 digital twin, milestone 2.1: valve lag and offset-free DFAB power** (branch `feat/twin-m2.1`, not merged); section 10 of the research doc:
+- **Build step 5 — S4 digital twin, milestone 2.1: valve lag and offset-free DFAB power** (merged into `main` on 2026-12-10 through PR #8 as `80d9579`); section 10 of the research doc:
   - Protocol `m2.1` (default; `m2` reproduces milestone 2, checked: 866 validation metrics identical): first-order valve lag selected per zone by a rule fixed before fitting (valve replay >= 2 % better, closed-loop temperature <= 2 % worse); DFAB power with separate heating/cooling capacities and no offset (6.72 / 3.91 kWh/K; 0 kW with valves closed). Fixes proposed after the milestone-2 test results were seen (disclosed).
   - New control models (test scored once): DFAB `90c0fa5c…`, UMAR `6688670c…`, SolAce `13ce60bb…`. Milestone-1 thermal and milestone-2 control models byte-identical.
   - Test year: valve error down 15 % (DFAB) and 23 % (SolAce; now beats valve persistence; DFAB still does not, 0.33 vs 0.30); 24-h temperature not improved (DFAB 0.724 vs 0.720 K); DFAB 24-h energy RMSE 13.8 kWh (M2 15.2), still worse than yesterday's 9.8; DFAB HVAC_OFF/HVAC_REDUCE energy direction right in 100 % of validation runs (M2 86/91 %).
@@ -128,9 +128,31 @@ Last updated: 2026-12-09
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) on `feat/twin-m2.1`, awaiting review; then milestone 3 scenario engine (design approved)), then optimisation.
+4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) on `feat/twin-m3`, awaiting review** (see below)), then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
+
+### S4 milestone 3 (design approved 2026-12-10; built in stages)
+
+Scope: scenario engine and CLI only; HTTP endpoints and batch stay in milestone 4. No retraining, no change to
+M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Research doc section 11.
+
+- **Stage 1 — pairings, migration V10, CLI** (branch `feat/twin-m3`, awaiting review):
+  - V10 (new file): `twin.model_pairing` with a consistency trigger and one ACTIVE pairing per building; DRAFT
+    backfill of every existing control model (deterministic ids); `twin.scenario` gains `pairing_id`, `request`,
+    `inputs_sha256`, `engine_version`; `twin.scenario_result.energy_kwh`/`peak_kw` nullable with `energy_basis`
+    and `stored_heat`; `bm_r_twin` loses read access to `occ`. Applied to the local database by Flyway.
+  - `twin/pairing.py` and CLI commands `pairing-list/create/compose/validate/activate/retire/show`.
+  - Local database: M2.1 pairings ACTIVE (DFAB `0ecb5982…`, SolAce `d8313693…`, UMAR `dabf6ada…`), M2 pairings
+    DRAFT; all 462 `ml.model` and 6 `twin.twin_model` rows byte-identical.
+  - Tests: 12 new (63 S4).
+  - Finding for stage 3: training has closed-valve runs of 9–18 days, so the approved 6-h HVAC_OFF rule will be
+    rechecked against closed valves under demand; any change goes up for approval.
+- **Remaining stages** (each reviewed before the next): 2 timeline simulation (equal to the milestone-2 closed loop
+  for constant timelines); 3 inputs and validity checks; 4 results (energy, peak, stored heat); 5 S2 comfort
+  client, orchestrator, input hash and `scenario-verify`; 6 real-data runs on training/validation dates and docs;
+  then full regression and PR.
+- Contract additions (`twin_model_id`, `stored_heat`) deferred to milestone 4 (decision 10).
 
 ## Open items
 
@@ -139,5 +161,5 @@ Last updated: 2026-12-09
 - Carbon: Electricity Maps free CSVs were discontinued (Mar 2026); using the UNIGE typical-year hourly Swiss CO2 file in `data/raw/carbon/` instead. Optional: apply for Electricity Maps academic access for dated hourly series.
 - Confirm licences for NEST raw data and ROBOD.
 - Claude API key for the agentic-ai service (needed from S5 onward).
-- Git: GitHub repository `junaidzakee/buildingmind` (remote `origin`); S1, S2 and S3 merged into `main` through PRs #1–#3 (status record PR #4); S4 milestone 1 merged through PR #5 (status record PR #6, folded into PR #7); S4 milestone 2 merged through PR #7; milestone 2.1 is a separate PR. No CI is configured; checks are run locally.
+- Git: GitHub repository `junaidzakee/buildingmind` (remote `origin`); S1, S2 and S3 merged into `main` through PRs #1–#3 (status record PR #4); S4 milestone 1 merged through PR #5 (status record PR #6, folded into PR #7); S4 milestone 2 merged through PR #7; milestone 2.1 merged through PR #8. No CI is configured; checks are run locally.
 - End-to-end smoke test: when the ingestion worker is running it can claim the smoke test's ingestion job (which fails by design on a missing file) before the "job is QUEUED" check, failing that check and the following 409 check. Not a backend defect; the test should tolerate a claimed job.
