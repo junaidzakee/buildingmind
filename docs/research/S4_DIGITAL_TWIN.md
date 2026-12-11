@@ -1623,3 +1623,48 @@ the validation result is seen.
 - One validation year contains one spring. The training gain came mostly from spring.
 - Closed-loop temperature uses the frozen M1 model, which is out of sample on validation.
 - Weekly blocks with about 52 weeks give approximate intervals.
+
+**R3 validation outcome (2026-12-11; `r3-validate`, harness `84165d1`, protocol `daeaf43`; scored once):**
+DFAB candidate B **passes** all point-value rules of §6. This is not adoption: a separate review decides
+what happens next.
+
+| Rule (validation, against frozen M2.1) | Result | Limit | |
+|---|---|---|---|
+| 1. V1 | −7.8 % | ≤ −3 % | pass |
+| 2. V1 lower | yes | < 0 | pass |
+| 3. V1 95 % interval (reported only) | [−18.0, +0.6] | not used | upper end above 0 |
+| 4. Zones with lower V1 | 7 of 7 | ≥ 5 of 7 | pass |
+| 5. Operating days | +1.8 % [+0.1, +4.0] | ≤ +2 % | pass (narrow) |
+| 6. Worst season | JJA +4.6 % | ≤ +5 % | pass (narrow) |
+| 7. Closed-loop criterion | +0.13 % [+0.00, +0.30] | ≤ +2 % (interval ≤ +6 %, reported only) | pass |
+| 8. False openings on shut days | 58.2 → 22.9 % (−61 %) | cut ≥ 25 % | pass |
+
+**Other results:**
+- **Seasons, V1:** DJF −0.3 %, MAM −18.9 % [−42.2, +2.8], JJA +4.6 %, SON −4.4 %.
+- **Fully shut days, V1:** −48.8 %.
+- **V2:** −14.9 % [−31.1, +1.6].
+- **Against persistence:** V1 −21.9 %; M2.1 itself −15.3 %.
+- **Per zone, V1:** 371 −6.6, 472 −7.9, 474 −16.0, 476 −2.5, 571 −1.1, 573 −5.3, 574 −14.4 %.
+  - Zones 474 and 574 give 58 % of the gain.
+  - Zone 571 is +6.5 % in spring.
+- **Operating days:** +1.7 to +2.5 % in six zones and −0.3 % in 574. The extra operating-day error
+  comes from spring (58 %) and summer (37 %).
+- **Gate activity:**
+  - fires on 8.2 % of runs: spring 21–30 %, autumn 3–5 %, summer 1 %, winter ≤ 1 %;
+  - 20.8 % of gated runs were not fully shut days;
+  - missing valve history 0 %, insufficient meter history 0 %.
+- **Energy and peak (secondary; same power model, closed loop):**
+  - 24-h energy +4.3 % [+0.4, +9.6]; spring +12.4 %, summer +5.1 %;
+  - peak +3.6 % [+1.0, +6.8];
+  - both are larger losses than in cross-validation (+1.6 % and +1.5 %).
+
+**Compared with cross-validation:**
+- The direction and size of the V1 gain, and its concentration in spring, are reproduced on the third
+  year.
+- The operating-day, summer, energy and peak losses are larger than in cross-validation.
+- The V1 interval includes zero.
+
+**Status:**
+- Nothing was fitted on validation. No model row or artefact was written.
+- The test year was not read: the loaded data ends 2022-06-30 23:45 UTC.
+- The marker `r3-val-r3_gate_B.started` blocks a second run.
