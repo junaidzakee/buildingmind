@@ -1088,7 +1088,7 @@ Only the candidates listed here are fitted. A new candidate needs an amendment f
 
 **Order** (each step reviewed before the next):
 1. R0, documentation and this protocol (done).
-2. R1, evaluation code: V2/V3, P2/P5/P6, cross-validation folds, bootstrap; no new model.
+2. R1, evaluation code: V2/V3, P2/P5/P6, cross-validation folds, bootstrap; no new model (done; 13.9).
 3. R2, then R3.
 4. R4, after R1.
 5. R6, after R1 and approval.
@@ -1109,3 +1109,124 @@ validity rules depend on them.
 - Empa's control documentation, to confirm the DFAB setpoint meaning and identify the signal UMAR's
   controller uses;
 - any intervention ground truth (a planned step test or BOPTEST).
+
+### 13.9 Amendment 1: R1 evaluation framework and decision rules (2026-12-11, before any `m2.2` fit)
+
+**What was known when this was written.** No `m2.2` candidate has been fitted. The R1 code had been run once
+on the training split for the M2.1 recipe (results below), and the section 12 diagnostics had used
+validation. Nothing from the test year was read beyond the stored milestone 2 and 2.1 metrics (13.7).
+
+**Implementation** (`twin/evaluation.py`, CLI `twin.experiments eval-cv --building X --control <id>`):
+- **Data.** Only the training split, plus the 5-day lookback before it. The loader asserts that no row at or
+  after the end of training is read, so validation and test are never loaded.
+- **Folds.** A and B as in 13.2. On splits shorter than 18 months (synthetic tests only) the two halves.
+- **Embargo.** When the scored fold comes first (B→A), the first 384 steps (4 days: 72-h warm-up plus
+  24-h running mean) of the fitting fold are not used as fitting targets, so no fit sees held-out data.
+  A→B needs no embargo: scored runs may warm up on fold A inputs, never on its targets (13.2).
+- **Comparators on identical runs.** Each metric scores every model on the same Runs object (same starts,
+  start states, weather, setpoints and measured valves); a SHA-256 fingerprint of the runs is stored, and
+  the bootstrap refuses unmatched units. DFAB energy and peak use 24-h runs complete for all seven power
+  zones and for the meter over the run and the day before.
+- **The M2.1 reference in cross-validation is "M2.1 refit":** the frozen zone structure (instant or lag,
+  chosen on validation in milestone 2.1) with its parameters refitted on the fitting fold only. The stored
+  M2.1 model saw both training years, so it is in-sample here; it is reported only as "frozen in-sample"
+  to show the optimism of in-sample scores and is never used as the comparator for adoption.
+- **Thermal model.** Closed-loop temperature uses the frozen M1 model, fitted on both training years. It is
+  partly in-sample for every controller alike; differences between controllers are fair, absolute
+  temperature errors are optimistic.
+- **Metrics stored per building, zone, direction and season:** temperature at 1, 6 and 24 h (persistence,
+  open loop with measured valves, M2.1 refit, M2.1 frozen); V1, V2, V3; heating/cooling direction
+  accuracy of the model's mode against the sign of the measured meter (steps with |P| ≥ 0.5 kW; baseline:
+  the sign of the previous 24 h meter mean); for DFAB P1, P2, P3 (meter and model with every valve closed),
+  P6, power-sign accuracy, 24-h energy (P4) and 24-h peak (P5) from measured and from closed-loop valves,
+  against yesterday's measured values and the weather-only regression.
+- **SolAce and UMAR meters** are read for the direction check only. Their energy stays `UNAVAILABLE`
+  (R5 pending).
+- **Bootstrap.** Paired, ISO-week blocks, 1,000 resamples, seed 0, the same weeks for every zone, zones
+  weighted equally. The two-direction average uses the mean of the two directions' bootstrap samples.
+  Buildings are never pooled.
+- **Storage.** Results are JSON files with a SHA-256 sidecar under
+  `<artefact root>/evaluations/digital-twin/<building>/`. Migrations are out of scope for R1, so they are
+  not yet in the database (CLAUDE.md asks for metrics in the database); a table for evaluation runs is
+  proposed for a later, approved migration. No model row, artefact, metric or test stamp is written.
+
+**Decision rule for every adoption threshold of 13.5** (replaces "cross-validated X" there):
+1. **Per building.** Each building is decided on its own; buildings are never combined.
+2. **Comparator.** For R2 and R3 the M2.1 comparator is "M2.1 refit" on the same folds; persistence is as
+   in 13.4. For R4 the comparator is 'split' refitted on the same folds.
+3. **Improvement criteria** ("at least x % lower") hold only if all three are true:
+   - the two-direction average relative change is ≤ −x %;
+   - each direction on its own is below zero (the same sign in A→B and B→A);
+   - the upper bound of the 95 % interval of the two-direction average is below zero.
+4. **Zone share** ("in at least two-thirds of zones") counts zones that improve in **both** directions
+   (DFAB: at least 5 of 7; SolAce: 2 of 2; UMAR: 2 of 3).
+5. **Regression limits** ("at most y % worse") hold only if the average and each direction are ≤ +y %, and
+   the upper bound of the 95 % interval of the average is ≤ +3y % (non-inferiority margin).
+6. **Plausibility** checks must pass in both directions' fits as well as in the final fit.
+7. **Validation confirmation** (13.2) is unchanged: the point criteria of 13.5 are checked once on
+   validation for the candidate refitted on the whole training split; no interval is required there and
+   no retuning follows a failure.
+
+**Thresholds restated under this rule** (numbers from 13.5, not changed):
+- **R2 (mode from the meter):** V1 ≥ 2 % lower than M2.1 refit (rule 3) in ≥ ⅔ of zones (rule 4);
+  closed-loop criterion ≤ 2 % worse (rule 5); plausible (rule 6). Mode direction accuracy and the
+  fallback share are reported.
+- **R3 (relaxation):** identifiable in both fitting folds (2 % band spans ≤ factor 3); V2 ≥ 5 % lower than
+  persistence (rules 3 and 4); V1 ≤ 2 % worse than M2.1 refit and closed-loop criterion ≤ 2 % worse
+  (rule 5).
+- **R4 (DFAB power):** P1 ≥ 2 % lower than 'split' refit (rule 3); the sum of |seasonal biases| ≥ 25 % lower
+  as the two-direction average and lower in each direction; analytic P3 ≤ 0.1 kW and P6 ≥ 0 in both fold
+  fits. 24-h energy and peak against yesterday are reported, not used for adoption.
+- **R5 (pending approval):** P1 ≥ 10 % lower than the weather-only regression (rule 3); |daily bias| ≤ 10 %
+  of mean daily |E| in each direction; P3 ≤ 0.1 kW.
+- **R6 (pending approval):** a band's supported duration D needs at least 5 closed stretches in training
+  and at least 2 in each fold; in training-year cross-validation, a band with at least 20 closed 24-h runs
+  in the scored fold keeps D only if its closed-run 24-h open-loop RMSE is ≤ 1.25 × that of open-valve runs
+  in both directions; the validation check of 13.5 follows unchanged.
+
+**R1 results for the M2.1 recipe** (training-year cross-validation; relative RMSE change of M2.1 refit
+against the comparator, two-direction average with 95 % interval, building mean of zones; negative is
+better):
+
+| Metric | DFAB (7 zones) | SolAce (2) | UMAR (3) |
+|---|---|---|---|
+| V1 vs valve persistence | −15.7 % [−23.9, −6.9] | −0.6 % [−11.0, +12.5], directions disagree | −20.7 % [−27.2, −13.8] |
+| V2 vs valve persistence | −21.6 % [−36.0, −7.6] | +1.3 % [−14.2, +20.4], directions disagree | −24.9 % [−34.7, −14.6] |
+| V3 vs valve persistence | −19.2 % [−30.1, −8.3] | −1.4 % [−13.0, +12.9], directions disagree | −21.4 % [−29.7, −13.1] |
+| T 1 h vs persistence | −9.2 % [−10.4, −7.8] | −7.6 % [−9.6, −5.6] | +3.6 % [+2.5, +4.8] (worse) |
+| T 6 h vs persistence | −33.4 % [−35.3, −31.3] | −36.5 % [−39.9, −33.0] | −9.0 % [−10.1, −7.9] |
+| T 24 h vs persistence | −15.2 % [−19.8, −10.8] | −5.0 % [−9.6, +0.4] | −4.7 % [−7.6, −1.6] |
+| T 24 h vs open loop (measured valves) | −2.0 % [−2.7, −1.5] | +1.0 % [−1.1, +3.0] | +0.6 % [−1.8, +2.8], directions disagree |
+| V1, frozen in-sample vs refit (optimism) | −7.1 % | −13.3 % | −5.9 % |
+| V2, frozen in-sample vs refit (optimism) | −10.7 % | −22.7 % | −9.9 % |
+
+- **DFAB valves.** Valve improvements over persistence are significant on average but come mostly from
+  A→B. In B→A they are inconclusive, and zones 476 and 573 are worse than persistence there.
+- **SolAce valves.** The M2.1 recipe does not beat valve persistence: A→B improves by 12–23 %, B→A is
+  11–25 % worse.
+- **DFAB power** (building meter; 'split' refit against the comparator):
+  - P1 is 10.2 % lower than weather-only [−16.0, −5.2].
+  - Seasonal bias, A→B: DJF −0.10, MAM +0.14, JJA −0.28, SON −0.49 kW. B→A: −0.31, +0.13, +0.39, −0.19 kW.
+  - P3 is 0 by construction; the meter with every valve closed averages 0.02–0.07 kW.
+  - P6 (smallest heat per opening, lower-bound mode): 4.5 (A→B fit) and 3.5 kWh/K (B→A fit).
+  - 24-h energy from measured valves is 25.6 % worse than yesterday's measured energy [+11.9, +41.0], and
+    from closed-loop valves 22.4 % worse [+10.7, +35.6]. Against weather-only it is 9.7 % lower
+    [−20.8, +3.1] (inconclusive).
+  - The 24-h peak is 81.5 % worse than yesterday's from measured valves and 93.6 % worse from closed-loop
+    valves, with peak bias −1.3 to −2.1 kW. The power model's peak error therefore dominates, not the
+    controller's smoothing. `peak_kw` stays indicative only.
+- **Heating/cooling direction.** The sign of the previous 24 h meter mean matches the measured sign on
+  98–99.7 % of steps. The switch-over mode of M2.1 matches on 94–99 % in DFAB, 92–99.7 % in SolAce and
+  98–99.6 % in UMAR. This is consistent with the motivation for R2, but it is not a selection result.
+
+**Limitations of R1:**
+- These are observational prediction errors; there is no intervention ground truth, and better
+  observational scores are not evidence of what-if accuracy.
+- B→A predicts the past, and fold A contains the 2020 occupancy change.
+- The frozen M1 thermal model is in-sample for both folds.
+- M2.1's zone structures were chosen on validation.
+- Weekly blocks do not capture dependence longer than a week; with 52 weeks per fold, intervals are
+  approximate.
+- The hypotheses being tested were formed after the M2 and M2.1 test results were seen (13.7), so the
+  eventual test scoring is not a fully untouched protocol.
+

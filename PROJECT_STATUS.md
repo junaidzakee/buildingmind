@@ -107,7 +107,8 @@ Read-only review using training and validation data only. No model, result, migr
   - Identical runs against persistence and M2.1.
   - Adoption thresholds fixed in advance; freeze, then test once.
   - Leakage disclosed: the hypotheses were formed after the M2 and M2.1 test results were seen.
-- **Order:** R0 (docs, done) → R1 (evaluation code) → R2 (mode from the meter) → R3 (valve dynamics); R4 (DFAB power) after R1; R6 (HVAC_OFF coverage rule) and R5 (SolAce power) need approval; R7 (SolAce and UMAR setpoint support) after R2. Each step is reviewed before the next. **M3 stage 2 is paused** until R2–R4 and R6 are settled.
+- **R1 evaluation framework (done, branch `feat/twin-r1-eval`; research doc 13.9):** `twin/evaluation.py` and `eval-cv` CLI. Training-year cross-validation (A→B, B→A with a 4-day embargo, average), training rows only, every model on identical runs with fingerprints, weekly-block bootstrap, per building, zone, direction and season; M2.1 refitted per fold as the fair reference (the stored M2.1 is in-sample). Decision rules for R2–R6 fixed before any fit: average, both directions and the 95 % interval. Findings: M2.1 beats valve persistence in DFAB and UMAR but not SolAce (directions disagree); DFAB 24-h energy is 22–26 % worse than yesterday's and peaks are underestimated by 1.3–2.1 kW. Results are JSON files under the artefact root, not yet in the database (no migration in R1). 12 tests.
+- **Order:** R0 (docs, done) → R1 (evaluation code, done) → R2 (mode from the meter) → R3 (valve dynamics); R4 (DFAB power) after R1; R6 (HVAC_OFF coverage rule) and R5 (SolAce power) need approval; R7 (SolAce and UMAR setpoint support) after R2. Each step is reviewed before the next. **M3 stage 2 is paused** until R2–R4 and R6 are settled.
 
 ### S4 limitations still open (milestone 1)
 
@@ -152,7 +153,7 @@ Read-only review using training and validation data only. No model, result, migr
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) on `feat/twin-m3`, awaiting review; stage 2 paused for model remediation `m2.2` (R0 documentation done, R1 next after approval)** (see below)), then optimisation.
+4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) on `feat/twin-m3`, awaiting review; stage 2 paused for model remediation `m2.2` (R0 documentation and R1 evaluation framework done, R2 next after approval)** (see below)), then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
