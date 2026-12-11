@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from bm_common.problems import ApiError
 from twin import control, evaluation
 from tests.test_control import THERMAL, _zone
 
@@ -134,3 +135,28 @@ def test_r3_cross_validation_decides_without_touching_any_model(env, trained, co
     with pytest.raises(ValueError):
         evaluation.cross_validate("b-twin", mid, boot=10, r2=True, r3=True)
     assert evaluation.save(result).name.startswith("r3-cv-")
+
+
+# ---------------------------------------------------------------- validation confirmation on b-twin
+
+def test_r3_validation_confirmation_scores_once_without_touching_any_model(env, trained, control_m21_trained):
+    before = _rows(env)
+    mid = control_m21_trained["model_id"]
+    result = evaluation.validate_r3("b-twin", mid, "r3_gate_B", boot=50)
+    assert _rows(env) == before                                       # no model row written or changed
+    meta = result["meta"]
+    assert meta["candidate"] == "r3_gate_B" and meta["reference"] == evaluation.VAL_REF
+    assert pd.Timestamp(meta["data_window"][1]) < pd.Timestamp(meta["validation"][1])   # never the test year
+    d = result["r3_validation_decision"]
+    assert isinstance(d["passed"], bool) and len(d["checks"]) == 7
+    assert set(d["reported_not_deciding"]) == {"3_v1_rel_ci95", "3_v1_interval_upper_below_zero",
+                                               "7_criterion_rel_ci95", "7_criterion_interval_upper_within_6pct"}
+    assert "V1: r3_gate_B vs m21_frozen" in result["comparisons"]
+    assert not any("gate_A" in k for z in result["zones"].values() for k in z.get("gate", {}))
+    assert not any("r3_gate_A" in k for k in result["comparisons"])
+    for z in ("z-1r", "z-2r"):
+        g = result["zones"][z]["gate"]
+        assert set(g["false_open"]) >= {"m21_frozen", "r3_gate_B", "persistence"}
+    with pytest.raises(ApiError):                                     # one time only
+        evaluation.validate_r3("b-twin", mid, "r3_gate_B", boot=10)
+    assert evaluation.save(result, tag="val").name.startswith("r3-val-")

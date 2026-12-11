@@ -38,6 +38,11 @@ and the single test scoring of a confirmed candidate, always by explicit model i
     ./infrastructure/scripts/run-ml.sh twin twin.experiments r2-test --building b-dfab --model <candidate id>
     ./infrastructure/scripts/run-ml.sh twin twin.experiments eval-cv --building b-dfab --control <m2.1 id> --r3
 
+R3 validation confirmation (research doc 13.12), once per building and candidate, by explicit ids; it
+reads the validation year (never the test year), fits nothing and writes a JSON file, never a model row:
+
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments r3-validate --building b-dfab --control <m2.1 id> --candidate r3_gate_B
+
 `train --activate` activates the new model: selection uses validation only, never test.
 """
 
@@ -195,11 +200,30 @@ def eval_cv(building: str, control_id: str, boot: int, r2: bool = False, r3: boo
             print(f"  {'ok  ' if v else 'FAIL'} {k}")
 
 
+def r3_validate(building: str, control_id: str, cand: str, boot: int) -> None:
+    try:
+        result = evaluation.validate_r3(building, control_id, cand, boot)
+    except ApiError as exc:
+        raise SystemExit(f"{exc.code}: {exc.detail}") from None
+    path = evaluation.save(result, tag="val")
+    print(f"saved {path}")
+    for name, c in result["comparisons"].items():
+        print(f"{name:55s} {c['rel'] * 100:+.1f}% [{c['rel_ci95'][0] * 100:+.1f}, {c['rel_ci95'][1] * 100:+.1f}] "
+              f"{c['verdict']}" if c.get("rel") is not None else f"{name:55s} n/a")
+    d = result["r3_validation_decision"]
+    print(f"R3 validation confirmation for {building}, {cand}: {'PASSED' if d['passed'] else 'FAILED'} (point values)")
+    for k, v in d.get("checks", {}).items():
+        print(f"  {'ok  ' if v else 'FAIL'} {k}")
+    for k, v in d.get("reported_not_deciding", {}).items():
+        print(f"  (reported) {k}: {v}")
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["train", "test", "filters", "table", "control-train", "control-test",
-                                            "control-table", "eval-cv", "r2-train", "r2-test", *PAIRING_COMMANDS])
+                                            "control-table", "eval-cv", "r2-train", "r2-test", "r3-validate",
+                                            *PAIRING_COMMANDS])
     parser.add_argument("--building")
     parser.add_argument("--activate", action="store_true")
     parser.add_argument("--thermal", help="thermal model id (pairing-create)")
@@ -212,6 +236,7 @@ def main() -> None:
     parser.add_argument("--r2", action="store_true", help="eval-cv: also the R2 meter-mode candidate and its decision")
     parser.add_argument("--r3", action="store_true", help="eval-cv: also the R3 closure-gate candidates A and B and their decisions")
     parser.add_argument("--model", help="r2-test: the candidate control model id")
+    parser.add_argument("--candidate", choices=sorted(evaluation.R3_CANDIDATES), help="r3-validate: the R3 candidate")
     args = parser.parse_args()
     if args.command in PAIRING_COMMANDS:
         pairing_command(args)
@@ -248,6 +273,10 @@ def main() -> None:
         if not args.control:
             parser.error("eval-cv needs --control (an explicit control model id)")
         eval_cv(args.building, args.control, args.boot, args.r2, args.r3)
+    elif args.command == "r3-validate":
+        if not args.control or not args.candidate:
+            parser.error("r3-validate needs --control (the frozen m2.1 control model id) and --candidate")
+        r3_validate(args.building, args.control, args.candidate, args.boot)
     elif args.command == "r2-train":
         if not args.control:
             parser.error("r2-train needs --control (the frozen m2.1 control model id)")
