@@ -4,7 +4,9 @@ Status: **milestones 1, 2 and 2.1 merged; milestone 3 in progress**. Milestone 1
 models, sections 1–8) is merged (PR #5). Milestone 2 (zone controllers, closed loop and HVAC thermal
 power, section 9) is merged with its documented limitations (PR #7). Milestone 2.1 (valve lag and
 offset-free DFAB power, section 10) is merged (PR #8). Milestone 3 (scenario engine, section 11): stage 1
-(model pairings, migration V10, CLI) on branch `feat/twin-m3`, awaiting review. Service `digital-twin` 0.1.0, contract `digital-twin.v1.yaml` 1.1.0 (unchanged
+(model pairings, migration V10, CLI) on branch `feat/twin-m3`, awaiting review; **stage 2 paused** until the
+model remediation is done. Diagnostic review and corrections: section 12. Remediation protocol `m2.2`, written
+before any model change: section 13. Service `digital-twin` 0.1.0, contract `digital-twin.v1.yaml` 1.1.0 (unchanged
 by milestone 2). All numbers come from the models stored in `ml.model` (module `digital-twin`) and
 `twin.twin_model`, trained, selected and evaluated on 2026-12-09. Later milestones (scenario engine,
 baseline comparison and batch, API and Docker integration, scientific validation of what-if runs) are
@@ -40,10 +42,18 @@ scenario engine.
 
 | Building | Zones modelled | Valve signal | HVAC meter | Split (train / validation / test) |
 | --- | --- | --- | --- | --- |
-| DFAB | 7 | 3 `valve_position` per zone, averaged where all report; mode-agnostic | building, signed | Jul 2019–Jun 2021 / Jul 2021–Jun 2022 / Jul 2022–Jun 2023 |
-| UMAR | 5 | 1–2 `valve_position` per zone; mode-agnostic | none | same |
-| SolAce | 2 | 1 `valve_position` per zone; mode-agnostic | none | same |
+| DFAB | 7 | 1–7 on/off `valve_position` per zone (371: 7; 472, 476, 571, 574: 3; 474, 573: 1), averaged where all report; mode-agnostic | building `hvac_power`, signed (read by the twin) | Jul 2019–Jun 2021 / Jul 2021–Jun 2022 / Jul 2022–Jun 2023 |
+| UMAR | 5 | 1–3 on/off `valve_position` per zone (273: 3; others 1); mode-agnostic | `heating_power` and `cooling_power`, unsigned, covering rooms 272–276 (ingested; **not read by the twin**) | same |
+| SolAce | 2 | 1 modulating `valve_position` per zone (%); mode-agnostic | `heating_power` and `cooling_power`, unsigned (ingested; **not read by the twin**) | same |
 | ROBOD | 0 of 5 | `cooling_valve_position` (3 rooms) | none | Sep–Dec 2021 (own split) |
+
+**Correction (2026-12-11, section 12.1).** This table originally gave DFAB "3 valves per zone" and UMAR and
+SolAce "no HVAC meter". Both were wrong. Valve counts come from the dataset mappings. DFAB and UMAR valves
+are on/off (NEST metadata "[0/1]"): a 15-min value is the share of time the zone's valves were open (steps
+of 1/15 per valve), not a modulating position. SolAce and UMAR do have heating and cooling meters, but
+the twin reads only `hvac_power`, so it has no power model for them. "UNAVAILABLE" energy in milestones
+2–3 therefore means "no power model", not "no measurement". No result in sections 5–11 changes: none used
+these meters.
 
 Weather: building-level outdoor temperature and global horizontal irradiance (Open-Meteo, hourly,
 carried forward up to 1 h onto the 15-min grid), and the 24-h outdoor running mean (past values only).
@@ -301,8 +311,9 @@ laptop: 6–26 s per building. Commands, run as the service's own `bm_twin` logi
    until the meaning is confirmed.
 2. **Open loop.** The valve is the measured valve. A what-if run needs a controller model (milestone 2);
    errors here are a lower bound on what-if errors.
-3. **No energy yet.** The HVAC power model is milestone 2; only DFAB has a meter, building-level and
-   probably thermal.
+3. **No energy yet.** The HVAC power model is milestone 2. Only DFAB's meter is read by the twin; it
+   is building-level and probably thermal. (Corrected 2026-12-11: SolAce and UMAR also have heating and
+   cooling meters, which the twin does not read; section 12.1.)
 4. **Zones are independent.** No heat exchange between neighbouring zones; no internal-gain or
    occupancy profile (a constant `e`); global horizontal irradiance, not façade-specific.
 5. **UMAR** is poorly captured (section 5) and 2 zones are implausible; **ROBOD** is not modelled
@@ -379,11 +390,14 @@ horizon; only the valve differs. A unit test checks that the closed loop driven 
 reproduces the milestone-1 open-loop simulation exactly, and the DFAB test-year open-loop 1-h RMSE
 reproduces milestone 1's (0.23756 K).
 
-**HVAC thermal power** (DFAB only; the only HVAC meter): P = Σ C_z q_z / 0.25 h + p0, where q_z is the
+**HVAC thermal power** (DFAB only; the only meter the twin reads): P = Σ C_z q_z / 0.25 h + p0, where q_z is the
 frozen thermal model's valve heat (K per step into its node) and C_z ≥ 0 an effective heat capacity of
 that node (kWh/K). **pooled**: one C; **per_zone**: one per zone. Thermal power and energy
 (`HVAC_THERMAL`: heat delivered plus heat removed); never converted to electricity, cost or CO2.
-UMAR and SolAce have no HVAC meter: `UNAVAILABLE`.
+UMAR and SolAce: `UNAVAILABLE` (no power model; corrected 2026-12-11: they do have heating and cooling
+meters, section 12.1). **Measured and modelled power are different quantities**: the meter reading
+(`hvac_power`) is measured; P above is a model output fitted to it (fitted when scored against the
+meter, extrapolated in any what-if run).
 
 ### 9.3 Protocol (fixed before the real-data run)
 
@@ -568,7 +582,10 @@ with the limitations of 9.7; no model was refitted as a result.
   continuous). A diagnostic first-order valve lag (time constant 2.4–28 h, fitted on training) beat
   valve persistence on validation in every zone, without improving 24-h air temperature. **The twin's
   valve reacts at once to an action; real valves take hours. Within-day intervention effects are
-  likely overstated in timing.** Not adopted in milestone 2.
+  likely overstated in timing.** Not adopted in milestone 2. *(Reinterpreted 2026-12-11, section 12.3:
+  the measured valve signal stays open or shut for hours, but the actuators are on/off and respond to a
+  setpoint step within about 2 h. The multi-hour behaviour is the thermostat cycling against a slow slab,
+  not a slow valve, and its timing is not validated by any model here.)*
 
 **DFAB HVAC power (P = 5.08 kWh/K × valve heat + 0.39 kW).**
 - With every DFAB valve closed (19 % of training and validation steps) the meter reads 0.03 kW on
@@ -608,7 +625,9 @@ with the limitations of 9.7; no model was refitted as a result.
 
 **Why, and what was known when.** The milestone-2 review (9.8) found two model issues with training
 and validation data only: the twin's valve reacts at once while real valves lag by hours, and the DFAB
-power offset (0.39 kW) is not physical (the meter reads ~0 kW with every valve closed). **The milestone-2
+power offset (0.39 kW) is not physical (the meter reads ~0 kW with every valve closed). (Section 12.3,
+2026-12-11: the fitted lag is a statistical relaxation towards the controller's command, not a measured
+actuator response.) **The milestone-2
 test results had already been seen when these fixes were proposed**; the fixes rest on training and
 validation evidence, the rules below were fixed in code before any milestone-2.1 fit, and the
 milestone-2.1 models were test-scored once, next to (not instead of) the milestone-2 models.
@@ -782,3 +801,311 @@ model, wrong kind, unscored ACTIVE, second ACTIVE, changed models, inconsistent 
 null energy); no `occ` access for the twin login; Python errors; scope and training-only envelope; DFAB
 setpoint policy; activation rules with M1/M2/M2.1 rows byte-identical; rollback of a failed replacement;
 backfill id rule; the CLI.
+
+## 12. Diagnostic review and corrections (2026-12-10, recorded 2026-12-11)
+
+A read-only review of the milestone-1, 2 and 2.1 models, done before milestone 3 continues. **Provenance:**
+training and validation rows only (the data loaded ended 2022-06-30 23:45 UTC; no test-year row was read).
+No model was refitted, rescored or changed, and nothing was written to the database. The diagnostic scripts
+are not archived in the repository, so **every number in this section is a diagnostic, not a stored
+result**. Step R1 (section 13) re-implements the metrics in tested code, and no number here is used for
+model selection before that. The test-year figures quoted are the results already stored for M2 and M2.1.
+
+### 12.1 Corrections to earlier descriptions
+
+- **SolAce and UMAR have HVAC meters.** Ingestion stores them as `heating_power` and `cooling_power`
+  (unsigned kW). Heating is high in winter and cooling in summer, and both exceed 0.1 kW at the same time in
+  0.01 % (SolAce) and 0.7 % (UMAR) of steps. The NEST metadata `Type` labels of UMAR's two meters are
+  swapped, but the seasonal pattern confirms the column names. With every modelled valve closed, both
+  meters read about 0 kW: SolAce with its 2 zones closed, UMAR only with all 5 rooms closed (272–276, two
+  of them excluded from the twin). The twin reads only `hvac_power`, so SolAce and UMAR have no power
+  model and their energy is `UNAVAILABLE`. That rule stands until a change is approved (section 13.5, R5).
+- **Valves are on/off (DFAB, UMAR) or modulating (SolAce).**
+  - Per the NEST metadata ("[0/1]"), each DFAB and UMAR valve is open or shut. The 15-min value is the
+    share of the interval the zone's valves were open: multiples of 1/15 per valve, averaged over 1–7 valves.
+  - 75–85 % of DFAB readings are exactly 0 or 1.
+  - SolAce valves report a percentage, and 61 % of readings lie between 0 and 1.
+  - So the twin's "valve opening" is an open-time fraction, not a valve position.
+- **Measured meter power and modelled HVAC power are different quantities.**
+  - `hvac_power` (DFAB) is **measured**: building-level, signed, heating positive. It is never a model input.
+  - The power model's P is **fitted**: computed from valve heat and scored against the meter. In a
+    what-if run P is **extrapolated**.
+  - Energy is the sum of |P|·Δt (heat delivered plus heat removed): `HVAC_THERMAL`, never electricity,
+    cost or CO2.
+  - Each scenario output must say which of these it is.
+
+### 12.2 DFAB power model: limitations
+
+- **Milestone 2, 'pooled'** (P = 5.08 kWh/K × valve heat + 0.39 kW; DRAFT comparison pairing only).
+  - The 0.39 kW offset is not physical: with every valve closed (19 % of steps) the meter reads 0.03 kW on
+    average, median 0.
+  - Heating differences between a baseline and an intervention are unaffected, because the offset cancels.
+  - **Cooling savings are understated by up to 2 × 0.39 kW** (about 18.6 kWh/day), and their sign flips
+    when the modelled cooling power is below 0.39 kW (14 % wrong-direction HVAC_OFF runs).
+  - Absolute energy and peak carry the offset in both runs (about +9.3 kWh/day in heating).
+  - M2 energy and peak must not be used for cooling decisions.
+- **Milestone 2.1, 'split'** (C_heat 6.72, C_cool 3.91 kWh/K; no offset; 0 kW with valves closed;
+  ACTIVE pairing). Diagnostics on the validation year, from measured valves:
+  - **Seasonal bias:** winter (DJF) −0.46 kW, spring +0.08, summer +0.24, autumn −0.47.
+  - **Heat per open valve rises in the cold:** 0.11 kW per valve when the 24-h outdoor running mean is
+    12–16 °C, 0.20 kW at 8–12 °C, 0.26 kW below 0 °C. This is consistent with a supply-temperature heating
+    curve. The model takes its dependence on outdoor temperature from the thermal model, which was fitted
+    to temperatures, not power.
+  - **Autumn under-prediction is not explained by outdoor temperature.** Hypotheses: the slab's charge
+    state at the start of the heating season, or the supply-temperature schedule. Supply and return
+    temperatures and flow are not in the dataset.
+  - **Daily energy:** worse than "yesterday's measured energy": test 13.8 vs 9.8 kWh (stored), validation
+    calendar days 12.1 vs 10.8 kWh (diagnostic). Yesterday's energy uses the measured previous day, which
+    the twin never sees. The test year needed less heat (25 vs 32 kWh/day).
+  - The meter follows the valves with no time shift: correlation between |P| and open valves is 0.61 at
+    lags 0 and 1 step.
+
+### 12.3 Valve dynamics: what the models represent and what they do not
+
+- **Milestone 2:** the valve follows a proportional law at once (instant). **Milestone 2.1:** the valve
+  relaxes towards that command with a first-order lag; fitted time constants are 2.5–27 h.
+- **The measured signal persists for hours.** DFAB valves typically stay shut for 9–16 h at a time. The
+  instant M2 law does not reproduce this; it switches whenever the temperature error crosses its band.
+- **The persistence is not actuator travel.**
+  - The valves are on/off actuators.
+  - In 52 clean DFAB setpoint steps (at least 1 K, setpoint stable before and after), the mean valve
+    opening changed within the first 2 h in the requested direction in 6 of 7 zones for "more HVAC" steps
+    (+0.26 to +0.71) and in 4 of 7 for "less HVAC" steps.
+  - Mean opening against temperature error is an S-curve: about 0.1 below −1 K, 0.6 at 0–0.5 K and 0.9
+    above 1 K. That is a thermostat cycling against a slow slab.
+- **M2.1's lag is a statistical relaxation**, not a measured valve response.
+  - Its time constant is weakly identified. For zone 474, training error stays within 4 % for any time
+    constant from 0.4 to 4.9 h, and the gain shifts with it (1.02 to 1.26 per K).
+  - It improves valve error because the prediction starts from the measured valve and moves slowly towards
+    the controller's average.
+- **Temperature cannot identify valve timing.** In all 12 zones, the measured valve replaced by its 24-h
+  mean, held flat, reproduces the 24-h open-loop temperature error to within 0.003 K. Within 24 h the
+  zone temperature responds to the total valve heat, not to when it is delivered. A lag therefore cannot
+  improve temperature, and fitting it jointly with the thermal model would not identify it.
+- **The heating/cooling mode is wrong part of the time.** The mode, taken from the frozen thermal model's
+  switch-over temperature, disagrees with the measured meter sign in 7–9 % of DFAB steps, 6–11 % for
+  SolAce and 4–6 % for UMAR.
+- **Valve error depends on the metric.**
+  - On the existing metric (all-step valve error over 24-h runs), M2.1 beats valve persistence on
+    validation in all 7 DFAB zones (0.30–0.32 vs 0.32–0.42), but not on test (0.33 vs 0.30, stored).
+  - Test-year persistence is easier in every zone (0.26–0.33). The degradation is concentrated in zones
+    371 (0.30 to 0.45), 474 and 574.
+  - Why the test year differs was not examined: the test year is not inspected.
+  - On the 24-h mean opening, M2.1 beats persistence on validation in all 7 zones (0.19–0.24 vs 0.24–0.31).
+    This metric was defined after the fact, which is why section 13 fixes it in advance.
+
+### 12.4 Effect on scenario results
+
+- **Energy differences.**
+  - They depend mainly on the mean valve opening over the action window. Temperature data check it only
+    in aggregate, and no intervention has ground truth.
+  - DFAB kWh differences carry the seasonal bias of 12.2. In winter, absolute savings from the M2.1 model
+    are probably understated, because heat per opening is under-predicted.
+  - Percentage changes are less affected than absolute kWh, since the power model is proportional to valve heat.
+  - M2 (pooled) cooling differences are biased by the offset.
+- **Timing.**
+  - The M2 instant law starts saving at the first step of an action and recovers at once when it ends.
+  - The M2.1 relaxation spreads both over its fitted time constant.
+  - Measured valves respond within about 2 h, so the truth probably lies between the two. Neither is validated.
+- **Rebound peaks.**
+  - When HVAC_OFF or HVAC_REDUCE ends, the zone has drifted, so the controller commands a large opening.
+  - M2 jumps in one step, giving a sharp rebound at the end of the window. M2.1 gives a lower, later
+    rebound spread over its time constant.
+  - Real on/off valves of several zones may switch together, which a mean-opening model smooths out, so
+    15-min peaks may be understated.
+  - `peak_kw` and any rebound figure are **indicative extrapolations**. Their size and timing are not
+    validated.
+- **Temperature and comfort.**
+  - Over 24 h, temperature responds to total heat, so it is less sensitive to valve timing than power
+    peaks are. Within-day comfort timing (for example the hour a zone falls below a limit) inherits the
+    timing uncertainty.
+- **No intervention accuracy is known.** The data hold no setpoint experiments or HVAC reductions. Every
+  what-if output is an extrapolation, checked only for direction.
+
+### 12.5 Other findings (for the remediation plan)
+
+- **SolAce controllers.** Mode errors are the main cause of the weak office controller: with a mode taken
+  from the meter (past 24 h), valve error drops from 0.288 to 0.236 (persistence 0.364). The office gain
+  stays small (0.32 per K).
+- **UMAR controllers** are probably not identifiable from the available signals.
+  - Setpoints follow a schedule: changes at 05, 08, 16 and 23 local time; 16, 24 and 28 °C depending on month.
+  - The valve moves only 0.1–0.4 after setpoint steps of 1–8 K (94–183 steps per zone).
+  - The gain stays at 0.09–0.17 per K even with the meter's mode.
+  - All available features explain at most a third of the valve's variance.
+  - Windows are open 5–11 % of the time; in zone 273, 6-h runs with a window opening have 2.35 K error
+    against 1.57 K without.
+  - Gains are not to be inflated to improve fit.
+- **DFAB setpoint meaning.**
+  - The metadata says "Temperature setpoint room NNN [°C]"; the entry for room 371 says "room 272", a copy
+    error. Values are mostly 22 °C, plus 16 °C (setback-like) and 25–30 °C (summer). Changes occur at
+    irregular hours.
+  - The step study (12.3) and the S-curve are consistent with a room setpoint. That is correlation, not
+    confirmation.
+  - Confirmation needs Empa's control description or point list, the dataset authors' answer, or a planned
+    setpoint step test. A response-delay analysis of the raw 1-min training and validation data would add
+    evidence but not confirmation.
+- **HVAC_OFF coverage.**
+  - Closed-valve stretches are common in DFAB training: 233–387 per zone of at least 6 h, 47–72 of at least 24 h.
+  - They are rare in cold weather: at a running mean below 8 °C, only 2–20 per zone last at least 24 h.
+  - With the zone heating and at least 0.5 K below setpoint, there are only 1–16 stretches of at least 6 h.
+  - On validation, DFAB has 579–1,161 full-day closed-valve runs per zone. Their 24-h open-loop
+    temperature error is 0.51–0.88 K, against 0.58–0.82 K for runs with the valve open (zone 371 in cooling
+    mode: 0.96 K).
+  - A flat 6-h limit (decision 9) is stricter than the data need in mild weather and in summer, and laxer
+    in cold weather under demand.
+
+## 13. Milestone 2.2 remediation protocol (`m2.2`; fixed 2026-12-11, before any fit)
+
+### 13.1 Status and scope
+
+- **Fixed before fitting.** This protocol is written before any `m2.2` model is fitted. Steps R1–R7 have not
+  started, and each needs approval. Changing a rule after fitting starts requires a dated amendment in this
+  section that says what was known at the time.
+- **Frozen models.** M1, M2 and M2.1 models, metrics, artefacts and test stamps stay frozen. New models are
+  new `ml.model` rows that record `protocol = "m2.2"`, and they reach scenarios only through new DRAFT
+  pairings.
+
+### 13.2 Data partitions
+
+- **Training split** (2019-07-01 to 2021-07-01), divided into fold A (2019-07-01 to 2020-07-01) and fold B
+  (2020-07-01 to 2021-07-01).
+- **Training-year cross-validation.**
+  - Fit on A and score on B; fit on B and score on A.
+  - The cross-validation score is the mean of the two folds.
+  - A run's targets lie inside its scoring fold. Warm-up may use earlier inputs, never targets.
+  - Fitting on B and scoring on A is not a forward-in-time test, and the 2020 COVID-19 occupancy change
+    falls in fold A. Both are disclosed with every result.
+- **Selection** (structure, adoption of each change) uses cross-validation only.
+- **Validation year** (2021-07-01 to 2022-07-01): a confirmation set. The selected candidate is refitted on
+  the whole training split, then checked once against the thresholds of 13.5. If it fails, it is not
+  adopted and not retuned.
+- **Test year** (2022-07-01 to 2023-07-01): not read until the candidate is frozen (13.6).
+
+### 13.3 Metrics (defined before fitting)
+
+**Temperature**
+- End-of-run MAE and RMSE at 1, 6 and 24 h.
+- Closed-loop criterion: the mean of the three RMSEs, as in milestone 2.
+
+**Valve (two co-primary metrics)**
+- **V1, trajectory error:** RMSE over every step of 24-h runs. This is the existing valve-replay metric.
+- **V2, average-opening error:** RMSE of the predicted against the measured 24-h mean opening per run.
+- Reported, not selected on: 6-h block mean-opening RMSE (V3) and saturation shares.
+- Any statement about valve prediction gives V1 and V2 together.
+
+**Power (DFAB; SolAce only if R5 is approved)**
+- **P1:** 15-min RMSE and bias, from measured valves.
+- **P2:** seasonal mean bias in winter (DJF), spring (MAM), summer (JJA) and autumn (SON).
+- **P3:** largest |P| with every valve closed.
+- **P4:** 24-h |E| RMSE and bias, from closed-loop valves and from measured valves.
+- **P5:** error of the 24-h peak, the largest 15-min |P| in each run. Reported only, never used to select.
+- **P6:** smallest heat per opening over the training range of the outdoor running mean, per mode.
+
+**What-if direction checks** stay checks of direction only, never accuracy.
+
+### 13.4 Fair comparison
+
+- **Same runs.** Every competing model is scored on the runs valid for all of them (the intersection),
+  with 24-h runs starting every hour.
+- **Same conditions.** Each run has the same start state (measured air temperature, mass warm-up, integral
+  and valve state from the measured start valve), weather, setpoint, internal-gain term and, for what-if
+  diagnostics, action windows.
+- **Comparators**, each scored on those runs:
+  - **persistence:** temperature held; valve held at its start value; daily energy equal to the previous
+    local day's measured energy, which uses information the twin does not have, as stated with every
+    comparison;
+  - **M2.1:** the frozen model of the same building, loaded read-only and SHA-256 checked;
+  - **for power:** the weather-only regression and the M2.1 'split' model.
+- **Uncertainty.** 95 % intervals of differences come from a weekly-block bootstrap (1,000 resamples,
+  seed 0). Results are given per zone and as building means with zones weighted equally.
+
+### 13.5 Candidates and adoption thresholds (fixed now; percentages are relative to the comparator)
+
+Only the candidates listed here are fitted. A new candidate needs an amendment first.
+
+- **R2: mode from the meter.**
+  - Mode at a run's start is the sign of the mean measured HVAC power over the previous 24 h: DFAB
+    `hvac_power`; SolAce and UMAR heating minus cooling. It is held over the run.
+  - Where the meter is missing, the switch-over mode is used and the share of runs that fall back is reported.
+  - In what-if runs the plant's heating/cooling changeover is assumed unchanged by the action.
+  - Adopted per building if cross-validated V1 is at least 2 % lower in at least two-thirds of zones and
+    in the building mean, the closed-loop criterion is at most 2 % worse, and every plausibility check passes.
+- **R3: valve dynamics.** Candidates: the instant structure and the first-order relaxation (renamed
+  "relaxation", never described as an actuator lag).
+  - The relaxation is fitted only if its time constant is identifiable: the time constants whose fold-mean
+    training cost lies within 2 % of the minimum must span a factor of 3 or less.
+  - It is adopted only if it is identifiable, beats valve persistence on cross-validated V2 by at least 5 %
+    in at least two-thirds of zones and the building mean, is no more than 2 % worse than M2.1 on V1, and
+    keeps the closed-loop criterion within 2 %.
+  - Otherwise the instant structure is used.
+- **R4: DFAB power with temperature-dependent heat per opening.**
+  - Form: P = Σ_m (C_m0 + C_m1 (Trm − T_m)) H_m, with reference temperatures T_heat = 10 °C and
+    T_cool = 20 °C and no constant term.
+  - Adopted if cross-validated P1 RMSE is at least 2 % lower than 'split', the sum of the four |seasonal
+    biases| is at least 25 % lower, P3 ≤ 0.1 kW, and heat per opening (P6) is ≥ 0 over the training range.
+  - Daily energy is reported against yesterday's energy. The twin's energy is described as a forecast only
+    if it beats yesterday's energy on test.
+- **R5: SolAce power** (only if lifting the SolAce `UNAVAILABLE` energy rule is approved).
+  - The 'split' form, fitted to the SolAce meters (heating minus cooling).
+  - Adopted if cross-validated P1 is at least 10 % better than weather-only, |daily bias| is at most 10 % of
+    mean daily |E|, and P3 ≤ 0.1 kW.
+  - UMAR energy stays `UNAVAILABLE`: its meter also covers the excluded rooms 275 and 276.
+- **R6: HVAC_OFF validity** (only if replacing decision 9 is approved; until then the 6-h rule stands).
+  - Bands per zone, mode and 24-h outdoor running mean: below 0, 0–8, 8–16, 16–24 and 24 °C or above.
+  - Supported duration: the longest D in {6, 12, 24, 48 h} for which training holds at least 5 closed-valve
+    stretches (valve < 0.01 throughout) of at least D in that band.
+  - On validation, a band with at least 20 closed 24-h runs keeps its duration only if its closed-run
+    24-h open-loop RMSE is at most 1.25 × that of open-valve runs in the band. Otherwise it is capped at 6 h.
+  - Longer actions are `OUT_OF_DISTRIBUTION`.
+- **R7: SolAce and UMAR setpoint support.**
+  - SET_SETPOINT stays unsupported for a zone unless the lower 95 % bound of its gain (weekly-block
+    bootstrap on training) exceeds 0.2 per K and its validation setpoint evidence is "consistent".
+
+### 13.6 Freezing and single test scoring
+
+1. **Record the protocol.** A candidate that passes validation confirmation is saved READY, with
+   `protocol = "m2.2"` and the git commit of this protocol in its metrics, and its artefact SHA-256 recorded.
+2. **Score the test year once,** through the existing lock; a second attempt is refused with 409.
+3. **Comparators on test.** The test run also scores persistence and the frozen M2.1 model on the same test
+   runs. These comparator numbers are stored only in the new model's record; M2.1's record and test stamp
+   are not changed.
+4. **No changes after test.** Nothing is retuned after test scoring. A candidate that disappoints on test
+   stays READY with its results, as M2 did, and is reported.
+5. **New pairings.** New pairings are created as DRAFT. Activating one is a separate, approved step.
+
+### 13.7 Leakage and disclosure
+
+- **Hypotheses came after the test results.** The remediation hypotheses were formed **after** the M2 and
+  M2.1 test results were seen, including where M2.1 got worse per zone (371, 474, 574).
+- **Validation was used to form them.** The diagnostics of section 12 used validation data, so validation is
+  not independent of these hypotheses. That is why selection moves to training-year cross-validation and
+  the validation thresholds are fixed here, before fitting.
+- **The test year is not inspected** beyond the stored aggregate and per-zone metrics.
+- **Fixed candidate list.** Candidates are limited to those in 13.5, to limit multiple comparisons.
+- **Reporting.** Every `m2.2` result repeats this disclosure.
+
+### 13.8 Remediation order and open decisions
+
+**Order** (each step reviewed before the next):
+1. R0, documentation and this protocol (done).
+2. R1, evaluation code: V2/V3, P2/P5/P6, cross-validation folds, bootstrap; no new model.
+3. R2, then R3.
+4. R4, after R1.
+5. R6, after R1 and approval.
+6. R5, after approval.
+7. R7, after R2.
+8. Single test scoring of each frozen candidate.
+9. New DRAFT pairings.
+
+Milestone 3 stage 2 waits until R2–R4 and R6 are settled, because the engine's mode, valve dynamics and
+validity rules depend on them.
+
+**Open decisions:**
+1. Allow SolAce energy from its own meters (R5).
+2. Replace decision 9 (the 6-h HVAC_OFF rule) with R6.
+
+**Data needed from outside the dataset:**
+- DFAB supply and return temperatures and flow per circuit (to explain the autumn bias);
+- Empa's control documentation, to confirm the DFAB setpoint meaning and identify the signal UMAR's
+  controller uses;
+- any intervention ground truth (a planned step test or BOPTEST).
