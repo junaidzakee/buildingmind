@@ -1,0 +1,577 @@
+"""Remediation step R1 (protocol m2.2, research doc section 13): evaluation framework for the S4
+control models. Diagnostics only.
+
+- **Data:** training split only. The loader stops at the end of the training split, so validation and
+  test rows are never read.
+- **Folds:** two chronological training folds (the two training years; on short synthetic splits,
+  the two halves). The evaluation fits on one fold and scores the other, in both directions.
+- **Embargo:** when the held-out fold comes first, the start of the fitting fold is embargoed for
+  `EMBARGO_STEPS` (72-h warm-up plus 24-h running mean), so no held-out data reaches a fit.
+- **Matched runs:** every model is scored on the same Runs objects (same starts, start states,
+  weather, setpoints and valves). Fingerprints of those runs are stored and checked.
+- **Bootstrap:** weekly-block bootstrap of paired differences. Zones are weighted equally within a
+  building, and buildings are never pooled.
+- **Comparators, all on the same runs:**
+  - **persistence:** air temperature, valve and energy held from the start, or from the day before;
+  - **"M2.1 refit":** the frozen M2.1 zone structure with parameters fitted on the fitting fold only;
+    the fair cross-validation reference;
+  - **"M2.1 frozen":** the stored model, which saw both training years, so it is in-sample here and
+    reported only to show the optimism of in-sample scores.
+
+The frozen M1 thermal model was fitted on both training years, so closed-loop temperature is
+partly in-sample for every controller alike; this is disclosed in each result.
+
+Results are written as JSON under `<artefact root>/evaluations/digital-twin/<building>/`. Nothing is
+written to the database, and no model row, artefact, metric or test stamp is touched.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import psycopg
+from numpy.lib.stride_tricks import sliding_window_view
+from psycopg.rows import tuple_row
+
+from bm_common import db, registry
+from bm_common.problems import ApiError
+from bm_common.settings import get_settings
+from twin import SERVICE, control, rc
+from twin import control_training as ct
+from twin.data import LOOKBACK, PLAUSIBLE, RUNNING_MEAN_STEPS, BuildingInfo, Loaded, building_info, load, window
+
+PROTOCOL = "m2.2"
+STAGE = "R1"
+STEP = pd.Timedelta(minutes=15)
+EMBARGO_STEPS = rc.WARMUP + RUNNING_MEAN_STEPS       # 4 days: warm-up and running mean stay inside the fitting fold
+BOOTSTRAP = 1000
+SEED = 0
+DIRECTION_MIN_KW = 0.5                               # meter steps this large define heating/cooling direction
+CLOSED = 0.01                                        # valve opening below this counts as closed
+H24 = rc.HORIZONS["24h"]
+BLOCK_6H = 24
+SEASON = {12: "DJF", 1: "DJF", 2: "DJF", 3: "MAM", 4: "MAM", 5: "MAM",
+          6: "JJA", 7: "JJA", 8: "JJA", 9: "SON", 10: "SON", 11: "SON"}
+SEASONS = ("DJF", "MAM", "JJA", "SON")
+DIRECTIONS = (("A", "B"), ("B", "A"))                # (fit fold, scored fold)
+
+# Comparisons fixed before any m2.2 candidate is fitted (lower is better for every metric).
+ZONE_COMPARISONS = (
+    ("V1", "m21_refit", "persistence"), ("V2", "m21_refit", "persistence"), ("V3", "m21_refit", "persistence"),
+    ("T_1h", "m21_refit", "persistence"), ("T_6h", "m21_refit", "persistence"), ("T_24h", "m21_refit", "persistence"),
+    ("T_24h", "m21_refit", "open_loop"),
+    ("V1", "m21_frozen_insample", "m21_refit"), ("V2", "m21_frozen_insample", "m21_refit"),
+)
+POWER_COMPARISONS = (
+    ("P1", "split_refit", "weather_refit"),
+    ("E24_measured_valves", "split_refit", "yesterday"), ("E24_closed_loop", "split_refit", "yesterday"),
+    ("E24_closed_loop", "split_refit", "weather_refit"),
+    ("PEAK24_measured_valves", "split_refit", "yesterday"), ("PEAK24_closed_loop", "split_refit", "yesterday"),
+    ("P1", "split_frozen_insample", "split_refit"),
+)
+
+
+# ---------------------------------------------------------------- folds and leakage guards
+
+@dataclass(frozen=True)
+class Fold:
+    name: str
+    start: pd.Timestamp
+    end: pd.Timestamp
+
+    def rows(self, grid: pd.DatetimeIndex) -> np.ndarray:
+        return np.asarray((grid >= self.start) & (grid < self.end))
+
+
+def folds(split: dict[str, Any]) -> dict[str, Fold]:
+    """Two chronological, non-overlapping folds covering the training split: the two training years
+    (boundary one calendar year after the start) when the split is long enough, otherwise its two
+    halves (short synthetic splits)."""
+    start, end = window(split, "train")
+    boundary = start + pd.DateOffset(years=1)
+    if end - boundary < pd.Timedelta(days=180):
+        boundary = (start + (end - start) / 2).floor("D")
+    return {"A": Fold("A", start, boundary), "B": Fold("B", boundary, end)}
+
+
+def fit_rows(grid: pd.DatetimeIndex, fit: Fold, held: Fold) -> np.ndarray:
+    """Rows a fit may target. When the held-out fold lies just before the fitting fold, the first
+    EMBARGO_STEPS of the fitting fold are dropped so that no run's warm-up or running mean reaches into
+    the held-out fold."""
+    rows = fit.rows(grid)
+    if held.end <= fit.start:
+        rows &= np.asarray(grid >= fit.start + EMBARGO_STEPS * STEP)
+    return rows
+
+
+def load_training(conn: psycopg.Connection, info: BuildingInfo) -> Loaded:
+    """The building's data from the lookback before the training split to its end; never later."""
+    start, end = window(info.split, "train")
+    loaded = load(conn, info, start - LOOKBACK, end)
+    if len(loaded.grid) and loaded.grid[-1] >= end:
+        raise AssertionError("evaluation loaded data beyond the training split")
+    return loaded
+
+
+def meter(conn: psycopg.Connection, info: BuildingInfo, grid: pd.DatetimeIndex) -> tuple[np.ndarray | None, str | None]:
+    """Signed building HVAC meter on the grid (heating > 0, cooling < 0), for direction checks only:
+    `hvac_power` where it exists, otherwise `heating_power` - `cooling_power`. Readings with quality 2-4 or
+    outside the plausible hvac_power range are dropped. Never later than the grid (training split)."""
+    if not len(grid):
+        return None, None
+    with conn.cursor(row_factory=tuple_row) as cur:
+        cur.execute("""SELECT p.id, p.point_type, o.ts, o.value FROM ts.observation o JOIN core.point p ON p.id = o.point_id
+                        WHERE p.building_id = %s AND p.zone_id IS NULL
+                          AND p.point_type IN ('hvac_power', 'heating_power', 'cooling_power')
+                          AND o.quality IN (0, 1) AND o.ts >= %s AND o.ts <= %s""",
+                    (info.building_id, grid[0].to_pydatetime(), grid[-1].to_pydatetime()))
+        raw = pd.DataFrame(cur.fetchall(), columns=["id", "point_type", "ts", "value"])
+    if raw.empty:
+        return None, None
+    raw["ts"] = pd.to_datetime(raw["ts"], utc=True)
+    raw["value"] = raw["value"].astype(float)
+    lo, hi = PLAUSIBLE["hvac_power"]
+    raw = raw[(raw["value"] >= lo) & (raw["value"] <= hi)]
+
+    def series(t: str) -> pd.Series | None:
+        g = raw[raw["point_type"] == t]
+        if g.empty:
+            return None
+        n = g["id"].nunique()
+        s = g.groupby("ts")["value"]
+        return s.mean().where(s.count() >= n).reindex(grid)
+    if (h := series("hvac_power")) is not None:
+        return h.to_numpy(float), "hvac_power"
+    heat, cool = series("heating_power"), series("cooling_power")
+    if heat is None or cool is None:
+        return None, None
+    return (heat - cool).to_numpy(float), "heating_power - cooling_power"
+
+
+def fingerprint(r: control.Runs) -> str:
+    """Identity of a set of runs: starts, start temperatures, inputs, setpoints and measured valves."""
+    h = hashlib.sha256()
+    for a in (r.seg.starts, r.seg.T0, r.seg.To, r.seg.I, r.seg.Trm, r.seg.u, r.sp):
+        h.update(np.ascontiguousarray(np.nan_to_num(np.asarray(a, dtype=float), nan=-9999.0)).tobytes())
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------- losses and summaries
+
+@dataclass
+class Loss:
+    """Per-unit (run or step) error sums, so that RMSE, MAE and bias can be recomputed for any subset
+    or bootstrap resample. t: the unit's start time (UTC)."""
+    t: pd.DatetimeIndex
+    sse: np.ndarray
+    sae: np.ndarray
+    se: np.ndarray
+    n: np.ndarray
+
+
+def loss(pred: np.ndarray, actual: np.ndarray, t: pd.DatetimeIndex) -> Loss:
+    pred, actual = np.asarray(pred, float), np.asarray(actual, float)
+    if pred.ndim == 1:
+        pred, actual = pred[:, None], actual[:, None]
+    e = pred - actual
+    ok = np.isfinite(e)
+    e = np.where(ok, e, 0.0)
+    return Loss(pd.DatetimeIndex(t), (e ** 2).sum(1), np.abs(e).sum(1), e.sum(1), ok.sum(1).astype(float))
+
+
+def summary(x: Loss, keep: np.ndarray | None = None) -> dict[str, float]:
+    k = np.ones(len(x.n), bool) if keep is None else np.asarray(keep, bool)
+    n = float(x.n[k].sum())
+    if n == 0:
+        return {"n": 0.0, "units": 0.0}
+    return {"n": n, "units": float((x.n[k] > 0).sum()), "rmse": float(np.sqrt(x.sse[k].sum() / n)),
+            "mae": float(x.sae[k].sum() / n), "bias": float(x.se[k].sum() / n)}
+
+
+def seasons_of(t: pd.DatetimeIndex) -> np.ndarray:
+    return np.array([SEASON[m] for m in pd.DatetimeIndex(t).month], dtype=object)
+
+
+def by_season(x: Loss) -> dict[str, dict[str, float]]:
+    s = seasons_of(x.t)
+    return {name: summary(x, s == name) for name in SEASONS}
+
+
+def verdict(ci: list[float]) -> str:
+    lo, hi = ci
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        return "insufficient data"
+    return "improves" if hi < 0 else "worsens" if lo > 0 else "inconclusive"
+
+
+def _week_key(t: pd.DatetimeIndex) -> np.ndarray:
+    t = pd.DatetimeIndex(t).tz_convert("UTC").tz_localize(None)
+    monday = t.normalize() - pd.to_timedelta(t.dayofweek, unit="D")
+    return monday.to_numpy(dtype="datetime64[ns]").astype(np.int64)
+
+
+def boot_compare(cand: dict[str, Loss], ref: dict[str, Loss], B: int = BOOTSTRAP,
+                 seed: int = SEED) -> tuple[dict[str, Any], np.ndarray, np.ndarray]:
+    """Mean over zones (weighted equally) of RMSE, candidate against reference, on matched units.
+    Weekly blocks are resampled with replacement (the same weeks for every zone). Returns the record
+    and the bootstrap samples of the absolute and relative differences (for averaging directions)."""
+    zones = [z for z in cand if z in ref and ref[z].n.sum() > 0]
+    for z in zones:
+        if not (cand[z].t.equals(ref[z].t) and np.array_equal(cand[z].n > 0, ref[z].n > 0)):
+            raise ValueError(f"unmatched units in zone {z}: candidate and reference were not scored on the same runs")
+    if not zones:
+        nan = np.full(B, np.nan)
+        return {"zones": 0}, nan, nan
+    weeks = np.unique(np.concatenate([_week_key(ref[z].t) for z in zones]))
+    W = len(weeks)
+    rng = np.random.default_rng(seed)
+    draws = rng.integers(0, W, size=(B, W))
+    counts = np.zeros((B, W))
+    np.add.at(counts, (np.repeat(np.arange(B), W), draws.ravel()), 1.0)
+    point_c, point_r, samp_c, samp_r = [], [], [], []
+    for z in zones:
+        k = np.searchsorted(weeks, _week_key(ref[z].t))
+        sc = np.bincount(k, weights=cand[z].sse, minlength=W)
+        sr = np.bincount(k, weights=ref[z].sse, minlength=W)
+        nn = np.bincount(k, weights=ref[z].n, minlength=W)
+        point_c.append(np.sqrt(sc.sum() / nn.sum()))
+        point_r.append(np.sqrt(sr.sum() / nn.sum()))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            N = counts @ nn
+            samp_c.append(np.sqrt((counts @ sc) / N))
+            samp_r.append(np.sqrt((counts @ sr) / N))
+    pc, pr = float(np.mean(point_c)), float(np.mean(point_r))
+    with np.errstate(invalid="ignore"):
+        mc, mr = np.nanmean(np.array(samp_c), axis=0), np.nanmean(np.array(samp_r), axis=0)
+    d, rel = mc - mr, mc / mr - 1.0
+    ci = [float(np.nanpercentile(d, 2.5)), float(np.nanpercentile(d, 97.5))]
+    rci = [float(np.nanpercentile(rel, 2.5)), float(np.nanpercentile(rel, 97.5))]
+    rec = {"zones": len(zones), "weeks": W, "candidate_rmse": pc, "reference_rmse": pr, "diff": pc - pr,
+           "diff_ci95": ci, "rel": pc / pr - 1.0 if pr > 0 else None, "rel_ci95": rci, "verdict": verdict(rci),
+           "zone_rel": {z: float(c / r - 1.0) if r > 0 else None for z, c, r in zip(zones, point_c, point_r)}}
+    return rec, d, rel
+
+
+def average_directions(recs: list[dict[str, Any]], rels: list[np.ndarray]) -> dict[str, Any]:
+    """Mean of the two directions' relative differences; interval from the mean of independent
+    bootstrap samples of each direction. 'consistent': both directions point the same way."""
+    vals = [r.get("rel") for r in recs]
+    if any(v is None for v in vals) or len(vals) != 2:
+        return {"rel": None, "verdict": "insufficient data", "consistent": False}
+    with np.errstate(invalid="ignore"):
+        m = (rels[0] + rels[1]) / 2.0
+    ci = [float(np.nanpercentile(m, 2.5)), float(np.nanpercentile(m, 97.5))]
+    return {"rel": float(np.mean(vals)), "rel_ci95": ci, "verdict": verdict(ci),
+            "consistent": bool(np.sign(vals[0]) == np.sign(vals[1]) and vals[0] != 0),
+            "zones_improved_both_directions": sorted(
+                z for z in recs[0].get("zone_rel", {})
+                if (recs[0]["zone_rel"].get(z) or 0) < 0 and (recs[1].get("zone_rel", {}).get(z) or 0) < 0)}
+
+
+# ---------------------------------------------------------------- zone evaluation (one direction)
+
+def _blocks(x: np.ndarray, size: int) -> np.ndarray:
+    S, H = x.shape
+    return x[:, : H - H % size].reshape(S, H // size, size).mean(axis=2)
+
+
+def evaluate_zone(frame: pd.DataFrame, fit: np.ndarray, score: np.ndarray, tp: dict[str, Any],
+                  frozen: dict[str, Any], net_meter: np.ndarray | None) -> tuple[dict[str, Any], dict[str, dict[str, Loss]], dict[str, float]]:
+    """Refit the frozen zone structure on the fitting rows; score persistence, open loop, the refit and
+    the frozen controller on identical runs of the scored rows. Returns (record, losses, refit controller)."""
+    kind, st, p = tp["kind"], tp["structure"], tp["params"]
+    structure = frozen["structure"]
+    fit_runs = control.runs(frame, fit, rc.FIT_H, ct.FIT_STRIDE, kind)
+    if len(fit_runs) < ct.MIN_FIT_RUNS:
+        raise ValueError(f"only {len(fit_runs)} complete 24-h fitting runs (need {ct.MIN_FIT_RUNS})")
+    refit = control.fit(structure, "setpoint", kind, p, fit_runs)
+    ctrls = {"m21_refit": refit["params"], "m21_frozen_insample": frozen["controller"]}
+    rec: dict[str, Any] = {"structure": structure, "fit_runs": len(fit_runs), "refit_params": refit["params"],
+                           "refit_plausible": control.plausibility(structure, kind, st, p, refit["params"],
+                                                                   refit["at_bounds"])["plausible"],
+                           "fingerprints": {}}
+    losses: dict[str, dict[str, Loss]] = {}
+    for hname, H in rc.HORIZONS.items():
+        r = control.runs(frame, score, H, rc.EVAL_STRIDE, kind)
+        rec["fingerprints"][f"T_{hname}"] = fingerprint(r)
+        if not len(r):
+            continue
+        t, y = frame.index[r.seg.starts], r.seg.Y[:, -1]
+        ls = {"persistence": loss(r.seg.T0, y, t),
+              "open_loop": loss(control.closed_loop(st, p, kind, None, r, measured_valve=True)[0][:, -1], y, t)}
+        for name, c in ctrls.items():
+            ls[name] = loss(control.closed_loop(st, p, kind, c, r)[0][:, -1], y, t)
+        losses[f"T_{hname}"] = ls
+    r = control.runs(frame, score, H24, rc.EVAL_STRIDE, kind)
+    rec["fingerprints"]["valve"] = fingerprint(r)
+    rec["runs"] = len(r)
+    if len(r):
+        t, U = frame.index[r.seg.starts], r.seg.u
+        preds = {"persistence": np.repeat(U[:, :1], U.shape[1], axis=1),
+                 **{name: control.replay(c, kind, p, r) for name, c in ctrls.items()}}
+        losses["V1"] = {m: loss(x, U, t) for m, x in preds.items()}
+        losses["V2"] = {m: loss(x.mean(axis=1), U.mean(axis=1), t) for m, x in preds.items()}
+        losses["V3"] = {m: loss(_blocks(x, BLOCK_6H), _blocks(U, BLOCK_6H), t) for m, x in preds.items()}
+    rec["direction"] = direction_accuracy(frame, score, tp, net_meter)
+    return rec, losses, refit["params"]
+
+
+def direction_accuracy(frame: pd.DataFrame, score: np.ndarray, tp: dict[str, Any],
+                       net_meter: np.ndarray | None) -> dict[str, Any]:
+    """Share of scored steps (|meter| >= DIRECTION_MIN_KW) where the model's heating/cooling mode has the
+    sign of the measured building meter; baseline: the sign of the meter's mean over the previous 24 h.
+    Mixed valves only (the mode of a heating- or cooling-only valve is fixed)."""
+    if net_meter is None or tp["kind"] != "mixed":
+        return {"note": "no building meter" if net_meter is None else "mode fixed by valve kind"}
+    Trm = frame["Trm"].to_numpy(float)
+    m = control.mode(tp["kind"], tp["params"], Trm)
+    prev = pd.Series(net_meter).rolling(rc.HORIZONS["24h"], min_periods=48).mean().shift(1).to_numpy()
+    ok = score & np.isfinite(net_meter) & (np.abs(net_meter) >= DIRECTION_MIN_KW) & np.isfinite(Trm)
+    s = seasons_of(frame.index)
+    out: dict[str, Any] = {}
+    for label, keep in (("all", ok), *((name, ok & (s == name)) for name in SEASONS)):
+        n = int(keep.sum())
+        base = keep & np.isfinite(prev) & (prev != 0)
+        out[label] = {"steps": n,
+                      "model_mode": float(np.mean(np.sign(m[keep]) == np.sign(net_meter[keep]))) if n else None,
+                      "persistence_24h_meter_sign": float(np.mean(np.sign(prev[base]) == np.sign(net_meter[base])))
+                      if base.any() else None}
+    return out
+
+
+# ---------------------------------------------------------------- building power (one direction)
+
+def evaluate_power(loaded: Loaded, tbundle: dict[str, Any], power: dict[str, Any], frames: dict[str, pd.DataFrame],
+                   fit: np.ndarray, score: np.ndarray, refit_ctrls: dict[str, dict[str, float]],
+                   frozen_ctrls: dict[str, dict[str, float]]) -> tuple[dict[str, Any], dict[str, dict[str, Loss]]]:
+    """DFAB-style signed building meter. 15-min power from measured valves (P1), its seasonal bias (P2),
+    power with every valve closed (P3), heat per opening (P6), power-sign direction, and on identical
+    24-h runs: energy from measured and closed-loop valves (E24) and the 24-h peak of |P| (PEAK24), from
+    measured valves (power-model error alone) and closed-loop valves (adds the controller's smoothing)."""
+    zones = power["zones"]
+    structure = power["structure"]
+    P = loaded.weather["hvac_power"].to_numpy(float)
+    q = ct.zone_q(loaded, tbundle, zones)
+    X = ct.weather_x(loaded)
+    fin = np.isfinite(P) & np.isfinite(q).all(axis=1) & np.isfinite(X).all(axis=1)
+    okf, oks = fit & fin, score & fin
+    if okf.sum() < 96 * ct.MIN_FIT_RUNS or not oks.any():
+        return {"note": "not enough complete meter steps"}, {}
+    models = {"split_refit": control.fit_power(q[okf], P[okf], structure),
+              "split_frozen_insample": power["fits"][structure]}
+    wcoef = control.fit_weather_power(X[okf], P[okf])
+    t = loaded.grid[oks]
+    pred = {m: control.predict_power(f, q[oks], structure) for m, f in models.items()}
+    pred["weather_refit"] = control.predict_weather_power(wcoef, X[oks])
+    losses: dict[str, dict[str, Loss]] = {"P1": {m: loss(x, P[oks], t) for m, x in pred.items()}}
+    U = np.column_stack([loaded.zones[z]["u"].to_numpy(float) for z in zones])[oks]
+    closed = (U < CLOSED).all(axis=1)
+    big = np.abs(P[oks]) >= DIRECTION_MIN_KW
+    rec: dict[str, Any] = {
+        "structure": structure, "zones": zones, "refit": models["split_refit"],
+        "P2_seasonal_bias_kw": {m: {s: v.get("bias") for s, v in by_season(losses["P1"][m]).items()} for m in pred},
+        "P3_all_valves_closed": {"steps": int(closed.sum()),
+                                 "meter_mean_kw": float(P[oks][closed].mean()) if closed.any() else None,
+                                 "meter_median_kw": float(np.median(P[oks][closed])) if closed.any() else None,
+                                 **{f"{m}_max_abs_kw": float(np.abs(pred[m][closed]).max()) if closed.any() else None
+                                    for m in models},
+                                 **{f"{m}_analytic_kw": control.zero_valve_kw(f) for m, f in models.items()}},
+        "P6_min_heat_per_opening": {m: float(min(f["C_kwh_per_k"])) for m, f in models.items()},
+        "power_sign_direction": {m: float(np.mean(np.sign(pred[m][big]) == np.sign(P[oks][big]))) if big.any() else None
+                                 for m in pred},
+    }
+    # identical 24-h runs: every power zone has a complete run, meter complete over the run and the day before
+    per_zone = {z: control.runs(frames[z], score, H24, rc.EVAL_STRIDE, tbundle["zones"][z]["kind"]) for z in zones}
+    common = set(per_zone[zones[0]].seg.starts.tolist())
+    for z in zones[1:]:
+        common &= set(per_zone[z].seg.starts.tolist())
+    Pf = np.nan_to_num(P, nan=np.inf)
+    starts = np.array(sorted(s for s in common if s >= H24 and np.isfinite(Pf[s - H24:s + H24]).all()), dtype=int)
+    rec["runs_24h"] = int(len(starts))
+    if not len(starts):
+        return rec, losses
+    runs = {z: control.subset(r, np.isin(r.seg.starts, starts)) for z, r in per_zone.items()}
+    rec["fingerprint_24h"] = hashlib.sha256(starts.tobytes()).hexdigest()
+    win = sliding_window_view(P, H24)
+    Pm, Py = win[starts], win[starts - H24]
+    Pw = control.predict_weather_power(wcoef, X[(starts[:, None] + np.arange(H24)).ravel()]).reshape(len(starts), H24)
+
+    def bpower(fit_: dict[str, Any], valves: dict[str, np.ndarray]) -> np.ndarray:
+        qz = np.stack([valves[z] * (tbundle["zones"][z]["params"]["c"] + tbundle["zones"][z]["params"]["d"]
+                                    * runs[z].seg.Trm) for z in zones], axis=-1)
+        return control.predict_power(fit_, qz.reshape(-1, len(zones)), structure).reshape(len(starts), H24)
+
+    def closed_loop(ctrls: dict[str, dict[str, float]]) -> dict[str, np.ndarray]:
+        out = {}
+        for z in zones:
+            tz = tbundle["zones"][z]
+            out[z] = control.closed_loop(tz["structure"], tz["params"], tz["kind"], ctrls[z], runs[z])[1]
+        return out
+    measured = {z: runs[z].seg.u for z in zones}
+    E = control.thermal_energy_kwh
+    t24 = loaded.grid[starts]
+    E_meter, peak_meter = E(Pm), np.abs(Pm).max(axis=1)
+    series = {"yesterday": Py, "weather_refit": Pw}
+    meas = {"split_refit": bpower(models["split_refit"], measured),
+            "split_frozen_insample": bpower(models["split_frozen_insample"], measured)}
+    clos: dict[str, np.ndarray] = {}
+    if all(z in refit_ctrls for z in zones):
+        clos["split_refit"] = bpower(models["split_refit"], closed_loop(refit_ctrls))
+    if all(z in frozen_ctrls for z in zones):
+        clos["split_frozen_insample"] = bpower(models["split_frozen_insample"], closed_loop(frozen_ctrls))
+    losses["E24_measured_valves"] = {**{m: loss(E(x), E_meter, t24) for m, x in meas.items()},
+                                     **{m: loss(E(x), E_meter, t24) for m, x in series.items()}}
+    losses["E24_closed_loop"] = {**{m: loss(E(x), E_meter, t24) for m, x in clos.items()},
+                                 **{m: loss(E(x), E_meter, t24) for m, x in series.items()}}
+    losses["PEAK24_measured_valves"] = {**{m: loss(np.abs(x).max(axis=1), peak_meter, t24) for m, x in meas.items()},
+                                        **{m: loss(np.abs(x).max(axis=1), peak_meter, t24) for m, x in series.items()}}
+    losses["PEAK24_closed_loop"] = {**{m: loss(np.abs(x).max(axis=1), peak_meter, t24) for m, x in clos.items()},
+                                    **{m: loss(np.abs(x).max(axis=1), peak_meter, t24) for m, x in series.items()}}
+    rec["meter_mean_24h_kwh"] = float(E_meter.mean())
+    return rec, losses
+
+
+# ---------------------------------------------------------------- the cross-validation run
+
+def _summaries(losses: dict[str, dict[str, Loss]], seasons: bool) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for metric, ms in losses.items():
+        out[metric] = {m: {**summary(x), **({"season": by_season(x)} if seasons else {})} for m, x in ms.items()}
+    return out
+
+
+def _git_commit() -> str | None:
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5,
+                              cwd=get_settings().repo_root).stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def cross_validate(building_id: str, control_model_id: str, boot: int = BOOTSTRAP) -> dict[str, Any]:
+    """Training-year cross-validation of the frozen M2.1 control model's recipe against persistence,
+    both directions and their average. Reads models (SHA-256 checked) and training rows only."""
+    with db.connect() as conn:
+        info = building_info(conn, building_id)
+        crow = registry.get(conn, SERVICE, control_model_id)
+        if (crow["metrics"] or {}).get("kind") != ct.KIND or crow["building_id"] != building_id:
+            raise ApiError("VALIDATION_FAILED", f"model {control_model_id} is not a control model of '{building_id}'")
+        cbundle = registry.load(crow)
+        trow = registry.get(conn, SERVICE, cbundle["thermal_model_id"])
+        tbundle = registry.load(trow)
+        loaded = load_training(conn, info)
+        net, net_source = meter(conn, info, loaded.grid)
+    fs = folds(info.split)
+    frames = {z: rc.zone_frame(loaded.weather, loaded.zones[z]) for z in cbundle["zones"] if z in loaded.zones}
+    result: dict[str, Any] = {
+        "meta": {"protocol": PROTOCOL, "stage": STAGE, "kind": "training-year cross-validation (diagnostic)",
+                 "building_id": building_id, "created_at": datetime.now(timezone.utc).isoformat(),
+                 "git_commit": _git_commit(),
+                 "control_model": {"id": crow["model_id"], "version": crow["version"], "sha256": crow["artefact_sha256"],
+                                   "protocol": cbundle["spec"].get("protocol", "m2")},
+                 "thermal_model": {"id": trow["model_id"], "version": trow["version"], "sha256": trow["artefact_sha256"]},
+                 "data_window": [str(loaded.grid[0]), str(loaded.grid[-1])] if len(loaded.grid) else None,
+                 "folds": {k: [str(f.start), str(f.end)] for k, f in fs.items()},
+                 "embargo_steps": EMBARGO_STEPS, "bootstrap": {"resamples": boot, "seed": SEED, "block": "ISO week"},
+                 "direction_meter": net_source,
+                 "notes": ["validation and test rows are not read",
+                           "frozen M1 thermal model fitted on both training years: closed-loop temperature is partly "
+                           "in-sample for every controller alike",
+                           "m21_frozen_insample saw both training years; the fair reference is m21_refit",
+                           "M2.1 structures (instant or lag) were chosen on validation in milestone 2.1 and are held fixed",
+                           "observational prediction errors; no intervention ground truth"]},
+        "directions": {}, "comparisons": {},
+    }
+    if net_source and net_source != "hvac_power":
+        result["meta"]["notes"].append("SolAce/UMAR meters used for heating/cooling direction only; energy stays "
+                                       "UNAVAILABLE (R5 pending approval)")
+    all_losses: dict[str, dict[str, Any]] = {}
+    for fit_name, score_name in DIRECTIONS:
+        key = f"{fit_name}->{score_name}"
+        fit = fit_rows(loaded.grid, fs[fit_name], fs[score_name])
+        score = fs[score_name].rows(loaded.grid)
+        zones_rec: dict[str, Any] = {}
+        zone_losses: dict[str, dict[str, dict[str, Loss]]] = {}
+        refit_ctrls: dict[str, dict[str, float]] = {}
+        for z, frozen in sorted(cbundle["zones"].items()):
+            if z not in frames:
+                zones_rec[z] = {"skipped": "no data"}
+                continue
+            try:
+                rec, ls, ctrl = evaluate_zone(frames[z], fit, score, tbundle["zones"][z], frozen, net)
+            except ValueError as exc:
+                zones_rec[z] = {"skipped": str(exc)}
+                continue
+            rec["metrics"] = _summaries(ls, seasons=True)
+            zones_rec[z], zone_losses[z], refit_ctrls[z] = rec, ls, ctrl
+        direction: dict[str, Any] = {"fit_fold": fit_name, "scored_fold": score_name,
+                                     "fit_rows": int(fit.sum()), "scored_rows": int(score.sum()), "zones": zones_rec}
+        power_losses: dict[str, dict[str, Loss]] = {}
+        if cbundle.get("power") and "hvac_power" in loaded.weather:
+            prec, power_losses = evaluate_power(loaded, tbundle, cbundle["power"], frames, fit, score, refit_ctrls,
+                                                {z: p["controller"] for z, p in cbundle["zones"].items()})
+            prec["metrics"] = _summaries(power_losses, seasons=True)
+            direction["power"] = prec
+        else:
+            direction["power"] = {"note": "UNAVAILABLE: no power model (energy for this building is not evaluated)"}
+        result["directions"][key] = direction
+        all_losses[key] = {"zones": zone_losses, "power": power_losses}
+    for metric, cand, ref in ZONE_COMPARISONS:
+        _compare(result, all_losses, "zones", metric, cand, ref, boot)
+    for metric, cand, ref in POWER_COMPARISONS:
+        _compare(result, all_losses, "power", metric, cand, ref, boot)
+    return result
+
+
+def _compare(result: dict[str, Any], all_losses: dict[str, Any], level: str, metric: str, cand: str, ref: str,
+             boot: int) -> None:
+    recs, rels = [], []
+    for key, d in all_losses.items():
+        if level == "zones":
+            c = {z: ls[metric][cand] for z, ls in d["zones"].items() if metric in ls and cand in ls[metric]}
+            r = {z: ls[metric][ref] for z, ls in d["zones"].items() if metric in ls and ref in ls[metric]}
+        else:
+            ls = d["power"]
+            c = {"building": ls[metric][cand]} if metric in ls and cand in ls[metric] else {}
+            r = {"building": ls[metric][ref]} if metric in ls and ref in ls[metric] else {}
+        rec, _, rel = boot_compare(c, r, B=boot)
+        recs.append(rec)
+        rels.append(rel)
+    if all(r.get("zones", 0) == 0 for r in recs):
+        return
+    name = f"{metric}: {cand} vs {ref}"
+    result["comparisons"][name] = {"level": "building mean of zones" if level == "zones" else "building meter",
+                                   "metric": metric, "candidate": cand, "reference": ref,
+                                   "directions": dict(zip(all_losses.keys(), recs)),
+                                   "average": average_directions(recs, rels)}
+
+
+def save(result: dict[str, Any]) -> Path:
+    """JSON under <artefact root>/evaluations/<module>/<building>/, with its SHA-256 next to it."""
+    root = get_settings().artefact_root / "evaluations" / SERVICE / result["meta"]["building_id"]
+    root.mkdir(parents=True, exist_ok=True)
+    name = f"r1-cv-{datetime.now(timezone.utc):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}.json"
+    path = root / name
+    text = json.dumps(result, indent=1, sort_keys=True, default=_json)
+    path.write_text(text)
+    (root / f"{name}.sha256").write_text(hashlib.sha256(text.encode()).hexdigest() + "\n")
+    return path
+
+
+def _json(x: Any) -> Any:
+    if isinstance(x, (np.floating, np.integer)):
+        return x.item()
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    if isinstance(x, (pd.Timestamp, datetime)):
+        return x.isoformat()
+    return str(x)
