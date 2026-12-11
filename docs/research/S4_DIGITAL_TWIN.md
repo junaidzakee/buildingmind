@@ -1367,3 +1367,108 @@ adoption requires.
 - The meter's 24-h lag and the building-wide meter are imperfect stand-ins for each zone's mode.
 - The larger valve errors identified in R1, such as valves opened on days the real valve stayed shut,
   are not addressed by the mode.
+
+### 13.11 Amendment 3: R3 closure gate protocol (2026-12-11, before any closure-gate evaluation)
+
+This amendment is committed before any closure-gate code is run on building data. Its thresholds are not
+changed after the cross-validation results are seen.
+
+**1. Hypothesis and rationale.** The R3-P0 diagnostic (training years, read-only) found:
+- Valves stay shut for whole days 7–27 % of the time, mostly in spring and autumn (SolAce: summer).
+- The M2.1 controller predicts an opening on many of those days (DFAB 28–60 % of zones' shut days,
+  SolAce 67–100 %, UMAR 79–97 %).
+- Shut days carry 17–32 % of M2.1's squared valve error.
+- No independent plant-status signal exists.
+
+Hypothesis: holding the predicted valve at zero when the zone's own valve has been shut for the whole of
+the previous 24 h lowers M2.1's valve error without making operating days worse. The gate is a
+forecasting heuristic. **It is not a plant-availability model and is never described as detecting
+plant-off.**
+
+**2. Gate equations.** For a run starting at step t0, with zone valve opening u and building meter P
+(signed, as in R2: `hvac_power`, or heating − cooling):
+- History window: steps t0−96 … t0−1 (24 h), strictly before the start.
+- Valve history closed: `VC(t0) = [all 96 valve readings present] and [max u < 0.01]`. The 0.01 is the
+  closed threshold `CLOSED` of R1 and R3-P0.
+- Meter quiet: `MQ(t0) = [at least 48 meter readings present] and [|mean P| < 0.1 kW]`. These are R2's
+  `METER_MODE_MIN_STEPS` and `METER_MODE_MIN_KW`, reused unchanged.
+- **Candidate A** (`r3_gate_A`): gate `G = VC`.
+- **Candidate B** (`r3_gate_B`): gate `G = VC and MQ`.
+- Gated run: the predicted valve is 0 at every step of the run, and in the closed loop the valve heat
+  is 0. Ungated run: M2.1's prediction, unchanged.
+- No parameter is fitted. The controller underneath is the M2.1 refit of the same fold, so a candidate
+  differs from its comparator only by the gate.
+
+Disclosure: the 0.01 and 0.1 kW thresholds are the ones used in the R3-P0 diagnostic. That diagnostic
+looked at the precision and recall of these signals on the same training years, but not at any
+candidate's valve or temperature error. No other threshold has been tried, and none will be.
+
+**3. Information boundary.**
+- The gate at t0 reads only data before t0. Nothing inside the forecast horizon is used.
+- The "fully shut day" label (every valve reading in the run below 0.01) uses the run itself, so it is
+  used **only** to group results after scoring, never as an input.
+
+**4. Missing and incomplete history.**
+- Fewer than 96 present valve readings in the window: VC is false, so no gate.
+- Fewer than 48 present meter readings, or no meter: MQ is false, so candidate B does not gate.
+- Run starts within the first 24 h of the data: incomplete history, so no gate.
+- The shares of incomplete valve history, insufficient meter history and gate activation are reported
+  per zone, direction and season.
+
+**5. Cross-validation.**
+- Training years only, using the R1 framework (13.9) unchanged:
+  - two chronological folds, both directions, the 384-step embargo for refits;
+  - 24-h runs every hour;
+  - weekly-block bootstrap (B = 1000, seed 0);
+  - zones weighted equally;
+  - buildings never pooled.
+- Every candidate is scored on the same runs as M2.1 refit and persistence (fingerprints checked).
+- The history window of a run near the start of the scored fold may lie in the other training fold.
+  That is past data, and the gate fits nothing.
+
+**6. Comparisons.** For each building and each of A and B:
+- V1 against M2.1 refit;
+- V1 against persistence;
+- the closed-loop criterion (13.10) against M2.1 refit;
+- V1 on operating days and on each season against M2.1 refit;
+- T_1h, T_6h, T_24h and V2 against M2.1 refit, reported only;
+- DFAB closed-loop energy and peak, reported only.
+
+Also reported:
+- per-zone and per-season tables;
+- the false-opening rate on fully shut days: share of shut-day runs with mean predicted opening > 0.05.
+
+**7. Adoption rules** (per building and per candidate; all must hold):
+1. V1 relative to M2.1 refit: the average of the two directions is ≤ −3 %.
+2. V1 is lower in both directions.
+3. The upper end of the 95 % bootstrap interval of the averaged V1 difference is below zero.
+4. At least ⅔ of zones improve V1 in both directions.
+5. V1 on operating days (runs not fully shut): the average and each direction are ≤ +2 %.
+6. V1 per season (DJF, MAM, JJA, SON; average of directions): every season is ≤ +5 %. A season without
+   scored runs is skipped and named.
+7. Closed-loop criterion: the average and each direction are ≤ +2 %, and the interval upper end is
+   ≤ +6 %.
+8. False-opening rate on fully shut days, pooled over zones and both directions: falls by at least 25 %
+   relative to M2.1 refit.
+
+If a building fails any rule, the candidate is rejected for that building.
+
+**8. What follows.**
+- Even if a candidate passes, no R3 model is trained or frozen at this stage. There is no validation or
+  test scoring.
+- A passing candidate is only proposed for a later, separately approved validation stage.
+- Validation and test rows are not read.
+
+**9. Limitations and risks.**
+- The gate is largely valve persistence. A gain shows only that recent closure predicts closure.
+- On the first day after a long closure ends, the gate predicts shut, so start-up days are expected to
+  get worse.
+- The meter is building-wide, and in SolAce and UMAR it is heating − cooling.
+- Closed-loop temperature uses the frozen M1 model, which is partly in-sample for every controller alike.
+
+**10. Restrictions.**
+- The gate reads measured valve history, so it applies only to historical forecasting.
+- It is **never** used in what-if simulation, where valves are simulated, nor in the production default.
+- The code refuses a gated controller in any closed-loop run with an intervention (setpoint shift,
+  valve scaling or valve off).
+- Observational prediction errors say nothing about intervention accuracy.
