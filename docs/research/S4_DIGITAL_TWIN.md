@@ -1230,3 +1230,81 @@ better):
 - The hypotheses being tested were formed after the M2 and M2.1 test results were seen (13.7), so the
   eventual test scoring is not a fully untouched protocol.
 
+
+### 13.10 Amendment 2: R2 design and decision record (2026-12-11, before any R2 fit)
+
+**What was known when this was written.**
+- The read-only evaluation of M2 and M2.1 (training-year cross-validation, the validation year, and the
+  stored test metrics; reported to the reviewer, not stored).
+- Meter statistics from the training split only: the distribution of the 24-h mean, the share of
+  heating and cooling within 24 h, and agreement with the switch-over mode. These statistics were used to
+  fix the two thresholds below.
+- No model error of a meter-mode controller had been computed.
+
+**Meter facts (training split):**
+- Coverage is 100 %.
+- The 24-h mean is clearly signed (≥ 0.1 kW, with ≥ 80 % of |energy| in one direction) on 86–89 % of
+  steps: DFAB 88 %, SolAce 85 %, UMAR 86 %.
+- It is near zero on 11–14 % of steps.
+- Heating and cooling within the same 24 h ("conflicting", dominant share < 80 %): 0.8–2 % of steps.
+- Simultaneous heating and cooling at one 15-min step: ≤ 0.01 %.
+- A clear meter disagrees with the switch-over mode on 2–9 % of steps, mostly in spring and autumn
+  (up to 19 %). There the frozen thermal model's valve heat |c + d·Trm| is about 0.002 K per step,
+  against 0.01–0.03 where they agree.
+- A near-zero 24-h meter does not identify "plant off": every valve stays shut over the next 24 h in only
+  26–35 % of those cases. Plant-off is therefore **not** modelled in R2; it would be a new candidate.
+- **All controlled zones have mixed valves.**
+
+**Candidate R2 (`protocol = "m2.2"`, `mode_source = "meter"`):**
+- **Meter:**
+  - DFAB `hvac_power`; SolAce and UMAR `heating_power − cooling_power`.
+  - Quality 0–1 only, plausible range as for `hvac_power`.
+- **Meter mode at a run's start t:**
+  - Computed from the 96 steps strictly before t (t − 24 h to t − 15 min); nothing at or after t is used.
+  - It is **clear** if:
+    - at least 48 of those steps are present;
+    - |mean| ≥ 0.1 kW;
+    - the dominant direction holds at least 80 % of the summed |P|.
+  - The mode is then the sign of the mean (heating > 0) and is held over the run.
+- **Ambiguous** (near-zero, conflicting or missing): the run uses the switch-over mode per step, exactly as
+  M2.1 does. The share of such runs is reported.
+- **Interpretation:** the meter mode is the building's water direction. It is not proof of a zone
+  controller's internal mode, so it is used only as the controller's mode input.
+- **The frozen M1 plant is unchanged.** Valve heat keeps the sign c + d·Trm. Where the meter and Trm
+  disagree, that heat is small (see above). The inconsistency is reported, and closed-loop temperature
+  on such runs is reported separately.
+- **Controller structure** per zone is held at frozen M2.1's (instant or relaxation). Only the parameters
+  are refitted, on the training split, with the meter mode.
+- **The DFAB power model** is M2.1's 'split' form, refitted on the training split (unchanged by R2).
+- **Comparators on identical runs:** persistence; M2.1 refit per fold (cross-validation); frozen M2.1
+  (validation and test).
+
+**Adoption (per building; rules of 13.9):**
+1. Cross-validated V1 is at least 2 % lower than M2.1 refit:
+   - the two-direction average is ≤ −2 %;
+   - each direction is < 0;
+   - the upper end of the 95 % interval of the average is < 0.
+2. V1 improves in both directions in at least ⅔ of zones (DFAB ≥ 5 of 7, SolAce 2 of 2, UMAR 2 of 3).
+3. The closed-loop criterion (zone mean of the 1, 6 and 24-h temperature RMSE, averaged over horizons) is
+   at most 2 % worse in the average and in each direction, with the upper end of the 95 % interval ≤ +6 %.
+4. Every zone's fit is plausible in both directions and in the final fit.
+5. **Validation confirmation, once:** the candidate refitted on the whole training split must have
+   validation V1 at least 2 % lower than frozen M2.1 (building mean and ≥ ⅔ of zones), and a closed-loop
+   criterion at most 2 % worse. Point values only; no retuning.
+
+**What happens next:**
+- **If a building passes all five,** its candidate stays READY, its hashes are recorded, and the test
+  year is scored once with persistence and frozen M2.1 on the same runs. Those comparator numbers are
+  stored only in the candidate's record.
+- **If cross-validation fails,** no candidate is trained.
+- **If validation confirmation fails,** the candidate row is RETIRED with the reason, and the test is not
+  scored.
+
+**Reported, not used for adoption:**
+- V2, V3 and temperature per horizon;
+- per season, with winter and summer regressions shown explicitly;
+- runs with a clear vs an ambiguous meter mode, and runs where the meter and the switch-over disagree;
+- DFAB 24-h energy and peak.
+
+**Heating/cooling direction accuracy against the meter is circular** for this candidate: its mode is the
+meter's recent sign. It is reported only next to the meter-persistence baseline.
