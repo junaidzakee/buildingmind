@@ -23,6 +23,12 @@ names its models or pairing explicitly; none picks the newest model or uses ml.m
     ./infrastructure/scripts/run-ml.sh twin twin.experiments pairing-retire --pairing <id>
     ./infrastructure/scripts/run-ml.sh twin twin.experiments pairing-show --pairing <id>
 
+Remediation step R1 (protocol m2.2, research doc section 13): training-year cross-validation of a
+frozen control model's recipe against persistence (diagnostic; reads training rows only, writes a JSON
+file under the artefact root, never a model row):
+
+    ./infrastructure/scripts/run-ml.sh twin twin.experiments eval-cv --building b-dfab --control <id> [--boot 1000]
+
 `train --activate` activates the new model: selection uses validation only, never test.
 """
 
@@ -34,7 +40,7 @@ import logging
 
 from bm_common import db, registry
 from bm_common.problems import ApiError
-from twin import SERVICE, pairing, rc, training
+from twin import SERVICE, evaluation, pairing, rc, training
 from twin.data import building_info, filter_report
 
 
@@ -153,11 +159,28 @@ def pairing_command(args: argparse.Namespace) -> None:
         raise SystemExit(f"{exc.code}: {exc.detail}") from None
 
 
+def eval_cv(building: str, control_id: str, boot: int) -> None:
+    try:
+        result = evaluation.cross_validate(building, control_id, boot)
+    except ApiError as exc:
+        raise SystemExit(f"{exc.code}: {exc.detail}") from None
+    path = evaluation.save(result)
+    print(f"saved {path}")
+    for name, c in result["comparisons"].items():
+        a = c["average"]
+        dirs = "  ".join(f"{k} {d.get('rel', float('nan')) * 100:+.1f}% [{d['rel_ci95'][0] * 100:+.1f}, "
+                         f"{d['rel_ci95'][1] * 100:+.1f}] {d['verdict']}" if d.get("rel") is not None else f"{k} n/a"
+                         for k, d in c["directions"].items())
+        avg = (f"avg {a['rel'] * 100:+.1f}% [{a['rel_ci95'][0] * 100:+.1f}, {a['rel_ci95'][1] * 100:+.1f}] {a['verdict']}"
+               f"{'' if a['consistent'] else ' (directions disagree)'}") if a.get("rel") is not None else "avg n/a"
+        print(f"{name:55s} {dirs}  |  {avg}")
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["train", "test", "filters", "table", "control-train", "control-test",
-                                            "control-table", *PAIRING_COMMANDS])
+                                            "control-table", "eval-cv", *PAIRING_COMMANDS])
     parser.add_argument("--building")
     parser.add_argument("--activate", action="store_true")
     parser.add_argument("--thermal", help="thermal model id (pairing-create)")
@@ -166,6 +189,7 @@ def main() -> None:
     parser.add_argument("--status", choices=pairing.STATUSES, help="pairing-list filter")
     parser.add_argument("--note")
     parser.add_argument("--replace", action="store_true", help="pairing-activate: retire the building's ACTIVE pairing")
+    parser.add_argument("--boot", type=int, default=evaluation.BOOTSTRAP, help="eval-cv: bootstrap resamples")
     args = parser.parse_args()
     if args.command in PAIRING_COMMANDS:
         pairing_command(args)
@@ -198,6 +222,10 @@ def main() -> None:
             row = newest(conn, args.building, "control")
         result = training.evaluate([row["model_id"]], "test")
         print(json.dumps({k: v for k, v in result["results"][0]["metrics"].items() if not k.startswith("z-")}, indent=1))
+    elif args.command == "eval-cv":
+        if not args.control:
+            parser.error("eval-cv needs --control (an explicit control model id)")
+        eval_cv(args.building, args.control, args.boot)
     elif args.command == "control-table":
         control_table(args.building)
     else:
