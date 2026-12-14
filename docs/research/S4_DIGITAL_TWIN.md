@@ -1723,16 +1723,21 @@ what happens next.
 
 ### 13.13 Amendment 5: M3 stage 2a authorization, execution-safety foundation only (2026-12-14)
 
-This amendment records a decision by the project owner. It does not change any definition, threshold,
-rule or result in 13.1–13.12, and it does not lift the stage 2 pause of 13.8 for anything outside
-stage 2a.
+This amendment records a decision by the project owner. It changes 13.8 in one respect only: it
+authorizes stage 2a as a narrow exception to the stage 2 pause (see the addendum in 13.8). Every other
+part of stage 2 stays paused. All other research definitions, thresholds, protocols, results and
+scientific conclusions in 13.1–13.12 are unchanged.
 
 **1. Remediation status when authorized (2026-12-14).**
 - R0 and R1: done (13.9).
 - R2 (meter mode): **settled, not adopted** (13.10).
-- R3 closure gate: the experiment, its cross-validation and its one-time DFAB B validation confirmation
-  (13.11, 13.12) were reviewed and merged into main (PR #13). It is **not adopted**. It is not a
-  production controller and is never used in what-if runs. Its adoption is undecided.
+- R3 closure gate: the experiment, its cross-validation and its one-time DFAB B validation
+  confirmation (13.11, 13.12) are in main.
+  - PR #13 was code-reviewed and merged. That review was a code review before merging. It was not
+    the separate review that 13.12 calls for.
+  - The separate review of 13.12 **has not taken place**.
+  - Adoption of the closure gate remains **undecided**; it is not adopted.
+  - The gate is not a production controller and is never used in what-if runs.
 - R3 valve-dynamics relaxation (13.5): **deferred**, neither run, rejected nor adopted (13.11).
 - R4 (DFAB power): not started.
 - R6 (HVAC_OFF validity): not started; it needs approval (open decision 2 in 13.8). Decision 9 (the
@@ -1751,7 +1756,20 @@ R3, R4 and R6 are therefore **not settled**, and the condition of 13.8 is not me
 - Safety tests on synthetic fixtures only.
 - The design of the execution guard and its security boundaries.
 
-**3. Not authorized; still paused under 13.8.**
+**3. Boundary of stage 2a.** Stage 2a:
+- adds no CLI command;
+- adds no HTTP route and changes no contract;
+- writes no row to any `twin.scenario*` table;
+- does not implement creating a scenario request or executing a scenario;
+- calls the execution guard only from tests.
+
+**4. Data used by stage 2a.**
+- Stage 2a tests use synthetic fixtures only.
+- It is not authorized to run against real pairings in the database, real ACTIVE model records, or
+  stored real model artefacts.
+- It reads no validation-year or test-year data.
+
+**5. Not authorized; still paused under 13.8.**
 - Timeline simulation.
 - Historical counterfactual scenario execution.
 - Scenario KPI generation (energy, peak, comfort, stored heat).
@@ -1762,22 +1780,27 @@ R3, R4 and R6 are therefore **not settled**, and the condition of 13.8 is not me
 
 These wait until R3, R4 and R6 are settled, or until a later amendment approves them.
 
-**4. Limits on stage 2a.**
-- Stage 2a trains, refits or changes no model, artefact, pairing, protocol, threshold or result.
-- It reads no validation or test data, and runs no experiment.
-- `m2.2` and the R3 closure gate stay research-only. Stage 2a must refuse them.
-- The decisions left open by the stage 2 architecture assessment of 2026-12-14 are **not** approved by
-  this amendment. These include:
-  - the pinning mechanism (an in-code manifest, pins stored in the database, or both);
-  - any new migration;
-  - the allowed scenario dates;
-  - setpoint semantics;
-  - weather override;
-  - comfort assumptions;
-  - HVAC_OFF validity;
-  - contract additions;
-  - the stored-heat method;
-  - handling of other backends.
+**6. Decisions that remain unapproved.** The following decisions D2–D12 are **not** approved by this
+amendment. Each needs separate approval from the project owner before it is implemented:
+- D2: the scope of the CLI versus HTTP endpoints for stage 2. Section 11 places the engine and CLI in
+  milestone 3 and HTTP in milestone 4. Confirming or changing that split for stage 2 needs approval.
+- D3: the pinning mechanism: an in-code manifest, pins stored in the database, or both.
+- D4: which dates scenarios may use.
+- D5: the semantics of SET_SETPOINT.
+- D6: weather override.
+- D7: database design, including any new migration.
+- D8: comfort definition and the assumptions for S2's inputs.
+- D9: HVAC_OFF validity (the 6-h rule of decision 9 versus R6).
+- D10: contract additions.
+- D11: the stored-heat method.
+- D12: handling of backends other than DATA_DRIVEN.
 
-  A stage 2a choice that needs one of these decisions goes up for approval first.
+Any other design decision not already settled in the approved M3 design (section 11) also needs
+approval before it is implemented. A stage 2a choice that depends on any of these decisions goes up
+for approval first.
+
+**7. Limits on stage 2a.**
+- Stage 2a trains, refits or changes no model, artefact, pairing, protocol, threshold or result.
+- It runs no experiment.
+- `m2.2` and the R3 closure gate stay research-only. Stage 2a must refuse them.
 - Stage 2a code is reviewed before it is merged, like every earlier stage.
