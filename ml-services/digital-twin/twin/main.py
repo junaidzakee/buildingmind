@@ -71,6 +71,7 @@ def evaluate(body: Any = Body(...)):
     with db.connect() as conn:
         for model_id in ids:
             row = registry.get(conn, SERVICE, model_id)
+            training.check_evaluable(row)        # unapproved research protocol: 403 before anything is queued
             if name == "test" and (row["metrics"] or {}).get("test_scored_at"):
                 raise ApiError("CONFLICT", f"Model {model_id} was already scored on test; the test split is scored once")
         job_id = enqueue(conn, EVALUATE_JOB, {"model_ids": ids, "split": split}, SERVICE)

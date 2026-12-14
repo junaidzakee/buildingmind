@@ -40,14 +40,14 @@ import numpy as np
 import pandas as pd
 import psycopg
 from numpy.lib.stride_tricks import sliding_window_view
-from psycopg.rows import tuple_row
 
 from bm_common import db, registry
 from bm_common.problems import ApiError
 from bm_common.settings import get_settings
 from twin import SERVICE, control, rc
 from twin import control_training as ct
-from twin.data import LOOKBACK, PLAUSIBLE, RUNNING_MEAN_STEPS, BuildingInfo, Loaded, building_info, load, window
+from twin.data import LOOKBACK, RUNNING_MEAN_STEPS, BuildingInfo, Loaded, building_info, load, window
+from twin.data import meter as data_meter
 
 PROTOCOL = "m2.2"
 STAGE = "R1"
@@ -78,6 +78,20 @@ POWER_COMPARISONS = (
     ("PEAK24_measured_valves", "split_refit", "yesterday"), ("PEAK24_closed_loop", "split_refit", "yesterday"),
     ("P1", "split_frozen_insample", "split_refit"),
 )
+CRITERION = "CL_CRITERION"          # closed-loop criterion: mean over zones and horizons of temperature RMSE
+# R2 (research doc 13.10), fixed before any R2 fit
+R2_ZONE_COMPARISONS = (
+    ("V1", "r2_meter_refit", "m21_refit"), (CRITERION, "r2_meter_refit", "m21_refit"),
+    ("V2", "r2_meter_refit", "m21_refit"), ("V3", "r2_meter_refit", "m21_refit"),
+    ("T_1h", "r2_meter_refit", "m21_refit"), ("T_6h", "r2_meter_refit", "m21_refit"), ("T_24h", "r2_meter_refit", "m21_refit"),
+    ("V1", "r2_meter_refit", "persistence"), ("V2", "r2_meter_refit", "persistence"),
+    ("T_24h", "r2_meter_refit", "persistence"),
+)
+R2_POWER_COMPARISONS = (
+    ("E24_closed_loop", "r2_meter_refit", "split_refit"), ("E24_closed_loop", "r2_meter_refit", "yesterday"),
+    ("PEAK24_closed_loop", "r2_meter_refit", "split_refit"), ("PEAK24_closed_loop", "r2_meter_refit", "yesterday"),
+)
+R2_V1_GAIN, R2_T_TOLERANCE, R2_T_MARGIN, R2_ZONE_SHARE = 0.02, 0.02, 0.06, 2 / 3
 
 
 # ---------------------------------------------------------------- folds and leakage guards
@@ -123,38 +137,8 @@ def load_training(conn: psycopg.Connection, info: BuildingInfo) -> Loaded:
 
 
 def meter(conn: psycopg.Connection, info: BuildingInfo, grid: pd.DatetimeIndex) -> tuple[np.ndarray | None, str | None]:
-    """Signed building HVAC meter on the grid (heating > 0, cooling < 0), for direction checks only:
-    `hvac_power` where it exists, otherwise `heating_power` - `cooling_power`. Readings with quality 2-4 or
-    outside the plausible hvac_power range are dropped. Never later than the grid (training split)."""
-    if not len(grid):
-        return None, None
-    with conn.cursor(row_factory=tuple_row) as cur:
-        cur.execute("""SELECT p.id, p.point_type, o.ts, o.value FROM ts.observation o JOIN core.point p ON p.id = o.point_id
-                        WHERE p.building_id = %s AND p.zone_id IS NULL
-                          AND p.point_type IN ('hvac_power', 'heating_power', 'cooling_power')
-                          AND o.quality IN (0, 1) AND o.ts >= %s AND o.ts <= %s""",
-                    (info.building_id, grid[0].to_pydatetime(), grid[-1].to_pydatetime()))
-        raw = pd.DataFrame(cur.fetchall(), columns=["id", "point_type", "ts", "value"])
-    if raw.empty:
-        return None, None
-    raw["ts"] = pd.to_datetime(raw["ts"], utc=True)
-    raw["value"] = raw["value"].astype(float)
-    lo, hi = PLAUSIBLE["hvac_power"]
-    raw = raw[(raw["value"] >= lo) & (raw["value"] <= hi)]
-
-    def series(t: str) -> pd.Series | None:
-        g = raw[raw["point_type"] == t]
-        if g.empty:
-            return None
-        n = g["id"].nunique()
-        s = g.groupby("ts")["value"]
-        return s.mean().where(s.count() >= n).reindex(grid)
-    if (h := series("hvac_power")) is not None:
-        return h.to_numpy(float), "hvac_power"
-    heat, cool = series("heating_power"), series("cooling_power")
-    if heat is None or cool is None:
-        return None, None
-    return (heat - cool).to_numpy(float), "heating_power - cooling_power"
+    """Signed building HVAC meter on the grid (data.meter), for direction checks and the R2 meter mode."""
+    return data_meter(conn, info, grid)
 
 
 def fingerprint(r: control.Runs) -> str:
@@ -284,10 +268,25 @@ def _blocks(x: np.ndarray, size: int) -> np.ndarray:
     return x[:, : H - H % size].reshape(S, H // size, size).mean(axis=2)
 
 
+MODE_STATES = ("clear_agree", "clear_disagree", "ambiguous")
+
+
+def mode_states(kind: str, thermal: dict[str, float], r: control.Runs) -> np.ndarray:
+    """Per run: the R2 meter mode at the start is clear and agrees with the switch-over mode, clear and
+    disagrees, or ambiguous (near zero, conflicting or missing)."""
+    if r.mm is None or not len(r):
+        return np.full(len(r), "ambiguous", dtype=object)
+    sw = control.mode(kind, thermal, r.seg.Trm[:, 0])
+    return np.where(r.mm == 0, "ambiguous", np.where(r.mm == sw, "clear_agree", "clear_disagree")).astype(object)
+
+
 def evaluate_zone(frame: pd.DataFrame, fit: np.ndarray, score: np.ndarray, tp: dict[str, Any],
-                  frozen: dict[str, Any], net_meter: np.ndarray | None) -> tuple[dict[str, Any], dict[str, dict[str, Loss]], dict[str, float]]:
+                  frozen: dict[str, Any], net_meter: np.ndarray | None,
+                  r2: bool = False) -> tuple[dict[str, Any], dict[str, dict[str, Loss]], dict[str, Any]]:
     """Refit the frozen zone structure on the fitting rows; score persistence, open loop, the refit and
-    the frozen controller on identical runs of the scored rows. Returns (record, losses, refit controller)."""
+    the frozen controller on identical runs of the scored rows. Returns (record, losses, refit controller).
+    r2: also the R2 candidate (same structure, meter mode; the frame needs 'Mm'), as 'r2_meter_refit'; the
+    returned controller is then {'m21_refit': ..., 'r2_meter_refit': ...}."""
     kind, st, p = tp["kind"], tp["structure"], tp["params"]
     structure = frozen["structure"]
     fit_runs = control.runs(frame, fit, rc.FIT_H, ct.FIT_STRIDE, kind)
@@ -299,6 +298,16 @@ def evaluate_zone(frame: pd.DataFrame, fit: np.ndarray, score: np.ndarray, tp: d
                            "refit_plausible": control.plausibility(structure, kind, st, p, refit["params"],
                                                                    refit["at_bounds"])["plausible"],
                            "fingerprints": {}}
+    if r2:
+        if "Mm" not in frame:
+            raise ValueError("R2 needs the meter mode column 'Mm'")
+        cand = control.fit(structure, "setpoint", kind, p, fit_runs, meter_mode=True)
+        ctrls["r2_meter_refit"] = cand["params"]
+        rec.update({"r2_refit_params": cand["params"],
+                    "r2_refit_plausible": control.plausibility(structure, kind, st, p, cand["params"],
+                                                               cand["at_bounds"])["plausible"],
+                    "fit_runs_mode_states": {k: int(v) for k, v in zip(*np.unique(mode_states(kind, p, fit_runs), return_counts=True))}})
+        rec["by_mode_state"] = {}
     losses: dict[str, dict[str, Loss]] = {}
     for hname, H in rc.HORIZONS.items():
         r = control.runs(frame, score, H, rc.EVAL_STRIDE, kind)
@@ -311,6 +320,10 @@ def evaluate_zone(frame: pd.DataFrame, fit: np.ndarray, score: np.ndarray, tp: d
         for name, c in ctrls.items():
             ls[name] = loss(control.closed_loop(st, p, kind, c, r)[0][:, -1], y, t)
         losses[f"T_{hname}"] = ls
+        if r2:
+            ms = mode_states(kind, p, r)
+            rec["by_mode_state"][f"T_{hname}"] = {s_: {m: summary(x, ms == s_).get("rmse") for m, x in ls.items()}
+                                                 | {"runs": int((ms == s_).sum())} for s_ in MODE_STATES}
     r = control.runs(frame, score, H24, rc.EVAL_STRIDE, kind)
     rec["fingerprints"]["valve"] = fingerprint(r)
     rec["runs"] = len(r)
@@ -321,7 +334,14 @@ def evaluate_zone(frame: pd.DataFrame, fit: np.ndarray, score: np.ndarray, tp: d
         losses["V1"] = {m: loss(x, U, t) for m, x in preds.items()}
         losses["V2"] = {m: loss(x.mean(axis=1), U.mean(axis=1), t) for m, x in preds.items()}
         losses["V3"] = {m: loss(_blocks(x, BLOCK_6H), _blocks(U, BLOCK_6H), t) for m, x in preds.items()}
+        if r2:
+            ms = mode_states(kind, p, r)
+            for metric in ("V1", "V2"):
+                rec["by_mode_state"][metric] = {s_: {m: summary(x, ms == s_).get("rmse") for m, x in losses[metric].items()}
+                                                | {"runs": int((ms == s_).sum())} for s_ in MODE_STATES}
     rec["direction"] = direction_accuracy(frame, score, tp, net_meter)
+    if r2:
+        return rec, losses, {"m21_refit": refit["params"], "r2_meter_refit": ctrls["r2_meter_refit"]}
     return rec, losses, refit["params"]
 
 
@@ -337,11 +357,14 @@ def direction_accuracy(frame: pd.DataFrame, score: np.ndarray, tp: dict[str, Any
     prev = pd.Series(net_meter).rolling(rc.HORIZONS["24h"], min_periods=48).mean().shift(1).to_numpy()
     ok = score & np.isfinite(net_meter) & (np.abs(net_meter) >= DIRECTION_MIN_KW) & np.isfinite(Trm)
     s = seasons_of(frame.index)
+    mr2 = np.where(frame["Mm"].to_numpy(float) != 0, frame["Mm"].to_numpy(float), m) if "Mm" in frame else None
     out: dict[str, Any] = {}
     for label, keep in (("all", ok), *((name, ok & (s == name)) for name in SEASONS)):
         n = int(keep.sum())
         base = keep & np.isfinite(prev) & (prev != 0)
         out[label] = {"steps": n,
+                      **({"r2_meter_mode_circular": float(np.mean(np.sign(mr2[keep]) == np.sign(net_meter[keep])))
+                          if n else None} if mr2 is not None else {}),
                       "model_mode": float(np.mean(np.sign(m[keep]) == np.sign(net_meter[keep]))) if n else None,
                       "persistence_24h_meter_sign": float(np.mean(np.sign(prev[base]) == np.sign(net_meter[base])))
                       if base.any() else None}
@@ -352,7 +375,8 @@ def direction_accuracy(frame: pd.DataFrame, score: np.ndarray, tp: dict[str, Any
 
 def evaluate_power(loaded: Loaded, tbundle: dict[str, Any], power: dict[str, Any], frames: dict[str, pd.DataFrame],
                    fit: np.ndarray, score: np.ndarray, refit_ctrls: dict[str, dict[str, float]],
-                   frozen_ctrls: dict[str, dict[str, float]]) -> tuple[dict[str, Any], dict[str, dict[str, Loss]]]:
+                   frozen_ctrls: dict[str, dict[str, float]],
+                   extra_ctrls: dict[str, dict[str, dict[str, float]]] | None = None) -> tuple[dict[str, Any], dict[str, dict[str, Loss]]]:
     """DFAB-style signed building meter. 15-min power from measured valves (P1), its seasonal bias (P2),
     power with every valve closed (P3), heat per opening (P6), power-sign direction, and on identical
     24-h runs: energy from measured and closed-loop valves (E24) and the 24-h peak of |P| (PEAK24), from
@@ -428,6 +452,9 @@ def evaluate_power(loaded: Loaded, tbundle: dict[str, Any], power: dict[str, Any
         clos["split_refit"] = bpower(models["split_refit"], closed_loop(refit_ctrls))
     if all(z in frozen_ctrls for z in zones):
         clos["split_frozen_insample"] = bpower(models["split_frozen_insample"], closed_loop(frozen_ctrls))
+    for name, cs in (extra_ctrls or {}).items():         # other controllers with the refitted power model
+        if all(z in cs for z in zones):
+            clos[name] = bpower(models["split_refit"], closed_loop(cs))
     losses["E24_measured_valves"] = {**{m: loss(E(x), E_meter, t24) for m, x in meas.items()},
                                      **{m: loss(E(x), E_meter, t24) for m, x in series.items()}}
     losses["E24_closed_loop"] = {**{m: loss(E(x), E_meter, t24) for m, x in clos.items()},
@@ -457,9 +484,10 @@ def _git_commit() -> str | None:
         return None
 
 
-def cross_validate(building_id: str, control_model_id: str, boot: int = BOOTSTRAP) -> dict[str, Any]:
+def cross_validate(building_id: str, control_model_id: str, boot: int = BOOTSTRAP, r2: bool = False) -> dict[str, Any]:
     """Training-year cross-validation of the frozen M2.1 control model's recipe against persistence,
-    both directions and their average. Reads models (SHA-256 checked) and training rows only."""
+    both directions and their average. Reads models (SHA-256 checked) and training rows only.
+    r2: also the R2 candidate (meter mode) against the M2.1 refit, with the decision of research doc 13.10."""
     with db.connect() as conn:
         info = building_info(conn, building_id)
         crow = registry.get(conn, SERVICE, control_model_id)
@@ -472,6 +500,10 @@ def cross_validate(building_id: str, control_model_id: str, boot: int = BOOTSTRA
         net, net_source = meter(conn, info, loaded.grid)
     fs = folds(info.split)
     frames = {z: rc.zone_frame(loaded.weather, loaded.zones[z]) for z in cbundle["zones"] if z in loaded.zones}
+    if r2:
+        if net is None:
+            raise ApiError("VALIDATION_FAILED", f"'{building_id}' has no building HVAC meter for the R2 meter mode")
+        frames = ct.with_meter_mode(frames, net)
     result: dict[str, Any] = {
         "meta": {"protocol": PROTOCOL, "stage": STAGE, "kind": "training-year cross-validation (diagnostic)",
                  "building_id": building_id, "created_at": datetime.now(timezone.utc).isoformat(),
@@ -491,6 +523,13 @@ def cross_validate(building_id: str, control_model_id: str, boot: int = BOOTSTRA
                            "observational prediction errors; no intervention ground truth"]},
         "directions": {}, "comparisons": {},
     }
+    if r2:
+        result["meta"].update({"stage": "R2", "candidate": "r2_meter_refit: M2.1 structure, parameters refitted per fold "
+                                                       "with the meter mode (research doc 13.10)",
+                               "meter_mode": {"window_steps": control.METER_MODE_WINDOW, "min_steps": control.METER_MODE_MIN_STEPS,
+                                              "min_kw": control.METER_MODE_MIN_KW, "dominance": control.METER_MODE_DOMINANCE}})
+        result["meta"]["notes"].append("the R2 candidate's heating/cooling direction accuracy against the meter is "
+                                       "circular (its mode is the meter's recent sign)")
     if net_source and net_source != "hvac_power":
         result["meta"]["notes"].append("SolAce/UMAR meters used for heating/cooling direction only; energy stays "
                                        "UNAVAILABLE (R5 pending approval)")
@@ -502,23 +541,27 @@ def cross_validate(building_id: str, control_model_id: str, boot: int = BOOTSTRA
         zones_rec: dict[str, Any] = {}
         zone_losses: dict[str, dict[str, dict[str, Loss]]] = {}
         refit_ctrls: dict[str, dict[str, float]] = {}
+        r2_ctrls: dict[str, dict[str, float]] = {}
         for z, frozen in sorted(cbundle["zones"].items()):
             if z not in frames:
                 zones_rec[z] = {"skipped": "no data"}
                 continue
             try:
-                rec, ls, ctrl = evaluate_zone(frames[z], fit, score, tbundle["zones"][z], frozen, net)
+                rec, ls, ctrl = evaluate_zone(frames[z], fit, score, tbundle["zones"][z], frozen, net, r2=r2)
             except ValueError as exc:
                 zones_rec[z] = {"skipped": str(exc)}
                 continue
             rec["metrics"] = _summaries(ls, seasons=True)
+            if r2:
+                ctrl, r2_ctrls[z] = ctrl["m21_refit"], ctrl["r2_meter_refit"]
             zones_rec[z], zone_losses[z], refit_ctrls[z] = rec, ls, ctrl
         direction: dict[str, Any] = {"fit_fold": fit_name, "scored_fold": score_name,
                                      "fit_rows": int(fit.sum()), "scored_rows": int(score.sum()), "zones": zones_rec}
         power_losses: dict[str, dict[str, Loss]] = {}
         if cbundle.get("power") and "hvac_power" in loaded.weather:
             prec, power_losses = evaluate_power(loaded, tbundle, cbundle["power"], frames, fit, score, refit_ctrls,
-                                                {z: p["controller"] for z, p in cbundle["zones"].items()})
+                                                {z: p["controller"] for z, p in cbundle["zones"].items()},
+                                                {"r2_meter_refit": r2_ctrls} if r2 else None)
             prec["metrics"] = _summaries(power_losses, seasons=True)
             direction["power"] = prec
         else:
@@ -529,14 +572,54 @@ def cross_validate(building_id: str, control_model_id: str, boot: int = BOOTSTRA
         _compare(result, all_losses, "zones", metric, cand, ref, boot)
     for metric, cand, ref in POWER_COMPARISONS:
         _compare(result, all_losses, "power", metric, cand, ref, boot)
+    if r2:
+        for metric, cand, ref in R2_ZONE_COMPARISONS:
+            _compare(result, all_losses, "zones", metric, cand, ref, boot)
+        for metric, cand, ref in R2_POWER_COMPARISONS:
+            _compare(result, all_losses, "power", metric, cand, ref, boot)
+        result["r2_decision"] = r2_decision(result)
     return result
+
+
+def r2_decision(result: dict[str, Any]) -> dict[str, Any]:
+    """Adoption of R2 for one building (research doc 13.10 rules 1-4, fixed before any R2 fit)."""
+    comps = result["comparisons"]
+    v1 = comps.get("V1: r2_meter_refit vs m21_refit")
+    cl = comps.get(f"{CRITERION}: r2_meter_refit vs m21_refit")
+    if not v1 or not cl:
+        return {"passed": False, "reason": "comparisons missing"}
+    dirs = lambda c: [d.get("rel") for d in c["directions"].values()]
+    a1, a2 = v1["average"], cl["average"]
+    zones = {z for d in result["directions"].values() for z, r in d["zones"].items() if "skipped" not in r}
+    improved = a1.get("zones_improved_both_directions", [])
+    plausible = {f"{k}/{z}": r.get("r2_refit_plausible") for k, d in result["directions"].items()
+                 for z, r in d["zones"].items() if "skipped" not in r}
+    checks = {
+        "1_v1_average_at_least_2pct_lower": a1.get("rel") is not None and a1["rel"] <= -R2_V1_GAIN,
+        "1_v1_lower_in_both_directions": all(x is not None and x < 0 for x in dirs(v1)),
+        "1_v1_interval_upper_below_zero": a1.get("rel_ci95") is not None and a1["rel_ci95"][1] < 0,
+        "2_v1_zone_share_both_directions": bool(zones) and len(improved) / len(zones) >= R2_ZONE_SHARE - 1e-9,
+        "3_criterion_average_within_2pct": a2.get("rel") is not None and a2["rel"] <= R2_T_TOLERANCE,
+        "3_criterion_each_direction_within_2pct": all(x is not None and x <= R2_T_TOLERANCE for x in dirs(cl)),
+        "3_criterion_interval_upper_within_6pct": a2.get("rel_ci95") is not None and a2["rel_ci95"][1] <= R2_T_MARGIN,
+        "4_plausible_in_both_directions": all(bool(v) for v in plausible.values()),
+    }
+    return {"passed": all(checks.values()), "checks": checks, "v1_rel": a1.get("rel"), "v1_rel_ci95": a1.get("rel_ci95"),
+            "v1_rel_directions": dirs(v1), "zones_improved_both_directions": improved, "zones": sorted(zones),
+            "criterion_rel": a2.get("rel"), "criterion_rel_ci95": a2.get("rel_ci95"), "criterion_rel_directions": dirs(cl),
+            "plausible": plausible, "rule": "research doc 13.10 rules 1-4 (fixed before any R2 fit)"}
 
 
 def _compare(result: dict[str, Any], all_losses: dict[str, Any], level: str, metric: str, cand: str, ref: str,
              boot: int) -> None:
     recs, rels = [], []
     for key, d in all_losses.items():
-        if level == "zones":
+        if level == "zones" and metric == CRITERION:        # every (zone, horizon) weighted equally
+            hs = [f"T_{h}" for h in rc.HORIZONS]
+            ok = {z: ls for z, ls in d["zones"].items() if all(h in ls and cand in ls[h] and ref in ls[h] for h in hs)}
+            c = {f"{z}|{h}": ls[h][cand] for z, ls in ok.items() for h in hs}
+            r = {f"{z}|{h}": ls[h][ref] for z, ls in ok.items() for h in hs}
+        elif level == "zones":
             c = {z: ls[metric][cand] for z, ls in d["zones"].items() if metric in ls and cand in ls[metric]}
             r = {z: ls[metric][ref] for z, ls in d["zones"].items() if metric in ls and ref in ls[metric]}
         else:
@@ -559,7 +642,7 @@ def save(result: dict[str, Any]) -> Path:
     """JSON under <artefact root>/evaluations/<module>/<building>/, with its SHA-256 next to it."""
     root = get_settings().artefact_root / "evaluations" / SERVICE / result["meta"]["building_id"]
     root.mkdir(parents=True, exist_ok=True)
-    name = f"r1-cv-{datetime.now(timezone.utc):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}.json"
+    name = f"{result['meta']['stage'].lower()}-cv-{datetime.now(timezone.utc):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}.json"
     path = root / name
     text = json.dumps(result, indent=1, sort_keys=True, default=_json)
     path.write_text(text)

@@ -45,6 +45,14 @@ Milestone 2.1 (after the milestone-2 review; the milestone-2 behaviour is unchan
 - Power 'split': P = C_heat H_heat + C_cool H_cool with H_heat (H_cool) the summed valve heat of zones
   heating (cooling), per hour, and no constant offset: with every valve closed the model gives 0 kW,
   as the meter does (0.03 kW mean, median 0, on training and validation; milestone-2 review).
+
+Remediation R2 (protocol m2.2, research doc 13.10): a controller with `meter_mode` = 1 takes its mode
+from the building meter instead of the switch-over. At a run's start t the meter mode is the sign of the
+mean signed meter power over the 96 steps strictly before t, if it is clear (at least 48 steps present,
+|mean| >= 0.1 kW, the dominant direction >= 80 % of the summed |P|), and is held over the run; otherwise
+(ambiguous: near zero, conflicting or missing) the switch-over mode is used per step, as before. Mixed
+valves only. The frozen thermal model (valve heat c + d Trm) is not changed. Controllers without the flag
+behave exactly as before.
 """
 
 from __future__ import annotations
@@ -72,6 +80,10 @@ GAIN_MIN = 1e-3                     # kp (or ki) below this: no feedback visible
 SETPOINT_DEPARTURE_K = 1.0          # setpoint this far from its training median: an informative step
 MIN_DEPARTURE_STEPS = 96            # one day of departure steps needed for a setpoint verdict
 EVIDENCE_MARGIN = 0.02
+METER_MODE_WINDOW = 96              # R2: steps strictly before the run start (24 h)
+METER_MODE_MIN_STEPS = 48
+METER_MODE_MIN_KW = 0.1
+METER_MODE_DOMINANCE = 0.8
 
 
 def base(structure: str) -> str:
@@ -110,6 +122,7 @@ class Runs:
     sp: np.ndarray       # [S, H]
     spw: np.ndarray      # [S, WARMUP]
     Tr: np.ndarray       # [S, H] measured T at step k (gaps up to 2 h carried)
+    mm: np.ndarray | None = None   # [S] R2 meter mode at the start (+1, -1; 0 ambiguous); None: no meter
 
     def __len__(self) -> int:
         return len(self.seg)
@@ -119,7 +132,7 @@ def subset(runs: Runs, keep: np.ndarray) -> Runs:
     s = runs.seg
     seg = rc.Segments(s.starts[keep], s.T0[keep], s.Tw[keep], s.uw[keep], s.Trmw[keep], s.To[keep], s.I[keep],
                       s.u[keep], s.Trm[keep], s.Y[keep])
-    return Runs(seg, runs.sp[keep], runs.spw[keep], runs.Tr[keep])
+    return Runs(seg, runs.sp[keep], runs.spw[keep], runs.Tr[keep], None if runs.mm is None else runs.mm[keep])
 
 
 def runs(frame: pd.DataFrame, rows: np.ndarray, H: int, stride: int, kind: str) -> Runs:
@@ -137,7 +150,24 @@ def runs(frame: pd.DataFrame, rows: np.ndarray, H: int, stride: int, kind: str) 
     warm_sp = sliding_window_view(sp, W)[seg.starts - W]
     run_T = sliding_window_view(tff, H)[seg.starts]
     keep = np.isfinite(run_sp).all(axis=1) & np.isfinite(warm_sp).all(axis=1) & np.isfinite(run_T).all(axis=1)
-    return subset(Runs(seg, run_sp, warm_sp, run_T), keep)
+    mm = frame["Mm"].to_numpy(float)[seg.starts] if "Mm" in frame else None
+    return subset(Runs(seg, run_sp, warm_sp, run_T, mm), keep)
+
+
+def meter_mode(net: np.ndarray) -> np.ndarray:
+    """R2 meter mode at each step t from the signed meter over the METER_MODE_WINDOW steps strictly
+    before t: +1 heating, -1 cooling, 0 ambiguous (too few steps, |mean| below METER_MODE_MIN_KW, or the
+    dominant direction below METER_MODE_DOMINANCE of the summed |P|). Uses nothing at or after t."""
+    x = pd.Series(np.asarray(net, dtype=float))
+    W = METER_MODE_WINDOW
+    roll = lambda s: s.rolling(W, min_periods=1).sum().shift(1).to_numpy()
+    n = roll(x.notna().astype(float))
+    pos, neg = roll(x.clip(lower=0).fillna(0.0)), roll((-x.clip(upper=0)).fillna(0.0))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = (pos - neg) / n
+        dom = np.maximum(pos, neg) / (pos + neg)
+    clear = (n >= METER_MODE_MIN_STEPS) & (np.abs(mean) >= METER_MODE_MIN_KW) & (dom >= METER_MODE_DOMINANCE)
+    return np.where(clear, np.sign(mean), 0.0)
 
 
 def switch_over(kind: str, thermal: dict[str, float]) -> float | None:
@@ -152,6 +182,15 @@ def mode(kind: str, thermal: dict[str, float], Trm: np.ndarray) -> np.ndarray:
     if kind == "cooling":
         return -np.ones_like(Trm)
     return np.where(Trm < switch_over(kind, thermal), 1.0, -1.0)
+
+
+def run_mode(kind: str, thermal: dict[str, float], r: Runs, ctrl: dict[str, float] | None) -> np.ndarray:
+    """Mode over each run [S, H]: the switch-over mode, or for an R2 controller (meter_mode) on a mixed
+    valve the run's clear meter mode held over the run where there is one."""
+    m = mode(kind, thermal, r.seg.Trm)
+    if kind != "mixed" or not ctrl or not ctrl.get("meter_mode") or r.mm is None:
+        return m
+    return np.where((r.mm != 0)[:, None], r.mm[:, None], m)
 
 
 def step(ctrl: dict[str, float], m: np.ndarray, prev_m: np.ndarray, sp: np.ndarray, T: np.ndarray,
@@ -181,7 +220,7 @@ def integral_start(ctrl: dict[str, float], kind: str, thermal: dict[str, float],
     starting it at zero some hours earlier leaves a lasting offset (found on synthetic data); the
     measured valve at the start is the controller's state, as the measured air temperature is the
     zone's. Only data at the start are used."""
-    m0 = mode(kind, thermal, r.seg.Trm[:, 0]) if len(r) else np.zeros(0)
+    m0 = run_mode(kind, thermal, r, ctrl)[:, 0] if len(r) else np.zeros(0)
     if ctrl["ki"] <= 0 or not len(r):
         return np.zeros(len(r)), m0
     e0 = m0 * (sp_now - r.Tr[:, 0])
@@ -193,7 +232,7 @@ def replay(ctrl: dict[str, float], kind: str, thermal: dict[str, float], r: Runs
     """Valve predicted from the measured air temperature and setpoint [S, H] (no thermal model)."""
     sp, spw = _setpoints(ctrl, r)
     I, prev = integral_start(ctrl, kind, thermal, r, sp[:, 0])
-    m = mode(kind, thermal, r.seg.Trm)
+    m = run_mode(kind, thermal, r, ctrl)
     out = np.empty_like(sp)
     uv = r.seg.u[:, 0].astype(float).copy() if len(r) else np.zeros(0)
     for k in range(sp.shape[1]):
@@ -220,7 +259,7 @@ def closed_loop(structure: str, thermal: dict[str, float], kind: str, ctrl: dict
         sp, spw = _setpoints(ctrl, r)
         I, prev = integral_start(ctrl, kind, p, r, sp[:, 0])        # state from the unchanged start
         sp = sp + np.reshape(np.asarray(sp_delta, dtype=float), (-1, 1))
-        m = mode(kind, p, seg.Trm)
+        m = run_mode(kind, p, r, ctrl)
         uv = seg.u[:, 0].astype(float).copy()                      # valve state (lag) from the start valve
     T_out, u_out = np.empty((S, H)), np.empty((S, H))
     for k in range(H):
@@ -242,15 +281,18 @@ def closed_loop(structure: str, thermal: dict[str, float], kind: str, ctrl: dict
     return T_out, u_out
 
 
-def fit(structure: str, variant: str, kind: str, thermal: dict[str, float], r: Runs) -> dict[str, Any]:
-    """Valve replay fit on training runs. Returns params, training valve RMSE and parameters on a bound."""
+def fit(structure: str, variant: str, kind: str, thermal: dict[str, float], r: Runs,
+        meter_mode: bool = False) -> dict[str, Any]:
+    """Valve replay fit on training runs. Returns params, training valve RMSE and parameters on a bound.
+    meter_mode: an R2 controller (mode from the meter, runs need `mm`)."""
+    flag = {"meter_mode": 1.0} if meter_mode else {}
     free = names(structure, variant)
     lo = np.array([BOUNDS[n][0] for n in free])
     hi = np.array([BOUNDS[n][1] for n in free])
     target = r.seg.u
 
     def f(x: np.ndarray) -> np.ndarray:
-        return (replay(full(structure, x, free), kind, thermal, r) - target).ravel()
+        return (replay({**full(structure, x, free), **flag}, kind, thermal, r) - target).ravel()
 
     ref0 = float(np.median(r.sp)) if len(r) else 21.0
     alphas = ALPHA_STARTS if has_lag(structure) else (1.0,)
@@ -262,7 +304,7 @@ def fit(structure: str, variant: str, kind: str, thermal: dict[str, float], r: R
         res = least_squares(f, x0s[i], bounds=(lo, hi), diff_step=1e-3, max_nfev=200)
         if best is None or res.cost < best.cost:
             best = res
-    params = full(structure, best.x, free)
+    params = {**full(structure, best.x, free), **flag}
     return {"params": params, "train_valve_rmse": float(np.sqrt(2 * best.cost / max(target.size, 1))),
             "at_bounds": [n for n, v, l, h in zip(free, best.x, lo, hi) if min(v - l, h - v) <= 1e-6 * max(1.0, h - l)]}
 
