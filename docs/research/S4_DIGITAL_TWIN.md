@@ -1509,6 +1509,14 @@ Bold values are the ones that break a rule.
 No R3 model was trained or frozen. No validation or test data was read. The thresholds were not
 changed. A validation stage for DFAB candidate B needs separate approval.
 
+**Status of the original R3 candidate (addendum 2026-12-14; no rule or result above changes).** The
+closure gate is a separate R3 experiment. It does not replace the R3 valve-dynamics candidate of 13.5
+(the instant structure and the first-order relaxation), whose thresholds are restated in 13.9 under
+"R3 (relaxation)". That candidate is **deferred**:
+- Its identifiability check and adoption rules (13.5, 13.9) have not been run.
+- It has been neither rejected nor adopted.
+- Its definition in 13.5 and its thresholds in 13.5 and 13.9 stay exactly as written.
+
 ### 13.12 Amendment 4: R3 validation confirmation protocol, DFAB candidate B (2026-12-11, before any validation row is read)
 
 This amendment is committed before the validation year is read for R3. Nothing below is changed after
