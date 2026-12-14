@@ -92,6 +92,13 @@ def check_evaluate(model_ids: Any, split: Any) -> str:
     return SPLITS[split]
 
 
+def check_evaluable(row: dict[str, Any]) -> None:
+    """Refuses (403) evaluation of a model trained under an unapproved research protocol (m2.2), on any split,
+    so it can neither be queued nor use up its one test scoring. Other models are unaffected."""
+    from twin import control_training
+    control_training.require_research_approval((row["metrics"] or {}).get("protocol"), "evaluation")
+
+
 def mask(index: pd.DatetimeIndex, start: pd.Timestamp, end: pd.Timestamp) -> np.ndarray:
     return np.asarray((index >= start) & (index < end))
 
@@ -320,6 +327,7 @@ def evaluate(model_ids: Any, split: Any = "test", progress: Progress | None = No
             metrics = row["metrics"] or {}
             if metrics.get("kind") not in (KIND, "control"):
                 raise ApiError("VALIDATION_FAILED", f"model {model_id} is not a twin model")
+            check_evaluable(row)                                       # before the test-once stamp is touched
             if name == "test" and metrics.get("test_scored_at"):
                 raise ApiError("CONFLICT", f"Model {model_id} was already scored on test at {metrics['test_scored_at']}; "
                                            "the test split is scored once per model")

@@ -103,7 +103,14 @@ def _rows(env):
     return env.execute("SELECT id, md5(m::text) FROM ml.model m ORDER BY id").fetchall()
 
 
-def test_r2_spec_needs_a_base_model_and_a_mode_source(env):
+@pytest.fixture()
+def m22_approved(monkeypatch):
+    """Test-only approval of the research protocol m2.2 (production default: none approved)."""
+    from twin import control_training as ct
+    monkeypatch.setattr(ct, "RESEARCH_TRAINING_APPROVED", frozenset({"m2.2"}))
+
+
+def test_r2_spec_needs_a_base_model_and_a_mode_source(env, m22_approved):
     from bm_common.problems import ApiError
     from twin import control_training as ct
     with pytest.raises(ApiError) as exc:
@@ -134,7 +141,8 @@ def test_r2_cross_validation_decides_without_touching_any_model(env, trained, co
     assert evaluation.save(result).name.startswith("r2-cv-")
 
 
-def test_r2_candidate_is_a_new_model_confirmed_once_and_test_scored_once(env, trained, control_m21_trained):
+def test_r2_candidate_is_a_new_model_confirmed_once_and_test_scored_once(env, trained, control_m21_trained,
+                                                                        m22_approved):
     from bm_common import db, registry
     from bm_common.problems import ApiError
     from twin import training

@@ -1367,3 +1367,11 @@ adoption requires.
 - The meter's 24-h lag and the building-wide meter are imperfect stand-ins for each zone's mode.
 - The larger valve errors identified in R1, such as valves opened on days the real valve stayed shut,
   are not addressed by the mode.
+
+**Training guard (2026-12-14; no result above changes).** The `m2.2` training and test-scoring code stays,
+but research protocols are default-deny: `m2.2` is trained or evaluated only if it is in
+`RESEARCH_TRAINING_APPROVED` (`twin/control_training.py`), which is empty. Without it, a training request
+is refused with 403 FORBIDDEN before any job is queued; the worker, direct calls, `r2-train`, `r2-test`,
+`POST /v1/evaluate` and the scorer refuse it again on their own, so no `m2.2` model row is created and no
+test scoring is used up. Approving `m2.2` for training is a reviewed code change, separate from the pairing
+allow-lists (13.1), which also exclude it.

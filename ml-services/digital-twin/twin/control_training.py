@@ -39,6 +39,11 @@ selected on validation: adoption is decided beforehand by training-year cross-va
 and validation is scored once as a confirmation (frozen base controller on the same runs, rule fixed in
 advance); a candidate that fails it is saved RETIRED and must not be test-scored. The power model is the
 base model's structure refitted on train. The base model is read only (SHA-256 checked) and never changed.
+
+Research protocols are default-deny: an m2.2 model is trained or evaluated only if 'm2.2' is in
+RESEARCH_TRAINING_APPROVED, which is empty. Adding it is a reviewed code change. Without it, spec()
+refuses the request with 403 FORBIDDEN before any job is queued, and train_m22() and every evaluation
+of an m2.2 model refuse again on their own, so a stale or hand-made job or a direct call cannot bypass it.
 """
 
 from __future__ import annotations
@@ -66,6 +71,8 @@ FIT_STRIDE = 48                    # 24-h fitting runs every 12 h (replay of 72 
 PARSIMONY = 0.02
 SELECTION_CRITERION = "mean validation RMSE of closed-loop air temperature at 1h, 6h and 24h"
 PROTOCOLS = ("m2.1", "m2", "m2.2")
+RESEARCH_PROTOCOLS = ("m2.2",)                  # research-only: need RESEARCH_TRAINING_APPROVED
+RESEARCH_TRAINING_APPROVED: frozenset[str] = frozenset()   # none approved; adding one is a reviewed code change
 MODE_SOURCES = ("meter",)
 R2_V1_GAIN = 0.02              # m2.2 R2 validation confirmation: V1 >= 2 % lower than the base (mean and >= 2/3 of zones)
 R2_T_TOLERANCE = 0.02          # ... and closed-loop criterion <= 2 % higher
@@ -78,6 +85,14 @@ WHATIF = {"setpoint_1k": "setpoint 1 K towards less HVAC (heating -1 K, cooling 
           "reduce_half": "valve opening halved (HVAC_REDUCE 0.5)", "off": "valve closed (HVAC_OFF)"}
 
 
+def require_research_approval(protocol: Any, action: str = "training") -> None:
+    """Default-deny for research protocols: refuses (403) a protocol of RESEARCH_PROTOCOLS that is not in
+    RESEARCH_TRAINING_APPROVED. Read at call time, so every caller sees the same policy."""
+    if protocol in RESEARCH_PROTOCOLS and protocol not in RESEARCH_TRAINING_APPROVED:
+        raise ApiError("FORBIDDEN", f"Protocol {protocol} is research-only and not approved for {action}; approval is "
+                                    "a reviewed code change to RESEARCH_TRAINING_APPROVED (research doc 13.10)")
+
+
 def spec(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ApiError("VALIDATION_FAILED", "Training request must be a JSON object")
@@ -86,6 +101,7 @@ def spec(payload: Any) -> dict[str, Any]:
     if not isinstance(config, dict):
         errors.append({"field": "config", "message": "must be an object"})
         config = {}
+    require_research_approval(config.get("protocol"))          # before any other check: incomplete m2.2 requests too
     building_id = payload.get("building_id")
     if not isinstance(building_id, str) or not building_id:
         errors.append({"field": "building_id", "message": "required string"})
@@ -408,6 +424,7 @@ def confirmation(zones: dict[str, Any]) -> dict[str, Any]:
 
 def train_m22(s: dict[str, Any], job_id: str | None, report) -> dict[str, Any]:
     """Remediation R2 candidate: the base m2.1 structures refitted on train with the meter mode."""
+    require_research_approval("m2.2")      # independent of spec(): direct calls and stale or hand-made jobs
     from twin import training
     started = time.time()
     with db.connect() as conn:
@@ -733,6 +750,7 @@ def summarise(zones: dict[str, Any], power: dict[str, Any] | None, prefix: str) 
 def evaluate_locked(conn, row: dict[str, Any], name: str) -> dict[str, Any]:
     """Scores a control model on a split (the caller holds the row lock and enforces test-once)."""
     from twin import training
+    require_research_approval((row["metrics"] or {}).get("protocol"), "evaluation")
     bundle = registry.load(row)
     trow = registry.get(conn, SERVICE, bundle["thermal_model_id"])
     tbundle = registry.load(trow)

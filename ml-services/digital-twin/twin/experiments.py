@@ -31,7 +31,8 @@ file under the artefact root, never a model row):
 
 Remediation step R2 (research doc 13.10): cross-validated decision for the meter-mode candidate, then (only
 for a building that passes) the candidate fitted on the training split with its validation confirmation,
-and the single test scoring of a confirmed candidate, always by explicit model id:
+and the single test scoring of a confirmed candidate, always by explicit model id. r2-train and r2-test are
+refused (FORBIDDEN) unless m2.2 is in control_training.RESEARCH_TRAINING_APPROVED, which is empty:
 
     ./infrastructure/scripts/run-ml.sh twin twin.experiments eval-cv --building b-dfab --control <m2.1 id> --r2
     ./infrastructure/scripts/run-ml.sh twin twin.experiments r2-train --building b-dfab --control <m2.1 id>
