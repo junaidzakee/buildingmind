@@ -1804,3 +1804,17 @@ for approval first.
 - It runs no experiment.
 - `m2.2` and the R3 closure gate stay research-only. Stage 2a must refuse them.
 - Stage 2a code is reviewed before it is merged, like every earlier stage.
+
+**8. Synthetic test fixtures (the only exception to parts 3 and 7).** The restrictions in parts 3 and 7
+apply to the real project database, real model records, stored real artefacts and real scenario data.
+Synthetic fixtures in isolated, disposable test databases may train synthetic models and create,
+activate, modify or remove synthetic pairings and scenario rows solely for stage 2a safety tests.
+This exception does not widen anything else:
+- Synthetic tests do not access or modify real project records or artefacts.
+- Synthetic fixtures stay isolated and disposable.
+- No validation-year or test-year data is read.
+- No real model is trained, refitted, changed or test-scored.
+- No real pairing or scenario row is created or changed.
+- No scenario execution, timeline simulation, KPI generation or real-building run is authorized.
+- The execution guard stays callable only from tests.
+- No CLI command, HTTP route or contract change is authorized.
