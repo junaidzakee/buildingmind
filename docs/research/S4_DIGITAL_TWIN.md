@@ -5,7 +5,7 @@ models, sections 1–8) is merged (PR #5). Milestone 2 (zone controllers, closed
 power, section 9) is merged with its documented limitations (PR #7). Milestone 2.1 (valve lag and
 offset-free DFAB power, section 10) is merged (PR #8). Milestone 3 (scenario engine, section 11): stage 1
 (model pairings, migrations V10 and V11, CLI) merged into main (PR #9); **stage 2 paused** until the
-model remediation is done. Diagnostic review and corrections: section 12. Remediation protocol `m2.2`, written
+model remediation is done; only stage 2a, the execution-safety foundation, is authorized (13.13). Diagnostic review and corrections: section 12. Remediation protocol `m2.2`, written
 before any model change: section 13. Service `digital-twin` 0.1.0, contract `digital-twin.v1.yaml` 1.1.0 (unchanged
 by milestone 2). All numbers come from the models stored in `ml.model` (module `digital-twin`) and
 `twin.twin_model`, trained, selected and evaluated on 2026-12-09. Later milestones (scenario engine,
@@ -1108,6 +1108,9 @@ Only the candidates listed here are fitted. A new candidate needs an amendment f
 Milestone 3 stage 2 waits until R2–R4 and R6 are settled, because the engine's mode, valve dynamics and
 validity rules depend on them.
 
+*Addendum 2026-12-14 (13.13):* stage 2a, the execution-safety foundation only, is authorized. Every
+other part of stage 2 still waits as stated above.
+
 **Open decisions:**
 1. Allow SolAce energy from its own meters (R5).
 2. Replace decision 9 (the 6-h HVAC_OFF rule) with R6.
@@ -1717,3 +1720,64 @@ what happens next.
   in `validate_r3` itself. The refusal is 403 `FORBIDDEN` and happens before any database read.
 - Another pair needs its own protocol amendment and approval.
 - The saved result, its checksum and the marker are unchanged, and nothing was re-scored.
+
+### 13.13 Amendment 5: M3 stage 2a authorization, execution-safety foundation only (2026-12-14)
+
+This amendment records a decision by the project owner. It does not change any definition, threshold,
+rule or result in 13.1–13.12, and it does not lift the stage 2 pause of 13.8 for anything outside
+stage 2a.
+
+**1. Remediation status when authorized (2026-12-14).**
+- R0 and R1: done (13.9).
+- R2 (meter mode): **settled, not adopted** (13.10).
+- R3 closure gate: the experiment, its cross-validation and its one-time DFAB B validation confirmation
+  (13.11, 13.12) were reviewed and merged into main (PR #13). It is **not adopted**. It is not a
+  production controller and is never used in what-if runs. Its adoption is undecided.
+- R3 valve-dynamics relaxation (13.5): **deferred**, neither run, rejected nor adopted (13.11).
+- R4 (DFAB power): not started.
+- R6 (HVAC_OFF validity): not started; it needs approval (open decision 2 in 13.8). Decision 9 (the
+  6-h rule) stands.
+- R5 needs approval; R7 has not started.
+
+R3, R4 and R6 are therefore **not settled**, and the condition of 13.8 is not met.
+
+**2. Authorized: stage 2a, the execution-safety foundation.**
+- Execution-time revalidation of a model pairing (status, protocol, building, model identity,
+  compatibility and lifecycle), using the existing pairing checks.
+- Model identity and protocol verification, including the protocol recorded inside the control
+  model's stored bundle, against the approved list (`m2`, `m2.1`) and the research-protocol guard.
+- Pinning artefact SHA-256 hashes and verifying them before an artefact is loaded.
+- Protection against a model or pairing changing between validation and execution.
+- Safety tests on synthetic fixtures only.
+- The design of the execution guard and its security boundaries.
+
+**3. Not authorized; still paused under 13.8.**
+- Timeline simulation.
+- Historical counterfactual scenario execution.
+- Scenario KPI generation (energy, peak, comfort, stored heat).
+- Scenario result persistence or orchestration.
+- Real-building scenario runs.
+- Agentic optimisation or automated control.
+- Any claim of a validated intervention effect.
+
+These wait until R3, R4 and R6 are settled, or until a later amendment approves them.
+
+**4. Limits on stage 2a.**
+- Stage 2a trains, refits or changes no model, artefact, pairing, protocol, threshold or result.
+- It reads no validation or test data, and runs no experiment.
+- `m2.2` and the R3 closure gate stay research-only. Stage 2a must refuse them.
+- The decisions left open by the stage 2 architecture assessment of 2026-12-14 are **not** approved by
+  this amendment. These include:
+  - the pinning mechanism (an in-code manifest, pins stored in the database, or both);
+  - any new migration;
+  - the allowed scenario dates;
+  - setpoint semantics;
+  - weather override;
+  - comfort assumptions;
+  - HVAC_OFF validity;
+  - contract additions;
+  - the stored-heat method;
+  - handling of other backends.
+
+  A stage 2a choice that needs one of these decisions goes up for approval first.
+- Stage 2a code is reviewed before it is merged, like every earlier stage.
