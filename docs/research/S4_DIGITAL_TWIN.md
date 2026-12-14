@@ -4,7 +4,7 @@ Status: **milestones 1, 2 and 2.1 merged; milestone 3 in progress**. Milestone 1
 models, sections 1–8) is merged (PR #5). Milestone 2 (zone controllers, closed loop and HVAC thermal
 power, section 9) is merged with its documented limitations (PR #7). Milestone 2.1 (valve lag and
 offset-free DFAB power, section 10) is merged (PR #8). Milestone 3 (scenario engine, section 11): stage 1
-(model pairings, migration V10, CLI) on branch `feat/twin-m3`, awaiting review; **stage 2 paused** until the
+(model pairings, migrations V10 and V11, CLI) merged into main (PR #9); **stage 2 paused** until the
 model remediation is done. Diagnostic review and corrections: section 12. Remediation protocol `m2.2`, written
 before any model change: section 13. Service `digital-twin` 0.1.0, contract `digital-twin.v1.yaml` 1.1.0 (unchanged
 by milestone 2). All numbers come from the models stored in `ml.model` (module `digital-twin`) and
@@ -963,7 +963,11 @@ model selection before that. The test-year figures quoted are the results alread
   section that says what was known at the time.
 - **Frozen models.** M1, M2 and M2.1 models, metrics, artefacts and test stamps stay frozen. New models are
   new `ml.model` rows that record `protocol = "m2.2"`, and they reach scenarios only through new DRAFT
-  pairings.
+  pairings. Supporting an `m2.2` model in a pairing requires `m2.2` to be added to both the application and
+  the database protocol allow-lists through a reviewed code change and migration: `APPROVED_CONTROL_PROTOCOLS`
+  in `twin/pairing.py`, and the checks added by migration V11, which only a new migration may change. Until
+  then, the application refuses even DRAFT `m2.2` pairings, while the database independently prevents
+  unapproved ACTIVE pairings, so `m2.2` models cannot be used through the current pairing workflow.
 
 ### 13.2 Data partitions
 
@@ -1071,7 +1075,10 @@ Only the candidates listed here are fitted. A new candidate needs an amendment f
    are not changed.
 4. **No changes after test.** Nothing is retuned after test scoring. A candidate that disappoints on test
    stays READY with its results, as M2 did, and is reported.
-5. **New pairings.** New pairings are created as DRAFT. Activating one is a separate, approved step.
+5. **New pairings.** New pairings are created as DRAFT. Activating one is a separate, approved step. Before
+   either, `m2.2` must be added to both protocol allow-lists through a reviewed code change and migration
+   (13.1); until then, the application refuses even DRAFT `m2.2` pairings, while the database independently
+   prevents unapproved ACTIVE pairings.
 
 ### 13.7 Leakage and disclosure
 
@@ -1095,7 +1102,8 @@ Only the candidates listed here are fitted. A new candidate needs an amendment f
 6. R5, after approval.
 7. R7, after R2.
 8. Single test scoring of each frozen candidate.
-9. New DRAFT pairings.
+9. New DRAFT pairings, after a reviewed code change and migration add `m2.2` to both the application and
+   database protocol allow-lists (13.1); the application refuses `m2.2` pairings until then.
 
 Milestone 3 stage 2 waits until R2–R4 and R6 are settled, because the engine's mode, valve dynamics and
 validity rules depend on them.

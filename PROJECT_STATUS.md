@@ -161,7 +161,7 @@ Read-only review using training and validation data only. No model, result, migr
 Scope: scenario engine and CLI only; HTTP endpoints and batch stay in milestone 4. No retraining, no change to
 M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Research doc section 11.
 
-- **Stage 1 — pairings, migration V10, CLI** (branch `feat/twin-m3`, awaiting review):
+- **Stage 1 — pairings, migration V10, CLI** (merged into main in PR #9, with the V11 protocol safeguards):
   - V10 (new file): `twin.model_pairing` with a consistency trigger and one ACTIVE pairing per building; DRAFT
     backfill of every existing control model (deterministic ids); `twin.scenario` gains `pairing_id`, `request`,
     `inputs_sha256`, `engine_version`; `twin.scenario_result.energy_kwh`/`peak_kw` nullable with `energy_basis`
