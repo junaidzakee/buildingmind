@@ -1196,7 +1196,7 @@ better):
 | T 1 h vs persistence | −9.2 % [−10.4, −7.8] | −7.6 % [−9.6, −5.6] | +3.6 % [+2.5, +4.8] (worse) |
 | T 6 h vs persistence | −33.4 % [−35.3, −31.3] | −36.5 % [−39.9, −33.0] | −9.0 % [−10.1, −7.9] |
 | T 24 h vs persistence | −15.2 % [−19.8, −10.8] | −5.0 % [−9.6, +0.4] | −4.7 % [−7.6, −1.6] |
-| T 24 h vs open loop (measured valves) | −2.0 % [−2.7, −1.5] | +1.0 % [−1.1, +3.0] | +0.6 % [−1.8, +2.8], directions disagree |
+| T 24 h vs open loop (measured valves) | −2.0 % [−2.7, −1.5] | +1.0 % [−1.1, +3.2] | +0.6 % [−1.8, +2.8], directions disagree |
 | V1, frozen in-sample vs refit (optimism) | −7.1 % | −13.3 % | −5.9 % |
 | V2, frozen in-sample vs refit (optimism) | −10.7 % | −22.7 % | −9.9 % |
 
@@ -1213,10 +1213,11 @@ better):
     from closed-loop valves 22.4 % worse [+10.7, +35.6]. Against weather-only it is 9.7 % lower
     [−20.8, +3.1] (inconclusive).
   - The 24-h peak is 81.5 % worse than yesterday's from measured valves and 93.6 % worse from closed-loop
-    valves, with peak bias −1.3 to −2.1 kW. The power model's peak error therefore dominates, not the
+    valves, with peak bias −1.0 to −2.1 kW (measured valves −1.0 kW A→B and −2.0 kW B→A; closed-loop
+    valves −1.3 and −2.1 kW). The power model's peak error therefore dominates, not the
     controller's smoothing. `peak_kw` stays indicative only.
 - **Heating/cooling direction.** The sign of the previous 24 h meter mean matches the measured sign on
-  98–99.7 % of steps. The switch-over mode of M2.1 matches on 94–99 % in DFAB, 92–99.7 % in SolAce and
+  97.9–99.7 % of steps. The switch-over mode of M2.1 matches on 94–99 % in DFAB, 92–99.7 % in SolAce and
   98–99.6 % in UMAR. This is consistent with the motivation for R2, but it is not a selection result.
 
 **Limitations of R1:**
