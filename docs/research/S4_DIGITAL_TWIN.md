@@ -1785,10 +1785,12 @@ amendment. Each needs separate approval from the project owner before it is impl
 - D2: the scope of the CLI versus HTTP endpoints for stage 2. Section 11 places the engine and CLI in
   milestone 3 and HTTP in milestone 4. Confirming or changing that split for stage 2 needs approval.
 - D3: the pinning mechanism: an in-code manifest, pins stored in the database, or both.
+  *Decided for stage 2a on 2026-12-15: see part 9.*
 - D4: which dates scenarios may use.
 - D5: the semantics of SET_SETPOINT.
 - D6: weather override.
 - D7: database design, including any new migration.
+  *Decided for stage 2a on 2026-12-15: see part 9.*
 - D8: comfort definition and the assumptions for S2's inputs.
 - D9: HVAC_OFF validity (the 6-h rule of decision 9 versus R6).
 - D10: contract additions.
@@ -1818,3 +1820,74 @@ This exception does not widen anything else:
 - No scenario execution, timeline simulation, KPI generation or real-building run is authorized.
 - The execution guard stays callable only from tests.
 - No CLI command, HTTP route or contract change is authorized.
+
+**9. Decisions D3 and D7 (owner decision, 2026-12-15).** The project owner approved the two decisions
+below for stage 2a. Parts 1–8 are unchanged, except that part 6 now points here for D3 and D7. These
+decisions authorize nothing beyond stage 2a. D2 and D4–D12 remain unapproved, and the stage 2 pause of
+13.8 is unchanged.
+
+*Approved decisions.*
+- **D3: Option A, an in-code approved-model manifest.** Stage 2a uses a twin-local manifest in code as
+  the trust anchor for model identity. Each entry gives the model id, module, model kind, building,
+  version, protocol and expected artefact SHA-256.
+- **D7: Option B, no database migration in stage 2a.** Stage 2a adds no V12 and no other schema
+  change.
+
+*Why D3 Option A.*
+- The manifest is a trust anchor independent of model-row metadata. The twin's database role can update
+  `ml.model` rows (migration V7), so a mutable row is not sufficient proof of a model's identity.
+- Identity and artefact verification are enforced in the application, against values fixed by a
+  reviewed code change.
+- Keeping the manifest empty avoids silently approving any existing real model.
+- Synthetic entries allow isolated safety tests without granting any production approval.
+
+*Why D7 Option B.*
+- Stage 2a is an execution-safety foundation, not scenario persistence, and it writes nothing.
+- A migration would widen the scope without need.
+- Transaction-level shared locks would protect the pairing and model rows against concurrent updates
+  during the guarded operation, within that transaction.
+- Durable pins and scenario records can be handled in a later, separately authorized stage.
+
+*Boundaries of these decisions.*
+- The manifest stays **empty** during stage 2a.
+- Synthetic manifest entries are used only in isolated, disposable test environments (part 8).
+- No real model id, artefact hash, database row or artefact file is inspected or added to record or
+  implement these decisions in stage 2a.
+- Adding real entries needs a separate reviewed code change and explicit owner approval.
+- `bm_common/registry.py` is not changed in stage 2a.
+- No trigger, table, column, constraint, grant or migration is added, and the V10/V11 safeguards are
+  unchanged. No trigger is added to the shared `ml.model` table.
+- Scenario persistence is not implemented in stage 2a (part 5).
+
+*Planned stage 2a safeguards (recommended design; not implemented).*
+- In one transaction, lock the pairing row and both of its `ml.model` rows with `SELECT … FOR SHARE`.
+- Check that the pairing is still ACTIVE and matches the expected identity (pairing id, building,
+  both model ids, protocol).
+- Recheck each model's status (READY or ACTIVE) and test-scored state.
+- Compare each model row's identity and metadata (id, module, kind, building, version, protocol and
+  artefact SHA-256) with its manifest entry.
+- Load each artefact by reading its bytes once, checking their SHA-256 against the **manifest**, and
+  unpickling those same in-memory bytes. Nothing is unpickled before these checks pass.
+- Cross-check the bundle metadata against the row and the manifest: the control bundle's
+  `spec.protocol` (missing means `m2`), `thermal_model_id`, version, building and kind.
+- Keep the verified pins in memory for the rest of the guarded operation.
+- Fail closed whenever identity, protocol, status, test-scored state, artefact hash or bundle metadata
+  does not match.
+
+*Limitations.*
+- The manifest does not make pickle artefacts intrinsically safe. A matching hash shows only that the
+  bytes are the approved ones; their safety rests on having been produced by the reviewed training code.
+- Hash verification protects only if it applies to the exact bytes that are loaded.
+- The existing database safeguards (V10, V11) run only when a pairing row is written. They do not
+  protect against later changes to `ml.model` rows; the planned application checks would detect such
+  changes.
+- In-memory pins are not durable across processes or executions.
+- Until separately approved real entries are added, the manifest approves no model, so the guard
+  refuses every real model.
+
+*Deferred; each needs separate approval.*
+- Option C of D3 (the manifest plus database pins) may be reconsidered if persistent scenario records
+  are separately authorized. It is not part of this decision.
+- A minimal V12 migration may be reconsidered only when persistent scenario storage is separately
+  authorized.
+- Real manifest entries (above).
