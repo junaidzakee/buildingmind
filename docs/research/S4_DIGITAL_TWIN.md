@@ -1844,8 +1844,8 @@ decisions authorize nothing beyond stage 2a. D2 and D4–D12 remain unapproved, 
 *Why D7 Option B.*
 - Stage 2a is an execution-safety foundation, not scenario persistence, and it writes nothing.
 - A migration would widen the scope without need.
-- Transaction-level shared locks protect the pairing and model rows against concurrent updates during
-  verification and execution within that transaction.
+- Transaction-level shared locks would protect the pairing and model rows against concurrent updates
+  during the guarded operation, within that transaction.
 - Durable pins and scenario records can be handled in a later, separately authorized stage.
 
 *Boundaries of these decisions.*
@@ -1879,7 +1879,8 @@ decisions authorize nothing beyond stage 2a. D2 and D4–D12 remain unapproved, 
   bytes are the approved ones; their safety rests on having been produced by the reviewed training code.
 - Hash verification protects only if it applies to the exact bytes that are loaded.
 - The existing database safeguards (V10, V11) run only when a pairing row is written. They do not
-  protect against later changes to `ml.model` rows; the application checks above detect such changes.
+  protect against later changes to `ml.model` rows; the planned application checks would detect such
+  changes.
 - In-memory pins are not durable across processes or executions.
 - Until separately approved real entries are added, the manifest approves no model, so the guard
   refuses every real model.
