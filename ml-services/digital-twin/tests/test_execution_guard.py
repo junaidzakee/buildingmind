@@ -1,4 +1,6 @@
-"""Execution guard, M2a.4a (milestone 3, stage 2a; research doc 13.13): pure cross-bundle compatibility.
+"""Execution guard (milestone 3, stage 2a; research doc 13.13): M2a.4a pure cross-bundle compatibility, and
+M2a.4b run_guarded against an in-memory fake connection (its real-database behaviour, locks included, is
+tested in tests/test_execution_guard_db.py).
 
 Every view here comes out of validate_bundle (M2a.3), run on synthetic bundles in the training formats
 (the builders of tests/test_bundle_validation.py) wrapped in VerifiedArtefact objects built in memory with
@@ -518,7 +520,7 @@ def test_reason_codes_are_a_fixed_set():
 def test_guard_refused_is_not_an_api_error():
     from bm_common.problems import ApiError
     assert not issubclass(GuardRefused, ApiError)
-    assert not hasattr(eg, "run_guarded")                              # M2a.4b, not implemented
+    assert callable(eg.run_guarded)                                    # M2a.4b: GuardRefused never leaves it
 
 
 def test_production_manifest_is_still_empty():
@@ -547,3 +549,621 @@ def test_import_isolation():
 def test_uuid_fixtures_are_synthetic_and_distinct():
     ids = {THERMAL_ID, CONTROL_ID, PAIRING_ID, OTHER_ID}
     assert len(ids) == 4 and all(str(uuid.UUID(i)) == i for i in ids)
+
+
+# ================================================================ M2a.4b: run_guarded (fake connection)
+#
+# The database is replaced by FakeDb: db.connect yields a FakeConn that answers the guard's four SELECTs from
+# synthetic rows and records every statement, rollback, commit and close. load_verified is replaced by an
+# in-memory loader over the synthetic bundles (test-only VerifiedArtefact objects; the production path uses
+# the real loader, exercised in test_execution_guard_db.py). Nothing here touches a file or a database.
+
+import builtins                                                           # noqa: E402
+import io                                                                 # noqa: E402
+import logging                                                            # noqa: E402
+import os                                                                 # noqa: E402
+from contextlib import contextmanager                                     # noqa: E402
+from datetime import datetime, timezone                                   # noqa: E402
+
+import psycopg                                                            # noqa: E402
+
+from bm_common import db, registry                                        # noqa: E402
+from bm_common.problems import ApiError                                   # noqa: E402
+from twin import verified_loader                                          # noqa: E402
+from twin.execution_guard import run_guarded                              # noqa: E402
+from twin.manifest import ApprovedModel                                   # noqa: E402
+from twin.verified_loader import VerifiedArtefact                         # noqa: E402
+
+T_SHA, C_SHA = "a" * 64, "b" * 64                                        # synthetic digests
+SCORED = "2026-01-02T03:04:05+00:00"
+ACTIVATED = datetime(2026, 1, 3, tzinfo=timezone.utc)
+GUARD_SECRETS = (*SECRETS, T_SHA, C_SHA, SCORED, "model.joblib", "twin.model_pairing", "ml.model", "SELECT")
+ROW_SECRETS = ("twin.twin_model", "FOR SHARE", "SET LOCAL")
+
+
+def t_entry(**over) -> ApprovedModel:
+    values = {"model_id": THERMAL_ID, "module": "digital-twin", "kind": "thermal", "building_id": BUILDING,
+              "version": TV, "protocol": None, "artefact_sha256": T_SHA}
+    return ApprovedModel(**{**values, **over})
+
+
+def c_entry(protocol: str = "m2.1", **over) -> ApprovedModel:
+    values = {"model_id": CONTROL_ID, "module": "digital-twin", "kind": "control", "building_id": BUILDING,
+              "version": CV, "protocol": protocol, "artefact_sha256": C_SHA}
+    return ApprovedModel(**{**values, **over})
+
+
+def rows(protocol: str = "m2.1") -> dict:
+    return {
+        "pairing": {PAIRING_ID: {"pairing_id": PAIRING_ID, "building_id": BUILDING, "thermal_model_id": THERMAL_ID,
+                                 "control_model_id": CONTROL_ID, "status": "ACTIVE", "protocol": protocol,
+                                 "activated_at": ACTIVATED}},
+        "model": {THERMAL_ID: {"model_id": THERMAL_ID, "module": "digital-twin", "building_id": BUILDING, "version": TV,
+                               "status": "READY", "artefact_sha256": T_SHA, "kind": "thermal", "test_scored_at": SCORED,
+                               "protocol": None, "thermal_model_id": None},
+                  CONTROL_ID: {"model_id": CONTROL_ID, "module": "digital-twin", "building_id": BUILDING, "version": CV,
+                               "status": "READY", "artefact_sha256": C_SHA, "kind": "control",
+                               "test_scored_at": SCORED, "protocol": protocol, "thermal_model_id": THERMAL_ID}},
+        "twin": {THERMAL_ID: {"model_id": THERMAL_ID, "building_id": BUILDING, "version": TV}},
+    }
+
+
+class FakeCursor:
+    def __init__(self, row):
+        self.row = row
+
+    def fetchone(self):
+        return self.row
+
+
+class FakeConn:
+    def __init__(self, fake: "FakeDb", number: int):
+        self.fake, self.number, self.closed = fake, number, False
+
+    def _log(self, *event):
+        self.fake.events.append((self.number, *event))
+
+    def execute(self, sql, params=None):
+        assert not self.closed
+        self._log("execute", " ".join(sql.split()), params)
+        for needle, error in self.fake.fail:
+            if needle in sql:
+                raise error
+        if sql.startswith("SET"):
+            return FakeCursor(None)
+        table = "pairing" if "twin.model_pairing" in sql else "twin" if "twin.twin_model" in sql else "model"
+        row = self.fake.rows[table].get(params[0])
+        return FakeCursor(None if row is None else dict(row))
+
+    def rollback(self):
+        self._log("rollback")
+        if self.fake.rollback_error is not None:
+            raise self.fake.rollback_error
+
+    def commit(self):
+        self._log("commit")
+
+    def close(self):
+        self._log("close")
+        self.closed = True
+
+
+class FakeDb:
+    def __init__(self, protocol: str = "m2.1"):
+        self.rows = rows(protocol)
+        self.events: list[tuple] = []
+        self.fail: list[tuple[str, BaseException]] = []
+        self.conns: list[FakeConn] = []
+        self.rollback_error = None
+        self.connect_error = None
+
+    @contextmanager
+    def connect(self, settings=None, autocommit=False):
+        if self.connect_error is not None:
+            raise self.connect_error
+        conn = FakeConn(self, len(self.conns))
+        self.conns.append(conn)
+        self.events.append((conn.number, "open"))
+        try:
+            yield conn
+        except BaseException:                                        # psycopg: roll back unless closed
+            if not conn.closed:
+                conn.rollback()
+                conn.close()
+            raise
+        if not conn.closed:                                          # psycopg: commit on a clean exit
+            conn.commit()
+            conn.close()
+
+    def statements(self, number: int) -> list[str]:
+        return [e[2] for e in self.events if e[0] == number and e[1] == "execute"]
+
+    def calls(self, number: int) -> list[str]:
+        return [e[1] for e in self.events if e[0] == number and e[1] in ("rollback", "commit", "close")]
+
+
+@pytest.fixture()
+def guard(monkeypatch, caplog):
+    """Fake database, synthetic manifest (m2.1 control) and in-memory loader. Returns the FakeDb, whose
+    `bundles`, `loads` and `before_load` attributes the tests adjust."""
+    caplog.set_level(logging.WARNING, logger=eg.__name__)
+    fake = FakeDb()
+    fake.caplog = caplog
+    fake.bundles = {THERMAL_ID: thermal_raw(), CONTROL_ID: control_raw("m2.1")}
+    fake.loads = []
+    fake.before_load = None
+    monkeypatch.setattr(db, "connect", fake.connect)
+    monkeypatch.setattr(manifest, "APPROVED_SCENARIO_MODELS",
+                        MappingProxyType({THERMAL_ID: t_entry(), CONTROL_ID: c_entry()}))
+
+    def load(model_id):
+        fake.loads.append((model_id, [c.closed for c in fake.conns]))
+        if fake.before_load is not None:
+            fake.before_load(model_id)
+        entry = manifest.approved(model_id)
+        return VerifiedArtefact(model=entry, sha256=entry.artefact_sha256, size=1,
+                                bundle=copy.deepcopy(fake.bundles[model_id]))
+
+    monkeypatch.setattr(verified_loader, "load_verified", load)
+    return fake
+
+
+def use_protocol(fake: FakeDb, monkeypatch, protocol: str, legacy: bool = False) -> None:
+    fake.rows = rows(protocol)
+    if legacy:
+        fake.rows["model"][CONTROL_ID]["protocol"] = None               # milestone 2: no protocol recorded
+    fake.bundles[CONTROL_ID] = control_raw(protocol, legacy)
+    monkeypatch.setattr(manifest, "APPROVED_SCENARIO_MODELS",
+                        MappingProxyType({THERMAL_ID: t_entry(), CONTROL_ID: c_entry(protocol)}))
+
+
+class Called:
+    def __init__(self, result="result", error=None):
+        self.result, self.error, self.calls = result, error, []
+
+    def __call__(self, compatible):
+        self.calls.append(compatible)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+def guard_refused(fake: FakeDb, fn: Called, reason: str, pairing: str = PAIRING_ID) -> ApiError:
+    """run_guarded refuses with exactly the generic error for reason (MODEL_NOT_READY, or
+    DEPENDENCY_UNAVAILABLE for database reasons), logs only that fixed code, never calls fn, and leaves
+    every connection rolled back and closed, never committed."""
+    assert reason in eg.GUARD_REASONS
+    code = "DEPENDENCY_UNAVAILABLE" if reason in ("config_error", "db_connect", "db_error") else "MODEL_NOT_READY"
+    fake.caplog.clear()
+    with pytest.raises(ApiError) as exc:
+        run_guarded(pairing, fn)
+    err = exc.value
+    detail = eg.GUARD_DETAIL if code == "MODEL_NOT_READY" else eg.DB_DETAIL
+    assert type(err) is ApiError and (err.code, err.detail, err.errors, err.extra) == (code, detail, [], {})
+    assert err.args == (detail,) and err.__cause__ is None and err.__context__ is None
+    text = f"{err!r} {err} {vars(err)}"
+    for secret in (*GUARD_SECRETS, *ROW_SECRETS):
+        assert secret not in text, secret
+    assert fn.calls == []
+    assert_cleaned(fake)
+    messages = [r.getMessage() for r in fake.caplog.records if r.name == eg.__name__]
+    assert messages[-1] == f"execution guard refused: {reason}", messages
+    for message in messages:
+        for secret in (*GUARD_SECRETS, *ROW_SECRETS):
+            assert secret not in message, secret
+    return err
+
+
+def assert_cleaned(fake: FakeDb) -> None:
+    for conn in fake.conns:
+        assert conn.closed
+        calls = fake.calls(conn.number)
+        assert "commit" not in calls and calls[-1] == "close" and "rollback" in calls, calls
+
+
+# ---------------------------------------------------------------- success
+
+@pytest.mark.parametrize("protocol,legacy", PROTOCOLS, ids=PROTOCOL_IDS)
+def test_run_guarded_calls_fn_with_the_compatible_pairing_and_returns_its_result(guard, monkeypatch, protocol, legacy):
+    use_protocol(guard, monkeypatch, protocol, legacy)
+    marker = object()
+    fn = Called(marker)
+    assert run_guarded(PAIRING_ID, fn) is marker
+    assert len(fn.calls) == 1
+    pair = fn.calls[0]
+    assert type(pair) is CompatiblePairing and type(pair.thermal) is ThermalView and type(pair.control) is ControlView
+    assert pair.snapshot == snapshot(protocol)
+    assert pair.thermal.model == t_entry() and pair.control.model == c_entry(protocol)
+    assert_cleaned(guard)
+    assert len(guard.conns) == 2
+
+
+def test_the_preflight_reads_without_locks_and_the_recheck_locks_in_the_fixed_order(guard):
+    run_guarded(PAIRING_ID, Called())
+    pre, locked = guard.statements(0), guard.statements(1)
+    assert pre[0] == "SET TRANSACTION READ ONLY" and not any("FOR SHARE" in s for s in pre)
+    assert locked[0] == "SET LOCAL lock_timeout = '3s'"
+    order = [(s.split(" FROM ")[1].split()[0], s.endswith("FOR SHARE")) for s in locked[1:]]
+    assert order == [("twin.model_pairing", True), ("ml.model", True), ("twin.twin_model", True), ("ml.model", True)]
+    params = [e[3] for e in guard.events if e[0] == 1 and e[1] == "execute"][1:]
+    assert params == [(PAIRING_ID,), (THERMAL_ID,), (THERMAL_ID,), (CONTROL_ID,)]
+    assert [s.split(" FROM ")[1].split()[0] for s in pre[1:]] == ["twin.model_pairing", "ml.model", "twin.twin_model",
+                                                                    "ml.model"]
+
+
+def test_no_connection_is_open_while_artefacts_load(guard):
+    run_guarded(PAIRING_ID, Called())
+    assert [m for m, _ in guard.loads] == [THERMAL_ID, CONTROL_ID]
+    assert all(closed == [True] for _, closed in guard.loads)             # only the preflight connection, closed
+
+
+def test_fn_runs_inside_the_open_locked_transaction(guard):
+    seen = []
+
+    def fn(pair):
+        conn = guard.conns[1]
+        seen.append((conn.closed, guard.calls(1), guard.statements(1)[-1].endswith("FOR SHARE")))
+        return "ok"
+
+    assert run_guarded(PAIRING_ID, fn) == "ok"
+    assert seen == [(False, [], True)]                                     # not yet rolled back or closed
+    assert guard.calls(1) == ["rollback", "close"]
+
+
+def test_callback_exception_propagates_unchanged_after_rollback(guard):
+    boom = RuntimeError("callback failure")
+    fn = Called(error=boom)
+    with pytest.raises(RuntimeError) as exc:
+        run_guarded(PAIRING_ID, fn)
+    assert exc.value is boom and len(fn.calls) == 1
+    assert_cleaned(guard)
+
+
+@pytest.mark.parametrize("error", [psycopg.OperationalError("callback db"), ApiError("CONFLICT", "callback"),
+                                   KeyboardInterrupt()], ids=["psycopg", "api_error", "interrupt"])
+def test_callback_errors_are_never_converted(guard, error):
+    with pytest.raises(type(error)) as exc:
+        run_guarded(PAIRING_ID, Called(error=error))
+    assert exc.value is error
+    assert_cleaned(guard)
+
+
+def test_a_failed_rollback_still_closes_and_keeps_the_result(guard):
+    guard.rollback_error = psycopg.OperationalError("connection lost")
+    assert run_guarded(PAIRING_ID, Called("kept")) == "kept"
+    for conn in guard.conns:
+        assert conn.closed and "commit" not in guard.calls(conn.number)
+
+
+def test_a_failed_rollback_keeps_the_callback_error(guard):
+    guard.rollback_error = psycopg.OperationalError("connection lost")
+    boom = ValueError("callback")
+    with pytest.raises(ValueError) as exc:
+        run_guarded(PAIRING_ID, Called(error=boom))
+    assert exc.value is boom
+
+
+def test_uppercase_pairing_id_is_canonicalised(guard):
+    assert run_guarded(PAIRING_ID.upper(), Called("ok")) == "ok"
+
+
+# ---------------------------------------------------------------- refusals before and during the preflight
+
+@pytest.mark.parametrize("value", ["", "not-a-uuid", "1234", PAIRING_ID + "0"])
+def test_malformed_pairing_id_is_refused_without_a_connection(guard, value):
+    guard_refused(guard, Called(), "bad_pairing_id", pairing=value)
+    assert guard.conns == []
+
+
+@pytest.mark.parametrize("args", [(None, Called()), (uuid.UUID(PAIRING_ID), Called()), (b"x", Called()),
+                                  (PAIRING_ID, None), (PAIRING_ID, "fn")])
+def test_wrong_argument_types_are_caller_errors_before_any_connection(guard, args):
+    with pytest.raises(TypeError):
+        run_guarded(*args)
+    assert guard.conns == []
+
+
+def test_missing_pairing_is_refused(guard):
+    guard.rows["pairing"].clear()
+    guard_refused(guard, Called(), "pairing_missing")
+
+
+@pytest.mark.parametrize("status", ["DRAFT", "RETIRED", "active", ""])
+def test_non_active_pairing_is_refused(guard, status):
+    guard.rows["pairing"][PAIRING_ID]["status"] = status
+    guard_refused(guard, Called(), "pairing_inactive")
+
+
+@pytest.mark.parametrize("protocol", ["m2.2", "m3", "", "M2.1"])
+def test_pairing_with_an_unsupported_protocol_is_refused(guard, protocol):
+    guard.rows["pairing"][PAIRING_ID]["protocol"] = protocol
+    guard_refused(guard, Called(), "pairing_protocol")
+
+
+def test_pairing_row_with_another_id_is_refused(guard):
+    guard.rows["pairing"][PAIRING_ID]["pairing_id"] = OTHER_ID
+    guard_refused(guard, Called(), "pairing_identity")
+
+
+@pytest.mark.parametrize("which", ["thermal", "control", "twin"])
+def test_missing_model_row_is_refused(guard, which):
+    table, key = {"thermal": ("model", THERMAL_ID), "control": ("model", CONTROL_ID),
+                  "twin": ("twin", THERMAL_ID)}[which]
+    del guard.rows[table][key]
+    guard_refused(guard, Called(), "model_missing")
+
+
+@pytest.mark.parametrize("which", ["thermal", "control"])
+def test_model_without_manifest_approval_is_refused(guard, monkeypatch, which):
+    approved = {THERMAL_ID: t_entry(), CONTROL_ID: c_entry()}
+    del approved[THERMAL_ID if which == "thermal" else CONTROL_ID]
+    monkeypatch.setattr(manifest, "APPROVED_SCENARIO_MODELS", MappingProxyType(approved))
+    guard_refused(guard, Called(), "not_approved")
+    assert guard.loads == []                                               # refused before any artefact
+
+
+def test_the_production_manifest_refuses_every_pairing(guard, monkeypatch):
+    monkeypatch.setattr(manifest, "APPROVED_SCENARIO_MODELS", MappingProxyType({}))
+    guard_refused(guard, Called(), "not_approved")
+    assert guard.loads == []
+
+
+def test_entries_under_the_wrong_kind_are_refused(guard, monkeypatch):
+    monkeypatch.setattr(manifest, "APPROVED_SCENARIO_MODELS", MappingProxyType({
+        THERMAL_ID: t_entry(), CONTROL_ID: c_entry()}))
+    guard.rows["pairing"][PAIRING_ID].update(thermal_model_id=CONTROL_ID, control_model_id=THERMAL_ID)
+    guard_refused(guard, Called(), "model_identity")
+
+
+@pytest.mark.parametrize("field,value", [("module", "forecasting"), ("building_id", "b-other"),
+                                         ("version", "rc-20260101000000-ffffffff"), ("kind", "control"),
+                                         ("kind", None), ("artefact_sha256", "c" * 64), ("model_id", OTHER_ID)])
+def test_thermal_row_identity_mismatch_is_refused(guard, field, value):
+    guard.rows["model"][THERMAL_ID][field] = value
+    guard_refused(guard, Called(), "model_identity")
+
+
+@pytest.mark.parametrize("field,value", [("module", "forecasting"), ("building_id", "b-other"),
+                                         ("version", "pi-20260101000000-ffffffff"), ("kind", "thermal"),
+                                         ("artefact_sha256", "c" * 64), ("thermal_model_id", OTHER_ID),
+                                         ("thermal_model_id", None)])
+def test_control_row_identity_mismatch_is_refused(guard, field, value):
+    guard.rows["model"][CONTROL_ID][field] = value
+    guard_refused(guard, Called(), "model_identity")
+
+
+@pytest.mark.parametrize("field,value", [("building_id", "b-other"), ("version", "rc-20260101000000-ffffffff"),
+                                         ("model_id", OTHER_ID)])
+def test_twin_row_identity_mismatch_is_refused(guard, field, value):
+    guard.rows["twin"][THERMAL_ID][field] = value
+    guard_refused(guard, Called(), "model_identity")
+
+
+@pytest.mark.parametrize("which", [THERMAL_ID, CONTROL_ID], ids=["thermal", "control"])
+@pytest.mark.parametrize("status", ["TRAINING", "RETIRED", "FAILED", "ready"])
+def test_unusable_model_status_is_refused(guard, which, status):
+    guard.rows["model"][which]["status"] = status
+    guard_refused(guard, Called(), "model_status")
+
+
+@pytest.mark.parametrize("which", [THERMAL_ID, CONTROL_ID], ids=["thermal", "control"])
+def test_active_model_status_is_usable(guard, which):
+    guard.rows["model"][which]["status"] = "ACTIVE"
+    assert run_guarded(PAIRING_ID, Called("ok")) == "ok"
+
+
+@pytest.mark.parametrize("which", [THERMAL_ID, CONTROL_ID], ids=["thermal", "control"])
+@pytest.mark.parametrize("value", [None, ""])
+def test_model_without_test_scoring_is_refused(guard, which, value):
+    guard.rows["model"][which]["test_scored_at"] = value
+    guard_refused(guard, Called(), "not_test_scored")
+
+
+@pytest.mark.parametrize("row_protocol", ["m2", None, "m2.2"])
+def test_control_row_protocol_must_equal_the_entry(guard, row_protocol):
+    guard.rows["model"][CONTROL_ID]["protocol"] = row_protocol            # None means m2 (V11)
+    guard_refused(guard, Called(), "protocol")
+
+
+def test_pairing_protocol_must_equal_the_control_entry(guard):
+    guard.rows["pairing"][PAIRING_ID]["protocol"] = "m2"
+    guard_refused(guard, Called(), "protocol")
+
+
+# ---------------------------------------------------------------- artefacts, bundles, compatibility
+
+@pytest.mark.parametrize("error", [ApiError("MODEL_NOT_READY", verified_loader.DETAIL),
+                                   ApiError("FORBIDDEN", f"Model {THERMAL_ID} is not approved for scenario use")])
+@pytest.mark.parametrize("which", [THERMAL_ID, CONTROL_ID], ids=["thermal", "control"])
+def test_artefact_verification_failure_is_refused(guard, error, which):
+    def fail(model_id):
+        if model_id == which:
+            raise error
+    guard.before_load = fail
+    guard_refused(guard, Called(), "artefact")
+
+
+def test_bundle_validation_failure_is_refused(guard):
+    guard.bundles[CONTROL_ID]["zones"]["z-a"]["controller"] = {"kp": "not a number"}
+    guard_refused(guard, Called(), "bundle")
+
+
+def test_compatibility_failure_is_refused_and_logs_fixed_codes_only(guard):
+    guard.bundles[CONTROL_ID]["thermal_version"] = "rc-20260101000000-0123abce"
+    guard_refused(guard, Called(), "compatibility")
+    assert len(guard.conns) == 1                                           # refused before the locked phase
+    messages = [r.getMessage() for r in guard.caplog.records if r.name == eg.__name__]
+    assert messages == ["execution guard compatibility refusal: thermal_version",
+                        "execution guard refused: compatibility"]
+
+
+def test_a_loaded_artefact_for_another_entry_is_refused(guard, monkeypatch):
+    def swap(model_id):
+        if model_id == CONTROL_ID:
+            monkeypatch.setattr(manifest, "APPROVED_SCENARIO_MODELS", MappingProxyType({
+                THERMAL_ID: t_entry(), CONTROL_ID: c_entry(artefact_sha256="c" * 64)}))
+    guard.before_load = swap
+    guard_refused(guard, Called(), "manifest_changed")
+
+
+@pytest.mark.parametrize("error", [TypeError("defect"), KeyboardInterrupt()], ids=["defect", "interrupt"])
+def test_loader_defects_and_interrupts_are_not_converted(guard, error):
+    def fail(model_id):
+        raise error
+    guard.before_load = fail
+    with pytest.raises(type(error)) as exc:
+        run_guarded(PAIRING_ID, Called())
+    assert exc.value is error
+    assert_cleaned(guard)
+
+
+# ---------------------------------------------------------------- changes between the phases
+
+def _change_after_preflight(guard, change):
+    def hook(model_id):
+        if model_id == THERMAL_ID:
+            change()
+    guard.before_load = hook
+
+
+@pytest.mark.parametrize("change,reason", [
+    (lambda r: r["pairing"][PAIRING_ID].update(status="RETIRED"), "pairing_inactive"),
+    (lambda r: r["pairing"][PAIRING_ID].update(activated_at=datetime(2026, 2, 1, tzinfo=timezone.utc)), "changed"),
+    (lambda r: r["pairing"].clear(), "pairing_missing"),
+    (lambda r: r["model"][THERMAL_ID].update(status="RETIRED"), "model_status"),
+    (lambda r: r["model"][THERMAL_ID].update(status="ACTIVE"), "changed"),
+    (lambda r: r["model"][CONTROL_ID].update(status="FAILED"), "model_status"),
+    (lambda r: r["model"][CONTROL_ID].update(status="ACTIVE"), "changed"),
+    (lambda r: r["model"][THERMAL_ID].update(test_scored_at="2026-02-02T00:00:00+00:00"), "changed"),
+    (lambda r: r["model"][CONTROL_ID].update(test_scored_at=None), "not_test_scored"),
+    (lambda r: r["twin"][THERMAL_ID].update(version="rc-20260101000000-ffffffff"), "model_identity"),
+    (lambda r: r["model"][THERMAL_ID].update(version="rc-20260101000000-ffffffff"), "model_identity"),
+    (lambda r: r["model"][CONTROL_ID].update(thermal_model_id=OTHER_ID), "model_identity"),
+    (lambda r: r["twin"].clear(), "model_missing"),
+], ids=["pairing_retired", "pairing_reactivated", "pairing_deleted", "thermal_retired", "thermal_activated",
+        "control_failed", "control_activated", "thermal_rescored", "control_unscored", "twin_version",
+        "thermal_version", "control_thermal_id", "twin_deleted"])
+def test_a_change_between_the_preflight_and_the_lock_is_refused(guard, change, reason):
+    _change_after_preflight(guard, lambda: change(guard.rows))
+    guard_refused(guard, Called(), reason)
+    assert len(guard.conns) == 2                                           # refused in the locked phase
+
+
+def test_unrelated_manifest_entries_added_between_the_phases_do_not_matter(guard, monkeypatch):
+    def add(model_id):
+        if model_id == CONTROL_ID:
+            monkeypatch.setattr(manifest, "APPROVED_SCENARIO_MODELS", MappingProxyType({
+                THERMAL_ID: t_entry(), CONTROL_ID: c_entry(), OTHER_ID: t_entry(model_id=OTHER_ID)}))
+    guard.before_load = add
+    assert run_guarded(PAIRING_ID, Called("ok")) == "ok"
+
+
+def _load_then(monkeypatch, after) -> None:
+    loaded = verified_loader.load_verified
+
+    def load(model_id):
+        out = loaded(model_id)
+        if model_id == CONTROL_ID:
+            after()
+        return out
+    monkeypatch.setattr(verified_loader, "load_verified", load)
+
+
+@pytest.mark.parametrize("entries,reason", [
+    ({THERMAL_ID: t_entry()}, "not_approved"),
+    ({CONTROL_ID: c_entry()}, "not_approved"),
+    ({THERMAL_ID: t_entry(module="forecasting"), CONTROL_ID: c_entry()}, "not_approved"),
+    ({THERMAL_ID: t_entry(), CONTROL_ID: c_entry(protocol="m2.2")}, "not_approved"),
+    ({THERMAL_ID: t_entry(), CONTROL_ID: c_entry(artefact_sha256="c" * 64)}, "model_identity"),
+    ({THERMAL_ID: t_entry(artefact_sha256="c" * 64), CONTROL_ID: c_entry()}, "model_identity"),
+], ids=["control_removed", "thermal_removed", "thermal_malformed", "control_m22", "control_digest",
+        "thermal_digest"])
+def test_a_manifest_change_after_loading_is_refused_in_the_locked_phase(guard, monkeypatch, entries, reason):
+    """The entries are looked up again under the locks; a changed entry no longer matches the rows."""
+    _load_then(monkeypatch, lambda: monkeypatch.setattr(manifest, "APPROVED_SCENARIO_MODELS",
+                                                        MappingProxyType(entries)))
+    guard_refused(guard, Called(), reason)
+    assert len(guard.conns) == 2
+
+
+def test_views_verified_against_other_entries_are_refused(guard, monkeypatch):
+    """Rows and manifest agree again under the locks, but no longer with the entries the views were
+    verified against: refused (the locked state differs from the preflight state)."""
+    def change():
+        monkeypatch.setattr(manifest, "APPROVED_SCENARIO_MODELS", MappingProxyType({
+            THERMAL_ID: t_entry(), CONTROL_ID: c_entry(artefact_sha256="c" * 64)}))
+        guard.rows["model"][CONTROL_ID]["artefact_sha256"] = "c" * 64
+    _load_then(monkeypatch, change)
+    guard_refused(guard, Called(), "changed")
+
+
+# ---------------------------------------------------------------- database failures
+
+def test_connection_failure_is_dependency_unavailable(guard):
+    guard.connect_error = psycopg.OperationalError(f"could not connect: password for bm_twin {PAIRING_ID}")
+    guard_refused(guard, Called(), "db_connect")
+    assert [r.getMessage() for r in guard.caplog.records if r.name == eg.__name__] == [
+        "execution guard refused: db_connect"]
+
+
+def test_settings_failure_is_dependency_unavailable(guard, monkeypatch):
+    from bm_common import settings
+
+    def broken():
+        raise ValueError("BM_DB_PORT=not-a-port")
+    monkeypatch.setattr(settings, "get_settings", broken)
+    guard_refused(guard, Called(), "config_error")
+    assert guard.conns == []
+
+
+@pytest.mark.parametrize("needle", ["twin.model_pairing", "ml.model", "twin.twin_model", "SET TRANSACTION",
+                                    "SET LOCAL"])
+def test_query_failure_is_dependency_unavailable(guard, needle):
+    guard.fail.append((needle, psycopg.errors.UndefinedTable(f"relation {needle} {THERMAL_ID} does not exist")))
+    guard_refused(guard, Called(), "db_error")
+
+
+def test_lock_timeout_is_model_not_ready(guard):
+    guard.fail.append(("FOR SHARE", psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")))
+    guard_refused(guard, Called(), "lock_timeout")
+    assert len(guard.conns) == 2
+
+
+def test_query_interrupt_is_not_converted(guard):
+    guard.fail.append(("FOR SHARE", KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        run_guarded(PAIRING_ID, Called())
+    assert_cleaned(guard)
+
+
+# ---------------------------------------------------------------- boundaries
+
+def test_run_guarded_reads_no_file_and_never_uses_the_registry(guard, monkeypatch):
+    def forbidden(*_a, **_k):
+        raise AssertionError("run_guarded must load artefacts only through load_verified")
+
+    for target, name in [(registry, "load"), (registry, "get"), (registry, "_load"), (os, "open"),
+                         (builtins, "open"), (io, "open")]:
+        monkeypatch.setattr(target, name, forbidden)
+    assert run_guarded(PAIRING_ID, Called("ok")) == "ok"
+
+
+def test_guard_source_has_no_direct_file_registry_or_write_access():
+    import inspect
+    source = inspect.getsource(eg)
+    code = source.split('"""', 2)[2]                                       # past the module docstring
+    for needle in ("registry", "open(", "joblib", "INSERT", "UPDATE ", "DELETE", "commit(", "FOR UPDATE"):
+        assert needle not in code, needle
+
+
+def test_guard_constants_match_the_pairing_rules():
+    from twin import pairing                                               # comparison only
+    assert eg.USABLE == pairing.USABLE and eg.DEFAULT_PROTOCOL == pairing.DEFAULT_PROTOCOL
+    assert eg.LOCK_TIMEOUT == "3s"
+    assert eg.GUARD_DETAIL == "Pairing unavailable or failed verification"
+
+
+def test_nothing_is_cached_between_calls(guard):
+    run_guarded(PAIRING_ID, Called())
+    run_guarded(PAIRING_ID, Called())
+    assert [m for m, _ in guard.loads] == [THERMAL_ID, CONTROL_ID] * 2 and len(guard.conns) == 4
