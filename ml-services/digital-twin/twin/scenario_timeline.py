@@ -26,13 +26,13 @@ HVAC_REDUCE, time windows) and which values are admissible are decided elsewhere
 D5), so u_scale has no range here, only finiteness. The warm-up (72 h before each run) is history and
 never part of a timeline. Supported configurations are those a validated scenario bundle can hold
 (bundle_validation._thermal_params, _control_zone and _controller): thermal structures rc.STRUCTURES
-with parameters within rc.bounds for the valve kind; controller structures control.STRUCTURES +
-control.LAG_STRUCTURES, named by the caller; valve kinds mixed, heating, cooling. Refused: the
-constant-reference variant ('ref', evidence only), the research flags 'meter_mode' (R2, m2.2) and
-'closure_gate' (R3, historical forecasting only), a controller whose keys, bounds or unfitted parameter
-do not match its named structure, thermal parameters outside their bounds, and a mixed valve without a
-switch-over (control.switch_over is None; closed_loop cannot run it). Plausibility and pairing admission
-are not decided here.
+with parameters within rc.bounds for the valve kind and d = 0 on a single-mode valve; controller
+structures control.STRUCTURES + control.LAG_STRUCTURES, named by the caller; valve kinds mixed, heating,
+cooling. Refused: the constant-reference variant ('ref', evidence only), the research flags 'meter_mode'
+(R2, m2.2) and 'closure_gate' (R3, historical forecasting only), a controller whose keys, bounds or
+unfitted parameter do not match its named structure, thermal parameters outside their bounds or a
+non-zero unfitted d, and a mixed valve without a switch-over (control.switch_over is None; closed_loop
+cannot run it). Plausibility and pairing admission are not decided here.
 
 Pure: no database, file, network or model access. Inputs are never modified; results are read-only.
 This is software, not evidence: equal outputs show that the simulator computes what closed_loop
@@ -214,9 +214,10 @@ def _real_array(name: str, value: object) -> np.ndarray:
 
 
 def _check_thermal(structure: object, thermal: object, kind: object) -> None:
-    """bundle_validation._thermal_params' type and bounds rules: exact keys, Python float values within
-    rc.bounds(rc.NAMES[structure], kind) (inclusive; c in [0, 3] for heating, [-3, 0] for cooling); and a
-    mixed valve needs a switch-over."""
+    """bundle_validation._thermal_params' rules: exact keys, Python float values within
+    rc.bounds(rc.NAMES[structure], kind) (inclusive; c in [0, 3] for heating, [-3, 0] for cooling), and the
+    unfitted parameter exactly 0 (d of a heating-only or cooling-only valve, rc.free_names); and a mixed
+    valve needs a switch-over."""
     if structure not in rc.STRUCTURES:
         raise ValueError("unknown thermal structure")
     if not isinstance(thermal, Mapping):
@@ -232,6 +233,9 @@ def _check_thermal(structure: object, thermal: object, kind: object) -> None:
     for i, key in enumerate(names):
         if not float(lo[i]) <= thermal[key] <= float(hi[i]):
             raise ValueError("thermal parameter out of bounds")
+    unfitted = [n for n in ("c", "d") if n not in rc.free_names(structure, kind)]    # d on a single-mode valve
+    if any(thermal[n] != 0.0 for n in unfitted):          # rc.full_params writes 0.0 for unfitted names
+        raise ValueError("unfitted thermal parameter must be 0")
     if kind == "mixed" and control.switch_over(kind, thermal) is None:
         raise ValueError("a mixed valve needs a switch-over (thermal d < 0)")
 
