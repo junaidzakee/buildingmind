@@ -89,12 +89,17 @@ ApiError("MODEL_NOT_READY", GUARD_DETAIL); settings and database failures raise
 ApiError("DEPENDENCY_UNAVAILABLE", DB_DETAIL). Both are raised outside any exception handler, carry no
 id, path, hash, row content, SQL or exception text, and are logged as one fixed code from GUARD_REASONS
 (plus the GuardRefused code for compatibility). Exceptions raised by fn propagate unchanged after the
-rollback. Programming defects (TypeError for a non-str pairing id or a non-callable fn, AttributeError,
-...) and KeyboardInterrupt / SystemExit are not converted.
+rollback. If the rollback after a successful fn fails, the connection was lost while fn ran (terminated
+session, idle-in-transaction timeout, network failure): the server then ended the transaction and released
+its locks at an unknown point during fn, so fn's result is discarded and DEPENDENCY_UNAVAILABLE is raised
+(fail closed; reason connection_lost). Programming defects (TypeError for a non-str pairing id or a
+non-callable fn, AttributeError, ...) and KeyboardInterrupt / SystemExit are not converted.
 
 Limits. The verification pins are in memory and last one call: nothing is cached, the next call verifies
-again. The locks cover only the four rows named above; the artefact files are not locked, which is safe
-because fn only receives the views verified in step 2 (the files are never reopened). The views are
+again. Shared locks do not queue behind a waiting writer: overlapping guarded runs keep a retirement or
+model change waiting (it never lands under a running fn) until no fn holds the rows. The locks cover only
+the four rows named above; the artefact files are not locked, which is safe because fn only receives the
+views verified in step 2 (the files are never reopened). The views are
 sealed against ordinary construction and assignment, not against deliberate tampering in the same
 process (object.__setattr__); fn is trusted code. A matching SHA-256 proves the bytes are the ones the
 manifest approves; it does not make pickle/joblib deserialization safe (verified_loader's trust boundary
@@ -279,7 +284,7 @@ LOCK_TIMEOUT = "3s"                      # SET LOCAL lock_timeout in the locked 
 USABLE = ("READY", "ACTIVE")             # model statuses a pairing may use (pairing.USABLE, the V10 trigger)
 DEFAULT_PROTOCOL = "m2"                  # a control model without a protocol (pairing.DEFAULT_PROTOCOL, V11)
 # Failures answered with DEPENDENCY_UNAVAILABLE; every other reason is MODEL_NOT_READY.
-_DB_REASONS = frozenset({"config_error", "db_connect", "db_error"})
+_DB_REASONS = frozenset({"config_error", "db_connect", "db_error", "connection_lost"})
 # The only values ever logged by run_guarded (a compatibility refusal also logs its REASONS code).
 GUARD_REASONS = frozenset({
     "bad_pairing_id", "pairing_missing", "pairing_inactive", "pairing_protocol", "pairing_identity",
@@ -381,7 +386,10 @@ def run_guarded(pairing_id: str, fn: Callable[[CompatiblePairing], T]) -> T:
             reason = refused.reason
         if reason is not None:
             _refuse(reason)                                       # the stack still rolls back and closes
-        return fn(compatible)                                     # locks held; rolled back on any exit
+        result = fn(compatible)                                   # locks held; rolled back on any exit
+        if not _rolled_back(conn):                                # locks possibly lost during fn: discard
+            _refuse("connection_lost")
+        return result
 
 
 def _refuse(reason: str) -> None:
@@ -427,6 +435,17 @@ def _connect(stack: ExitStack) -> Any:
         raise _Refused("db_connect") from None
     stack.callback(_discard, conn)                                # runs before db.connect's exit
     return conn
+
+
+def _rolled_back(conn: Any) -> bool:
+    """Roll back after fn returned. False if that fails: the connection was lost while fn ran, so the
+    transaction (and its locks) may have ended before fn did."""
+    import psycopg
+    try:
+        conn.rollback()
+    except psycopg.Error:
+        return False
+    return True
 
 
 def _discard(conn: Any) -> None:

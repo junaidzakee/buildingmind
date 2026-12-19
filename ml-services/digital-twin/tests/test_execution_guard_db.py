@@ -186,7 +186,7 @@ def guarded(env, pg, monkeypatch, caplog):
                 g.exits.append(conn.closed)                       # closed before psycopg's exit: no commit
 
         monkeypatch.setattr(db, "connect", spy)
-        caplog.set_level(logging.WARNING, logger=eg.__name__)
+        caplog.set_level(logging.WARNING)                         # every logger: leaks are checked in all
         g.caplog = caplog
         yield g
     finally:
@@ -212,7 +212,19 @@ def refused(g: Guarded, reason: str, fn=None, pairing: str = PAIRING_ID, code: s
         assert secret not in f"{err!r} {err} {vars(err)}"
     assert calls == []
     messages = [r.getMessage() for r in g.caplog.records if r.name == eg.__name__]
-    assert messages[-1] == f"execution guard refused: {reason}", messages
+    assert f"execution guard refused: {reason}" in messages, messages
+    leak_check(g)
+
+
+def leak_check(g: Guarded) -> None:
+    """No log record of any logger (guard, loader, validator, psycopg) names an id, building, digest,
+    path, SQL or database error text, in its message or attached exception."""
+    secrets = (PAIRING_ID, THERMAL_ID, CONTROL_ID, BUILDING, *g.digests.values(), str(g.root), "SELECT",
+               "FOR SHARE", "lock timeout", "tuple", "ml.model", "model_pairing", "twin_model")
+    for record in g.caplog.records:
+        text = record.getMessage() + (logging.Formatter().formatException(record.exc_info) if record.exc_info else "")
+        for secret in secrets:
+            assert secret not in text, (record.name, secret)
 
 
 # ---------------------------------------------------------------- success, locks held during fn
@@ -377,6 +389,7 @@ def test_lock_timeout_refuses_after_three_seconds(guarded):
     assert 2.9 <= elapsed < 8.0, elapsed
     assert earlier == [False] * 3                                      # the refused run released its locks
     g.assert_clean()
+    assert run_guarded(PAIRING_ID, lambda pair: "recovered") == "recovered"   # M2a.4c: usable again at once
 
 
 # ---------------------------------------------------------------- changes between the preflight and the lock
@@ -517,3 +530,181 @@ def test_an_unreachable_database_is_dependency_unavailable(guarded, monkeypatch)
     finally:
         get_settings.cache_clear()
     assert guarded.twin_backends() == 0
+
+
+# ---------------------------------------------------------------- M2a.4c: concurrency and regression closure
+
+def test_a_retirement_queued_behind_running_guards_never_lands_under_a_callback(guarded):
+    """pairing.retire (the real life-cycle path, FOR UPDATE then UPDATE) waits while a guarded fn runs.
+    A second guarded run started meanwhile is not queued behind the waiting writer: PostgreSQL grants its
+    FOR SHARE alongside the first, so it runs to completion while the retirement is still uncommitted
+    (safe: the state it verified is still current). The retirement lands only after both fns end, and the
+    next guarded run is refused."""
+    from psycopg.rows import dict_row
+    from twin import pairing
+
+    g = guarded
+    observed = {}
+    pool = ThreadPoolExecutor(2)
+
+    def retire():
+        with psycopg.connect(host=g.pg["host"], port=g.pg["port"], user="postgres", password="postgres",
+                             dbname="buildingmind", row_factory=dict_row) as conn:
+            conn.execute("SET lock_timeout = '10s'")
+            observed["retired"] = pairing.retire(conn, PAIRING_ID)["status"]
+            observed["retired_at"] = time.monotonic()
+
+    def second(pair):
+        observed["second_ran_at"] = time.monotonic()
+        observed["second_saw_writer_waiting"] = not observed["writer"].done()
+        return "second"
+
+    def first(pair):
+        first_pid = g.pids[-1]
+        observed["writer"] = pool.submit(retire)
+        observed["blocked"] = wait_for(lambda: bool(g.blocked_by(first_pid)))
+        observed["second"] = pool.submit(run_guarded, PAIRING_ID, second).result(timeout=WAIT)
+        observed["first_returned_at"] = time.monotonic()
+        return "first"
+
+    try:
+        assert run_guarded(PAIRING_ID, first) == "first"
+        observed["writer"].result(timeout=WAIT)
+    finally:
+        pool.shutdown(wait=True)
+    assert observed["blocked"] and observed["second"] == "second" and observed["second_saw_writer_waiting"]
+    assert observed["retired"] == "RETIRED"
+    assert observed["second_ran_at"] < observed["first_returned_at"] <= observed["retired_at"]
+    refused(g, "pairing_inactive")
+    g.assert_clean()
+
+
+def test_the_evaluation_lock_order_cannot_deadlock_with_a_waiting_guard(guarded):
+    """training.evaluate locks ml.model FOR UPDATE and then updates twin.twin_model of the same model.
+    With that lock held, a guard holds the pairing and waits on the thermal ml.model row; it has not
+    touched twin.twin_model (locked after ml.model by design), so the evaluation's twin.twin_model update
+    and commit go through, and the guard then proceeds. No deadlock, no timeout on either side."""
+    g = guarded
+    calls = []
+    evaluation = g.other()
+    pool = ThreadPoolExecutor(1)
+    try:
+        evaluation.execute("SET LOCAL lock_timeout = '5s'")
+        evaluation.execute("SELECT 1 FROM ml.model WHERE id = %s FOR UPDATE", (THERMAL_ID,))
+        future = pool.submit(run_guarded, PAIRING_ID, lambda pair: calls.append(pair) or "ran")
+        assert wait_for(lambda: bool(g.blocked_by(evaluation.info.backend_pid)), timeout=2.5)
+        started = time.monotonic()
+        evaluation.execute("UPDATE ml.model SET metrics = metrics || '{\"test_rmse\": 0.5}' WHERE id = %s",
+                           (THERMAL_ID,))
+        evaluation.execute("UPDATE twin.twin_model SET validation_metrics = validation_metrics || "
+                           "'{\"test\": {\"rmse\": 0.5}}' WHERE id = %s", (THERMAL_ID,))
+        evaluation.commit()
+        assert time.monotonic() - started < 1.0                        # never waited on the guard
+        assert future.result(timeout=WAIT) == "ran"
+    finally:
+        evaluation.rollback()
+        evaluation.close()
+        pool.shutdown(wait=True)
+    assert len(calls) == 1
+    g.assert_clean()
+
+
+def test_locks_outlive_the_lock_timeout_while_fn_runs(guarded):
+    """lock_timeout bounds waiting for a lock, not holding one: a writer queued at the start of a 3.5 s fn
+    is still blocked at its end."""
+    g = guarded
+    observed = {}
+    pool = ThreadPoolExecutor(1)
+
+    def writer():
+        with g.other() as conn:
+            conn.execute("SET LOCAL lock_timeout = '10s'")
+            conn.execute("UPDATE ml.model SET status = 'RETIRED' WHERE id = %s", (CONTROL_ID,))
+
+    def fn(pair):
+        future = pool.submit(writer)
+        assert wait_for(lambda: bool(g.blocked_by(g.pids[-1])))
+        time.sleep(3.5)
+        observed["held"] = g.locks()
+        observed["writer_waiting"] = not future.done() and bool(g.blocked_by(g.pids[-1]))
+        observed["future"] = future
+        return "long"
+
+    try:
+        assert run_guarded(PAIRING_ID, fn) == "long"
+        observed["future"].result(timeout=WAIT)
+    finally:
+        pool.shutdown(wait=True)
+    assert observed["held"] == [True] * 4 and observed["writer_waiting"]
+    g.assert_clean()
+
+
+def test_a_connection_lost_during_fn_discards_the_result(guarded):
+    """If the server ends the guard's session while fn runs, its locks are gone from that moment (a waiting
+    writer proceeds at once). The rollback after fn then fails and run_guarded refuses with
+    DEPENDENCY_UNAVAILABLE instead of returning a result computed without the locks (M2a.4c fix)."""
+    g = guarded
+    observed = {}
+    pool = ThreadPoolExecutor(1)
+
+    def writer():
+        with g.other() as conn:
+            conn.execute("SET LOCAL lock_timeout = '10s'")
+            conn.execute("UPDATE twin.model_pairing SET note = 'written' WHERE id = %s", (PAIRING_ID,))
+
+    def fn(pair):
+        guard_pid = g.pids[-1]
+        future = pool.submit(writer)
+        assert wait_for(lambda: bool(g.blocked_by(guard_pid)))
+        g.admin.execute("SELECT pg_terminate_backend(%s)", (guard_pid,))
+        future.result(timeout=WAIT)                                    # locks released mid-fn
+        observed["writer_done_inside_fn"] = True
+        return "computed without locks"
+
+    try:
+        refused(g, "connection_lost", fn=fn, code="DEPENDENCY_UNAVAILABLE")
+    finally:
+        pool.shutdown(wait=True)
+    assert observed == {"writer_done_inside_fn": True}
+    assert g.twin_backends() == 0 and g.locks() == [False] * 4
+    assert all("commit" not in e for _, e in g.events)
+
+
+@pytest.mark.parametrize("control_fixture", ["control_trained", "control_m21_trained"], ids=["m2", "m2.1"])
+def test_genuinely_trained_bundles_pass_the_verified_path(env, trained, control_fixture, request, monkeypatch):
+    """Regression on real training output (the session's synthetic b-twin models, trained by the real
+    training code): load_verified -> validate_bundle -> _compatible accepts the thermal model with its
+    m2 and m2.1 controllers, with real floats, zone sets and switch-over values; a wrong pairing protocol
+    is refused. Read-only on the shared rows."""
+    from bm_common.problems import ApiError as _ApiError
+    from twin import bundle_validation, pairing
+    from twin.execution_guard import GuardRefused, PairingSnapshot, _compatible
+
+    control_summary = request.getfixturevalue(control_fixture)
+    rows = {r[0]: r for r in env.execute(
+        "SELECT id::text, building_id, version, artefact_sha256, metrics ->> 'kind', metrics ->> 'protocol' "
+        "FROM ml.model WHERE id = ANY(%s::uuid[])", ([trained["model_id"], control_summary["model_id"]],)).fetchall()}
+    t_id, c_id = trained["model_id"], control_summary["model_id"]
+    t, c = rows[t_id], rows[c_id]
+    protocol = c[5] or "m2"
+    assert (t[4], c[4]) == ("thermal", "control")
+    entries = {t_id: manifest.ApprovedModel(model_id=t_id, module="digital-twin", kind="thermal", building_id=t[1],
+                                            version=t[2], protocol=None, artefact_sha256=t[3]),
+               c_id: manifest.ApprovedModel(model_id=c_id, module="digital-twin", kind="control", building_id=c[1],
+                                            version=c[2], protocol=protocol, artefact_sha256=c[3])}
+    monkeypatch.setattr(manifest, "APPROVED_SCENARIO_MODELS", MappingProxyType(entries))
+    thermal = bundle_validation.validate_bundle(verified_loader.load_verified(t_id))
+    control_view = bundle_validation.validate_bundle(verified_loader.load_verified(c_id))
+    snap = PairingSnapshot(pairing_id=pairing.pairing_id(t_id, c_id), building_id=t[1], thermal_model_id=t_id,
+                           control_model_id=c_id, protocol=protocol)
+    result = _compatible(snap, thermal, control_view)
+    assert type(result) is CompatiblePairing and result.control.protocol == protocol
+    assert set(control_view.zones) | set(control_view.skipped) == set(thermal.zones)
+    other = "m2.1" if protocol == "m2" else "m2"
+    with pytest.raises(GuardRefused) as exc:
+        _compatible(PairingSnapshot(pairing_id=snap.pairing_id, building_id=t[1], thermal_model_id=t_id,
+                                    control_model_id=c_id, protocol=other), thermal, control_view)
+    assert exc.value.reason == "protocol"
+    with pytest.raises(_ApiError):                                     # the empty production manifest
+        monkeypatch.setattr(manifest, "APPROVED_SCENARIO_MODELS", MappingProxyType({}))
+        verified_loader.load_verified(t_id)
