@@ -44,6 +44,19 @@ from twin.scenario_timeline import Timeline, TimelineResult, simulate_timeline
 
 TWO = {"a": 0.006, "f": 0.12, "g": 0.03, "b": 0.3, "c": 0.12, "d": -0.008, "e": 0.004}   # test_control 2R2C
 THERMALS = {"1r1c": THERMAL, "2r2c": TWO}
+
+
+def _thermal(st: str, kind: str) -> dict:
+    """Parameters a validated bundle can hold for the valve kind (bundle_validation._thermal_params):
+    rc.bounds narrows c to [0, 3] for heating and [-3, 0] for cooling, and a single-mode valve has no
+    fitted outdoor dependence (rc.free_names drops d, written as 0.0)."""
+    p = THERMALS[st]
+    if kind == "heating":
+        return {**p, "d": 0.0}
+    if kind == "cooling":
+        return {**p, "c": -p["c"], "d": 0.0}
+    return p
+
 TRUE_P = {"kp": 0.5, "ki": 0.0, "u0": 0.1}
 CONTROLLERS = {                                              # (controller structure, ctrl)
     "p": ("p", TRUE_P),
@@ -73,7 +86,7 @@ def _runs(kind: str) -> control.Runs:
 
 def _config(st: str, cn: str, kind: str):
     cs, ctrl = CONTROLLERS[cn]
-    return st, THERMALS[st], kind, ctrl, cs, _runs(kind)
+    return st, _thermal(st, kind), kind, ctrl, cs, _runs(kind)
 
 
 def _same(a: np.ndarray, b: np.ndarray) -> None:
@@ -692,10 +705,96 @@ def test_e_unsupported_thermal_inputs_are_refused(over, err):
 
 @pytest.mark.parametrize("kind", ["heating", "cooling"])
 def test_e_single_mode_valves_need_no_switch_over(kind):
-    p = {**THERMAL, "d": 0.0}
+    p = _thermal("1r1c", kind)
     r = _runs(kind)
     res = _call(thermal=p, kind=kind, r=r)
     _same(res.T, control.closed_loop("1r1c", p, kind, TRUE_PI, r)[0])
+
+
+def _few_runs(kind: str) -> control.Runs:
+    r = _runs(kind)
+    keep = np.zeros(len(r), dtype=bool)
+    keep[:6] = True
+    return control.subset(r, keep)
+
+
+BOUND_CASES = [(st, kind, name) for st in rc.STRUCTURES for kind in KINDS for name in rc.NAMES[st]]
+
+
+def _bounds(st: str, kind: str, name: str) -> tuple[float, float]:
+    lo, hi = rc.bounds(rc.NAMES[st], kind)
+    i = rc.NAMES[st].index(name)
+    return float(lo[i]), float(hi[i])
+
+
+@pytest.mark.parametrize("st,kind,name", BOUND_CASES)
+def test_e_thermal_parameters_outside_their_bounds_are_refused(st, kind, name):
+    """Every parameter of both structures, for every valve kind, just and well outside rc.bounds
+    (c narrowed per valve kind), as bundle_validation._thermal_params refuses it."""
+    lo, hi = _bounds(st, kind, name)
+    r = _few_runs(kind)
+    tl = Timeline.constant(*r.seg.To.shape)
+    for value in (float(np.nextafter(lo, -np.inf)), lo - 1.0, float(np.nextafter(hi, np.inf)), hi + 1.0):
+        with pytest.raises(ValueError, match="out of bounds"):
+            _sim(st, {**_thermal(st, kind), name: value}, kind, TRUE_PI, "pi", r, tl)
+
+
+@pytest.mark.parametrize("st,kind,name", BOUND_CASES)
+def test_e_thermal_parameters_on_their_bounds_are_accepted_and_exact(st, kind, name):
+    """Bounds are inclusive; on each bound the result is byte-identical to closed_loop. On a mixed valve
+    d = 0 is within bounds but gives no switch-over, which stays refused (closed_loop cannot run it)."""
+    lo, hi = _bounds(st, kind, name)
+    r = _few_runs(kind)
+    S, Hh = r.seg.To.shape
+    for value in (lo, hi):
+        p = {**_thermal(st, kind), name: value}
+        if kind == "mixed" and control.switch_over(kind, p) is None:
+            assert name == "d" and value == 0.0
+            with pytest.raises(ValueError, match="switch-over"):
+                _sim(st, p, kind, TRUE_PI, "pi", r, Timeline.constant(S, Hh))
+            continue
+        res = _sim(st, p, kind, TRUE_PI, "pi", r, Timeline.constant(S, Hh, sp_delta=-1.0, u_scale=0.5))
+        T_cl, u_cl = control.closed_loop(st, p, kind, TRUE_PI, r, sp_delta=-1.0, u_scale=0.5)
+        _same(res.T, T_cl)
+        _same(res.u, u_cl)
+
+
+@pytest.mark.parametrize("kind,accepted,refused", [
+    ("heating", (0.0, 0.6, 3.0), (-0.6, -1e-12, 3.0000001)),
+    ("cooling", (-3.0, -0.6, 0.0), (0.6, 1e-12, -3.0000001)),
+    ("mixed", (-3.0, -0.6, 0.0, 0.6, 3.0), (-3.0000001, 3.0000001)),
+])
+def test_e_valve_coefficient_c_bounds_follow_the_valve_kind(kind, accepted, refused):
+    """rc.bounds: c in [0, 3] for a heating valve, [-3, 0] for a cooling valve, [-3, 3] for a mixed one."""
+    r = _few_runs(kind)
+    tl = Timeline.constant(*r.seg.To.shape)
+    for c in accepted:
+        _sim("1r1c", {**_thermal("1r1c", kind), "c": c}, kind, TRUE_PI, "pi", r, tl)
+    for c in refused:
+        with pytest.raises(ValueError, match="out of bounds"):
+            _sim("1r1c", {**_thermal("1r1c", kind), "c": c}, kind, TRUE_PI, "pi", r, tl)
+
+
+@pytest.mark.parametrize("st,kind,name", [c for c in BOUND_CASES if c[1] == "mixed" or c[2] != "d"])
+def test_e_thermal_bounds_agree_with_bundle_validation(st, kind, name):
+    """Accept/refuse on and around each bound as bundle_validation._thermal_params does. Excluded: d on a
+    single-mode valve, which the bundle also fixes at 0.0 as unfitted (rc.free_names), a rule outside
+    this bounds check."""
+    from twin import bundle_validation as bv                         # test-side cross-check only
+    lo, hi = _bounds(st, kind, name)
+    for value in (lo, hi, float(np.nextafter(lo, -np.inf)), float(np.nextafter(hi, np.inf))):
+        p = {**_thermal(st, kind), name: value}
+        try:
+            bv._thermal_params(p, st, kind)
+            bundle_ok = True
+        except bv._Invalid:
+            bundle_ok = False
+        try:
+            stl._check_thermal(st, p, kind)
+            ours_ok = True
+        except ValueError as e:
+            ours_ok = "switch-over" in str(e)                         # bounds passed; mixed d = 0 refused later
+        assert ours_ok == bundle_ok, (value, bundle_ok)
 
 
 def test_e_non_timeline_and_bad_runs_are_refused():
