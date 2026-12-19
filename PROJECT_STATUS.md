@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-09
+Last updated: 2026-12-20
 
 ## Done
 
@@ -156,7 +156,7 @@ Read-only review using training and validation data only. No model, result, migr
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) merged in PR #9; stage 2 paused for model remediation `m2.2` (R0 documentation and R1 evaluation framework done; R2 not adopted; R3 closure gate: DFAB B passed CV and validation confirmation, code-reviewed and merged in PR #13, separate 13.12 review not yet held, adoption undecided; stage 2a, the execution-safety foundation only, authorized 2026-12-14, not started)** (see below)), then optimisation.
+4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) merged in PR #9; stage 2 paused for model remediation `m2.2` (R0 documentation and R1 evaluation framework done; R2 not adopted; R3 closure gate: DFAB B passed CV and validation confirmation, code-reviewed and merged in PR #13, separate 13.12 review not yet held, adoption undecided; stage 2a, the execution-safety foundation only, authorized 2026-12-14, merged in PRs #16–#22 and audited 2026-12-20; the production manifest is empty, so it approves no real model)** (see below)), then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
@@ -176,7 +176,26 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
   - Tests: 12 new (63 S4).
   - Finding for stage 3: training has closed-valve runs of 9–18 days, so the approved 6-h HVAC_OFF rule will be
     rechecked against closed valves under demand; any change goes up for approval.
-- **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13): 2a execution-safety foundation only (execution-time pairing revalidation, model identity and protocol checks, artefact hash pinning and verification, protection against model or pairing changes between validation and execution, the execution-guard design, and safety tests on synthetic fixtures only; no CLI command, HTTP route, contract change or `twin.scenario*` rows; authorized 2026-12-14, research doc 13.13, not started; decisions D3 (an in-code approved-model manifest, kept empty in stage 2a) and D7 (no migration in stage 2a; shared row locks and in-memory pins) approved 2026-12-15, research doc 13.13 part 9; D2 and D4–D12 still unapproved); 2 timeline simulation (equal to the milestone-2 closed loop
+- **Stage 2a — execution-safety foundation** (authorized 2026-12-14; D3 and D7 approved 2026-12-15; merged
+  into main in PRs #16–#22, last merge `a0f7528`; final audit 2026-12-20, research doc 13.13 part 10):
+  - New modules in `twin/`: `manifest.py` (empty approved-model manifest; allowlist `m2`, `m2.1`),
+    `verified_loader.py` (manifest first, one read, SHA-256 against the manifest, same bytes deserialized),
+    `bundle_validation.py` (strict checks, sealed immutable views), and `execution_guard.py`
+    (`_compatible`, a pure compatibility check; `run_guarded`, which runs an unlocked preflight, loads
+    artefacts with no connection open, then rechecks under `FOR SHARE` locks on pairing, thermal
+    `ml.model`, `twin.twin_model` and control `ml.model` with a 3 s lock timeout before calling `fn`; it
+    always rolls back, and a connection lost during `fn` fails closed).
+  - Not changed: existing files, the registry, migrations (V11 is still the latest), contracts, routes, CLI
+    and `twin.scenario*` rows. `run_guarded` is called only from tests.
+  - Tests: 6 new files, synthetic fixtures only. Digital-twin suite on `a0f7528`: 1,172 passed (focused:
+    manifest and loader 194, bundle validation 569, guard unit 229, guard on PostgreSQL 41); macOS arm64,
+    Python 3.12.13, Testcontainers PostgreSQL 16.16. Linux not tested.
+  - Status: complete as a safety foundation, **not approved for any real model**: the production manifest is
+    empty, so every real pairing is refused until entries are added through a separately reviewed change
+    with explicit owner approval. Open limitations (pickle trust boundary, in-memory pins only, `fn` is
+    trusted code, writer delay under overlapping runs, no Linux or real-artefact run) are listed in research
+    doc 13.13 part 10.
+- **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13; stage 2a, above, is the only authorized part; D2 and D4–D12 still unapproved): 2 timeline simulation (equal to the milestone-2 closed loop
   for constant timelines); 3 inputs and validity checks; 4 results (energy, peak, stored heat); 5 S2 comfort
   client, orchestrator, input hash and `scenario-verify`; 6 real-data runs on training/validation dates and docs;
   then full regression and PR.
@@ -189,5 +208,5 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
 - Carbon: Electricity Maps free CSVs were discontinued (Mar 2026); using the UNIGE typical-year hourly Swiss CO2 file in `data/raw/carbon/` instead. Optional: apply for Electricity Maps academic access for dated hourly series.
 - Confirm licences for NEST raw data and ROBOD.
 - Claude API key for the agentic-ai service (needed from S5 onward).
-- Git: GitHub repository `junaidzakee/buildingmind` (remote `origin`); S1, S2 and S3 merged into `main` through PRs #1–#3 (status record PR #4); S4 milestone 1 merged through PR #5 (status record PR #6, folded into PR #7); S4 milestone 2 merged through PR #7; milestone 2.1 merged through PR #8. No CI is configured; checks are run locally.
+- Git: GitHub repository `junaidzakee/buildingmind` (remote `origin`); S1, S2 and S3 merged into `main` through PRs #1–#3 (status record PR #4); S4 milestone 1 merged through PR #5 (status record PR #6, folded into PR #7); S4 milestone 2 merged through PR #7; milestone 2.1 merged through PR #8; M3 stage 1 through PR #9; remediation R0–R3 through PRs #10–#13; M3 stage 2a authorization and decisions through PRs #14–#15 and its code through PRs #16–#22. No CI is configured; checks are run locally.
 - End-to-end smoke test: when the ingestion worker is running it can claim the smoke test's ingestion job (which fails by design on a missing file) before the "job is QUEUED" check, failing that check and the following 409 check. Not a backend defect; the test should tolerate a claimed job.

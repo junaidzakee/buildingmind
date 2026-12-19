@@ -1859,7 +1859,7 @@ decisions authorize nothing beyond stage 2a. D2 and D4–D12 remain unapproved, 
   unchanged. No trigger is added to the shared `ml.model` table.
 - Scenario persistence is not implemented in stage 2a (part 5).
 
-*Planned stage 2a safeguards (recommended design; not implemented).*
+*Planned stage 2a safeguards (recommended design, written before implementation; implemented with the differences recorded in part 10).*
 - In one transaction, lock the pairing row and both of its `ml.model` rows with `SELECT … FOR SHARE`.
 - Check that the pairing is still ACTIVE and matches the expected identity (pairing id, building,
   both model ids, protocol).
@@ -1891,3 +1891,98 @@ decisions authorize nothing beyond stage 2a. D2 and D4–D12 remain unapproved, 
 - A minimal V12 migration may be reconsidered only when persistent scenario storage is separately
   authorized.
 - Real manifest entries (above).
+
+**10. Stage 2a as implemented and final audit (2026-12-20).** Stage 2a is implemented and merged into
+`main` (merge commit `a0f7528`). This part records what was built, how it was tested and what stays
+open. It approves nothing: parts 1–9 are unchanged, the stage 2 pause of 13.8 is unchanged, and D2 and
+D4–D12 remain unapproved.
+
+*Merged work (all new files; no existing file changed).*
+
+| Step | Module (`ml-services/digital-twin/twin/`) | PR |
+|---|---|---|
+| M2a.1 approved-model manifest (D3) | `manifest.py` | #16 |
+| M2a.2 verified artefact loader | `verified_loader.py` | #17 |
+| M2a.3 strict bundle validation | `bundle_validation.py` | #18, #19 (thermal identity fix) |
+| M2a.4a pure compatibility check | `execution_guard.py` (`_compatible`) | #20 |
+| M2a.4b database-backed guarded execution | `execution_guard.py` (`run_guarded`) | #21 |
+| M2a.4c concurrency and regression closure | `execution_guard.py`, tests | #22 |
+
+*As implemented.*
+- `manifest.APPROVED_SCENARIO_MODELS` is an empty, read-only mapping of frozen entries. The control
+  protocol allowlist is `("m2", "m2.1")`, equal to the pairing allowlist; `m2.2` is refused.
+- `load_verified` looks the model up in the manifest before touching any file. It reads the artefact
+  once, checks its SHA-256 against the manifest, and deserializes those same in-memory bytes.
+- `validate_bundle` checks the bundle against its manifest entry (kind, building, version, protocol,
+  exact key sets, value ranges). It refuses research flags and unknown protocols, and returns
+  immutable, sealed views; the deserialized dicts are not passed on.
+- `_compatible` checks a pairing snapshot against the two views. It is pure: no database, file or
+  manifest access.
+- `run_guarded(pairing_id, fn)` works in three phases, where part 9 planned a single locked
+  transaction:
+  1. A read-only preflight, without locks, checks the pairing row, the manifest entries, both
+     `ml.model` rows and the thermal `twin.twin_model` row.
+  2. Both artefacts are loaded and validated, and compatibility is checked, with no database
+     connection open.
+  3. A new transaction sets `lock_timeout` to 3 s. It takes `FOR SHARE` locks on four rows in a fixed
+     order: pairing, thermal `ml.model`, thermal `twin.twin_model`, control `ml.model`. This order is
+     consistent with the evaluation path, which locks `ml.model` before it updates `twin.twin_model`.
+     It re-reads the rows and refuses any change since the preflight, rechecks the manifest and
+     compatibility, and then calls `fn` with only the sealed `CompatiblePairing`, while the locks are
+     held.
+
+  The transaction is always rolled back and closed, and nothing is committed. If the connection is
+  lost while `fn` runs, its result is discarded (fail closed).
+- Refusals are generic. Verification failures raise `MODEL_NOT_READY`; database failures raise
+  `DEPENDENCY_UNAVAILABLE`. The logs carry fixed reason codes only, with no ids, paths, digests, SQL or
+  database error text.
+- `run_guarded` has no caller outside the tests. No CLI command, HTTP route, contract, migration (V11
+  is still the latest), trigger, grant or `twin.scenario*` row was added, and `bm_common/registry.py`
+  is unchanged.
+
+*Tests.* Six new test files, all on synthetic fixtures. The tests exercise the PostgreSQL behaviour,
+including locks, lock order, timeouts, concurrent writers, changes between the phases and lost
+connections, in a disposable Testcontainers database (`postgres:16.16-alpine`). On `a0f7528` the
+digital-twin suite gave 1,172 passed and 0 failed (macOS arm64, Python 3.12.13). The focused results
+were:
+- manifest and loader: 194 passed;
+- bundle validation: 569 passed;
+- compatibility and guard (unit): 229 passed;
+- guard on PostgreSQL: 41 passed.
+
+Linux has not been tested. These are software safety tests; they say nothing about model accuracy or
+intervention effects.
+
+*Status.* Stage 2a is complete as an execution-safety foundation: implemented, merged, reviewed and
+tested. It is **not** approved for use with any real model. The production manifest is empty, so
+`run_guarded` refuses every real pairing until entries are added through a separately reviewed change
+with explicit owner approval.
+
+*Scientific boundaries (unchanged).* Stage 2a runs no scenario and produces no result, so:
+- there is still no intervention ground truth;
+- historical prediction accuracy is not validated intervention accuracy;
+- what-if results remain extrapolations;
+- R2 is not adopted;
+- the R3 valve-dynamics relaxation is deferred;
+- the R3 closure gate is not adopted and is not a production controller;
+- `m2.2` is not approved.
+
+*Limitations that remain.*
+- A matching hash proves byte identity with the manifest. It does not make pickle/joblib
+  deserialization safe.
+- Pins are in memory for one call and are not durable. Nothing is persisted.
+- `fn` is trusted code in the same process. The guard is not a sandbox: sealing prevents accidental
+  construction, not deliberate tampering, and `fn` could open its own connection.
+- A lost connection is detected after `fn` returns. Its result is discarded, but any external side
+  effect `fn` had made would not be undone; no stage 2a caller has one.
+- Shared locks do not queue behind a waiting writer. Overlapping guarded runs can keep a retirement,
+  model change or evaluation waiting until no `fn` holds the rows.
+- The locks cover only the four rows. Artefact files are not locked; `fn` uses only the verified
+  in-memory views.
+- A writer that locks these rows in another order could deadlock with the guard. PostgreSQL would
+  abort one side, and the guard fails closed; only the evaluation and retirement paths are tested.
+- A server-side session timeout during a long `fn` makes the call fail.
+- `MAX_ARTEFACT_BYTES` (512 MiB) is provisional. The guard has not been run against real artefacts
+  (part 4) or on Linux.
+- V10/V11 act only on pairing writes; later `ml.model` changes are caught only by the guard's checks
+  at run time.
