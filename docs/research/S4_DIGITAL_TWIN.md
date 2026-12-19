@@ -1111,6 +1111,11 @@ validity rules depend on them.
 *Addendum 2026-12-14 (13.13):* stage 2a, the execution-safety foundation only, is authorized. Every
 other part of stage 2 still waits as stated above.
 
+*Addendum 2026-12-20 (13.14):* stage 2b-α is authorized: synthetic-only engineering and testing of
+stage 2b.1–2b.4 (timeline simulator, request and validity checks, historical input builder and split
+policy, energy and peak KPIs). Each submilestone needs its own plan and owner approval. Real-building
+scenario execution, and every other part of stage 2, still wait as stated above.
+
 **Open decisions:**
 1. Allow SolAce energy from its own meters (R5).
 2. Replace decision 9 (the 6-h HVAC_OFF rule) with R6.
@@ -1986,3 +1991,71 @@ with explicit owner approval.
   (part 4) or on Linux.
 - V10/V11 act only on pairing writes; later `ml.model` changes are caught only by the guard's checks
   at run time.
+
+### 13.14 Amendment 6: M3 stage 2b-α authorization, synthetic-only engine engineering (2026-12-20)
+
+This amendment records a decision by the project owner (decision D1, option B, of the stage 2b planning
+review, 2026-12-20). It changes 13.8 and 13.13 part 5 in one respect only: it adds a second narrow
+exception to the stage 2 pause (see the 13.8 addendum). All research definitions, thresholds,
+protocols, results and scientific conclusions in 13.1–13.13 are unchanged.
+
+**1. Why the pause still stands.** R3, R4 and R6 are not settled (13.13 part 1; the separate 13.12
+review has not taken place). The condition of 13.8 is therefore still not met, and real-building
+scenario execution stays paused.
+
+**2. Authorized: stage 2b-α, synthetic-only engineering and testing of:**
+- **2b.1** a pure timeline simulator;
+- **2b.2** request parsing, scope and validity checks;
+- **2b.3** a historical input builder and split-policy implementation;
+- **2b.4** energy and peak KPI calculations.
+
+This is development and testing on synthetic fixtures in isolated, disposable test databases, as in
+13.13 part 8. Synthetic fixtures may define training, validation and test windows of synthetic data,
+so that the split policy can be tested. No real building data of any split are read.
+
+**3. Each submilestone needs separate approval.** Before any of 2b.1–2b.4 is implemented, its own
+implementation plan is reviewed and explicitly approved by the project owner, and each is code-reviewed
+before it is merged. Authorization of one submilestone does not authorize the next.
+
+**4. Design decisions are not resolved by this amendment.** The decisions each submilestone depends
+on stay unapproved until the owner approves them with that submilestone's plan. They include:
+- D4: permitted dates and test-year exclusion;
+- D5: SET_SETPOINT and HVAC_REDUCE semantics;
+- D6: weather override;
+- D9: the 6-h HVAC_OFF rule versus R6;
+- D12: backends other than DATA_DRIVEN;
+- further engineering choices raised in the stage 2b planning review: handling of overlapping or
+  out-of-horizon actions, request and input hashing, and how the simulator relates to
+  `control.closed_loop`.
+
+D2, D3 (real entries), D7 (stage 2b persistence), D8, D10 and D11 also stay unapproved.
+
+**5. Not authorized; still paused under 13.8.**
+- Real-building scenario execution, and any scenario run against real pairings, real model records or
+  stored real artefacts.
+- Production manifest entries, and execution of any real model.
+- Protocol changes: the allow-list stays `m2`, `m2.1`; `m2.2` and the R3 closure gate stay
+  research-only.
+- Database migrations or schema changes, and scenario persistence (no `twin.scenario*` rows).
+- S2 comfort integration and comfort KPIs.
+- Stored-heat calculation.
+- Orchestration, the CLI, HTTP routes, batch and contract changes (stage 2b.5, M4).
+- S5 agentic AI and optimisation; frontend work.
+- Training, refitting or test-scoring any model, and any experiment.
+- Any claim of a validated intervention effect.
+
+**6. Unchanged.**
+- Stage 2a decisions D3 and D7 (13.13 part 9) and the stage 2a implementation and audit record
+  (13.13 part 10). The production manifest stays empty.
+- The execution guard stays callable only from tests; 2b.1–2b.4 do not need it, because they run no
+  model end to end.
+- Frozen modules (M1, M2, M2.1, pairing, training, evaluation, the registry) are not changed without
+  separate authorization.
+- All scientific restrictions:
+  - there is no intervention ground truth;
+  - historical prediction accuracy is not intervention accuracy;
+  - what-if outputs are extrapolations;
+  - R2 is not adopted, and the R3 relaxation is deferred;
+  - the R3 closure gate is not adopted;
+  - `m2.2` is not approved;
+  - scenarios are historical replay only, never forecasts.
