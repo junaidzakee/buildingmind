@@ -417,6 +417,92 @@ def test_control_refusals(caplog, name, mutate, reason):
     refused(caplog, control_art(bundle, "m2.1"), reason)
 
 
+# spec.thermal_model_id (control_training.spec): the request's config.thermal_model_id exactly as given, or
+# None when training used the building's ACTIVE thermal model; the same for m2 and m2.1. The bundle-level
+# thermal_model_id is the resolved row's canonical id (control_training.train).
+CONTROL_FORMATS = [("m2", True), ("m2", False), ("m2.1", False)]
+FORMAT_IDS = ["m2_legacy", "m2", "m2.1"]
+OTHER_THERMAL_ID = "9999eeee-8888-4777-a666-5555dddd4444"         # synthetic uuid, not THERMAL_ID
+
+
+class _IdStr(str):
+    """A str subclass (module level, so the bundle can be pickled for the unchanged-bundle check)."""
+
+
+@pytest.mark.parametrize("protocol,legacy", CONTROL_FORMATS, ids=FORMAT_IDS)
+@pytest.mark.parametrize("requested", [
+    None,                                                  # training used the building's ACTIVE thermal model
+    THERMAL_ID,                                            # canonical, as the test fixtures and CLI pass it
+    THERMAL_ID.upper(),                                    # other spellings registry.get resolves to the same row
+    "{" + THERMAL_ID + "}",
+    THERMAL_ID.replace("-", ""),
+], ids=["none", "canonical", "upper", "braces", "no_hyphens"])
+def test_spec_thermal_model_id_naming_the_bundle_thermal_model_is_accepted(caplog, protocol, legacy, requested):
+    bundle = control_bundle(protocol, legacy=legacy)
+    bundle["spec"]["thermal_model_id"] = requested
+    view = accepted(control_art(bundle, protocol), caplog)
+    assert view.thermal_model_id == THERMAL_ID            # the bundle-level id; the spec value is never exposed
+    assert {f.name for f in dataclasses.fields(ControlView)} == {
+        "model", "sha256", "size", "protocol", "thermal_model_id", "thermal_version", "zones", "skipped", "power",
+        "_seal"}
+
+
+@pytest.mark.parametrize("protocol,legacy", CONTROL_FORMATS, ids=FORMAT_IDS)
+@pytest.mark.parametrize("requested", [
+    OTHER_THERMAL_ID,                                      # another thermal model
+    OTHER_THERMAL_ID.upper(),
+    THERMAL_ID[:-1] + ("d" if THERMAL_ID[-1] != "d" else "e"),   # one hex digit off
+    "",                                                    # control_training.spec refuses an empty id
+    "not-a-uuid",
+    THERMAL_ID + "0",                                      # too long
+    THERMAL_ID[:-1],                                       # too short
+], ids=["other", "other_upper", "one_digit_off", "empty", "not_uuid", "too_long", "too_short"])
+def test_spec_thermal_model_id_naming_another_model_is_refused(caplog, protocol, legacy, requested):
+    bundle = control_bundle(protocol, legacy=legacy)
+    bundle["spec"]["thermal_model_id"] = requested
+    err = refused(caplog, control_art(bundle, protocol), "bundle_identity")
+    text = f"{err.detail} {err.args} {caplog.text}"
+    assert not requested or requested not in text and requested.lower() not in text
+
+
+@pytest.mark.parametrize("protocol,legacy", CONTROL_FORMATS, ids=FORMAT_IDS)
+def test_spec_thermal_model_id_mismatch_is_refused_even_with_a_matching_manifest(caplog, protocol, legacy):
+    """The bundle-level id names THERMAL_ID, the request named another model: no field the manifest
+    controls can make that consistent."""
+    bundle = control_bundle(protocol, legacy=legacy)
+    bundle["spec"]["thermal_model_id"] = OTHER_THERMAL_ID
+    for over in ({}, {"model_id": THERMAL_ID}, {"model_id": OTHER_THERMAL_ID}):
+        refused(caplog, control_art(bundle, protocol, **over), "bundle_identity")
+
+
+@pytest.mark.parametrize("protocol,legacy", CONTROL_FORMATS, ids=FORMAT_IDS)
+@pytest.mark.parametrize("requested", [7, 1.0, True, b"x", [THERMAL_ID], uuid.UUID(THERMAL_ID),
+                                       _IdStr(THERMAL_ID)],
+                         ids=["int", "float", "bool", "bytes", "list", "uuid_object", "str_subclass"])
+def test_spec_thermal_model_id_must_be_an_exact_str_or_none(caplog, protocol, legacy, requested):
+    bundle = control_bundle(protocol, legacy=legacy)
+    bundle["spec"]["thermal_model_id"] = requested
+    refused(caplog, control_art(bundle, protocol), "bad_type")
+
+
+@pytest.mark.parametrize("protocol,legacy", CONTROL_FORMATS, ids=FORMAT_IDS)
+def test_spec_thermal_model_id_key_is_required(caplog, protocol, legacy):
+    """Every producer writes the key (None when not given); a missing key is a schema error."""
+    bundle = control_bundle(protocol, legacy=legacy)
+    del bundle["spec"]["thermal_model_id"]
+    refused(caplog, control_art(bundle, protocol), "bundle_keys")
+
+
+def test_spec_thermal_model_id_is_checked_after_the_bundle_level_id(caplog):
+    """A malformed bundle-level id is refused as such, whatever the spec says."""
+    bundle = control_bundle("m2.1")
+    bundle["spec"]["thermal_model_id"] = THERMAL_ID
+    bundle["thermal_model_id"] = THERMAL_ID.upper()
+    refused(caplog, control_art(bundle, "m2.1"), "bundle_identity")
+    bundle["thermal_model_id"] = None
+    refused(caplog, control_art(bundle, "m2.1"), "bad_type")
+
+
 def test_legacy_m2_bundle_is_refused_for_an_m21_entry(caplog):
     refused(caplog, control_art(control_bundle("m2", legacy=True), "m2.1"), "bundle_protocol")
 
