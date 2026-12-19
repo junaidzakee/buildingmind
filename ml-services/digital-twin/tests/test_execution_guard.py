@@ -733,7 +733,7 @@ def guard_refused(fake: FakeDb, fn: Called, reason: str, pairing: str = PAIRING_
     DEPENDENCY_UNAVAILABLE for database reasons), logs only that fixed code, never calls fn, and leaves
     every connection rolled back and closed, never committed."""
     assert reason in eg.GUARD_REASONS
-    code = "DEPENDENCY_UNAVAILABLE" if reason in ("config_error", "db_connect", "db_error") else "MODEL_NOT_READY"
+    code = "DEPENDENCY_UNAVAILABLE" if reason in eg._DB_REASONS else "MODEL_NOT_READY"
     fake.caplog.clear()
     with pytest.raises(ApiError) as exc:
         run_guarded(pairing, fn)
@@ -807,7 +807,7 @@ def test_fn_runs_inside_the_open_locked_transaction(guard):
 
     assert run_guarded(PAIRING_ID, fn) == "ok"
     assert seen == [(False, [], True)]                                     # not yet rolled back or closed
-    assert guard.calls(1) == ["rollback", "close"]
+    assert guard.calls(1) == ["rollback", "rollback", "close"]              # checked rollback, then cleanup
 
 
 def test_callback_exception_propagates_unchanged_after_rollback(guard):
@@ -828,9 +828,19 @@ def test_callback_errors_are_never_converted(guard, error):
     assert_cleaned(guard)
 
 
-def test_a_failed_rollback_still_closes_and_keeps_the_result(guard):
-    guard.rollback_error = psycopg.OperationalError("connection lost")
-    assert run_guarded(PAIRING_ID, Called("kept")) == "kept"
+def test_a_failed_rollback_after_fn_discards_the_result(guard):
+    """M2a.4c: a rollback failure after fn means the connection (and with it the locks) may have been lost
+    while fn ran; fn's result is discarded and the run fails closed as DEPENDENCY_UNAVAILABLE."""
+    guard.rollback_error = psycopg.OperationalError(f"server closed the connection {PAIRING_ID}")
+    fn = Called("discarded")
+    with pytest.raises(ApiError) as exc:
+        run_guarded(PAIRING_ID, fn)
+    err = exc.value
+    assert (err.code, err.detail, err.errors, err.extra) == ("DEPENDENCY_UNAVAILABLE", eg.DB_DETAIL, [], {})
+    assert err.__cause__ is None and err.__context__ is None and PAIRING_ID not in f"{err!r} {err}"
+    assert len(fn.calls) == 1
+    messages = [r.getMessage() for r in guard.caplog.records if r.name == eg.__name__]
+    assert "execution guard refused: connection_lost" in messages          # cleanup's own warning follows
     for conn in guard.conns:
         assert conn.closed and "commit" not in guard.calls(conn.number)
 
