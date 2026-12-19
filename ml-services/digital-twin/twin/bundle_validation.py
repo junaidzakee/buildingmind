@@ -14,7 +14,9 @@ research-only controller flags closure_gate and meter_mode, and m2.1-only featur
 Identity comes from the manifest entry, never from the bundle: the bundle's kind, version, building and
 (for control models) effective protocol must equal the entry's. Cross-model checks (the control model's
 thermal_model_id and thermal_version against its paired thermal model, zone compatibility) belong to
-M2a.4; here they are checked for format only.
+M2a.4; here they are checked for format only. Within the bundle, spec.thermal_model_id (the training
+request's thermal model id, or None when training used the building's ACTIVE thermal model) must name
+the same UUID as the bundle's thermal_model_id.
 
 Schema. Exact key sets at the top level, in spec, power, each power fit, params, controller and lag.
 Zone records may carry further diagnostic keys, which are ignored. Every value the view uses must have
@@ -445,9 +447,12 @@ def _control(artefact: VerifiedArtefact) -> ControlView:
         raise _Invalid("bundle_protocol")
     _keys(spec, expected_spec, "bundle_keys")
     structures = _spec_common(spec, model, "pi", control.STRUCTURES)
-    if spec["thermal_model_id"] is not None:
-        _str(spec["thermal_model_id"])
+    requested_thermal = spec["thermal_model_id"]
+    if requested_thermal is not None:
+        _str(requested_thermal)
     thermal_model_id = _canonical_uuid(bundle["thermal_model_id"])
+    if requested_thermal is not None:
+        _same_thermal(requested_thermal, thermal_model_id)
     thermal_version = _str(bundle["thermal_version"])
     if not manifest._VERSION["thermal"].fullmatch(thermal_version):      # training.model_version format
         raise _Invalid("bundle_identity")
@@ -459,6 +464,23 @@ def _control(artefact: VerifiedArtefact) -> ControlView:
     return ControlView(model=model, sha256=artefact.sha256, size=artefact.size, protocol=protocol,
                        thermal_model_id=thermal_model_id, thermal_version=thermal_version, zones=_frozen(out),
                        skipped=_skipped_view(skipped), power=power, _seal=_SEAL)
+
+
+def _same_thermal(requested: str, thermal_model_id: str) -> None:
+    """spec.thermal_model_id must name the thermal model the bundle was fitted against.
+
+    control_training.spec stores the request's config.thermal_model_id exactly as given (any non-empty
+    string), or None when training used the building's ACTIVE thermal model; this is the same for m2 and
+    m2.1. A given id is resolved through registry.get (uuid.UUID, then PostgreSQL's uuid input), and the
+    bundle-level thermal_model_id is the resolved row's canonical id (control_training.train). So a
+    legitimate request id may be spelled differently (upper case, braces, no hyphens) but always names
+    the same UUID: it is compared as a UUID, never rewritten or exposed. Anything else is refused."""
+    try:
+        same = str(uuid.UUID(requested)) == thermal_model_id
+    except ValueError:
+        raise _Invalid("bundle_identity") from None
+    if not same:
+        raise _Invalid("bundle_identity")
 
 
 def _control_zone(record: object, structures: tuple[str, ...], protocol: str) -> ControlZone:
