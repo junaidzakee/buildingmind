@@ -31,8 +31,10 @@ sorted by field and message:
      SCHEDULE_SHIFT is not given value rules here: it is refused as a capability (scenario_actions).
    * An empty action list is allowed (the baseline-only scenario).
 
-Normalization: the start in UTC, the step count, and the actions as a tuple sorted by (zone, start,
-type, duration, value), so the same request in any action or key order gives the same object. Field
+Normalization: the start in UTC, the step count, numeric values as floats with signed zero folded to
++0.0 (so -0.0 and 0.0 are one value, in the sort key and in the result), and the actions as a tuple
+sorted by (zone, start, type, duration, value), so the same request in any action or key order gives
+the same object. Field
 errors name the action by its position in the request as given. Error messages carry no request values.
 The input mapping is never modified. Pure: no database, file, network or model access.
 """
@@ -65,8 +67,13 @@ _SEAL = object()
 
 
 def _sealed(obj: object) -> None:
-    """Only parse_request holds the seal; it is cleared once used, so dataclasses.replace (which passes
-    every field again) cannot build an unchecked copy."""
+    """Construction guard for Action and ScenarioRequest. Only parse_request passes the module's private
+    _SEAL object, and the seal is cleared once used, so ordinary direct construction and
+    dataclasses.replace (which passes every field again, including the cleared seal) are refused and
+    cannot build an unchecked object by accident. It is a correctness guard against misuse, not a
+    security boundary: code that deliberately reaches the private _SEAL (importing it from this module),
+    uses object.__setattr__ or other Python introspection can still bypass it. Callers are trusted
+    in-process code."""
     if obj._seal is not _SEAL:
         raise TypeError("scenario requests are built by scenario_request.parse_request only")
     object.__setattr__(obj, "_seal", None)
@@ -244,7 +251,7 @@ def _value(raw: Mapping, path: str, errors: list[dict[str, str]]) -> float | Non
     if not math.isfinite(x):
         errors.append(_error(path, "a finite number or null"))
         return None
-    return x
+    return x + 0.0                         # -0.0 + 0.0 is +0.0 (IEEE 754): one representation of zero
 
 
 def _backend(raw: Mapping, errors: list[dict[str, str]]) -> str | None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import math
 import random
 from datetime import datetime, timezone
 
@@ -289,3 +290,29 @@ def test_error_messages_carry_no_request_values():
     text = repr(_errors(raw)) + repr(_errors(_req(actions=[_act(action_type="SET_SETPOINT", value=31.4159)])))
     for leaked in ("secret", "1234", "2895", "31.4159", "private"):
         assert leaked not in text
+
+
+# ---------------------------------------------------------------- signed zero
+
+def _signs(r) -> list[tuple[str, str, float | None, str]]:
+    """The actions with each value's exact representation (== treats -0.0 and 0.0 as equal)."""
+    return [(a.zone_id, a.action_type, None if a.value is None else math.copysign(1.0, a.value), repr(a.value))
+            for a in r.actions]
+
+
+def test_signed_zero_values_normalize_to_positive_zero():
+    for kind in ("HVAC_REDUCE", "SCHEDULE_SHIFT"):
+        a = parse_request(_req(actions=[_act(action_type=kind, value=-0.0)])).actions[0]
+        assert a.value == 0.0 and math.copysign(1.0, a.value) == 1.0 and repr(a.value) == "0.0"
+
+
+def test_equivalent_requests_with_signed_zeros_in_reversed_order_normalize_identically():
+    """Regression: -0.0 and 0.0 used to tie in the sort key, so the (stable) sort kept the input order and
+    reversed requests gave differently represented action tuples."""
+    acts = [_act(action_type="SCHEDULE_SHIFT", value=-0.0), _act(action_type="SCHEDULE_SHIFT", value=0.0),
+            _act(zone_id="z-2", action_type="HVAC_REDUCE", value=-0.0),
+            _act(zone_id="z-3", action_type="HVAC_REDUCE", value=0.0)]
+    forward, backward = parse_request(_req(actions=acts)), parse_request(_req(actions=acts[::-1]))
+    assert forward == backward and repr(forward) == repr(backward)
+    assert _signs(forward) == _signs(backward)
+    assert all(s == 1.0 for _, _, s, _ in _signs(forward))

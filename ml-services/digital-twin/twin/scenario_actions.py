@@ -152,9 +152,16 @@ def assess_validity(request: ScenarioRequest) -> Validity:
 
 def zone_timeline(request: ScenarioRequest, zone_id: str, runs: int,
                   measured_setpoint: np.ndarray | None = None) -> Timeline:
-    """The zone's per-step what-if inputs for runs x request.steps steps. measured_setpoint (the runs'
-    setpoint, control.Runs.sp, [runs, steps], finite) is required when the zone has a SET_SETPOINT action
-    and is checked whenever it is given."""
+    """The zone's per-step what-if inputs for runs x request.steps steps.
+
+    measured_setpoint is the runs' measured setpoint (control.Runs.sp) for this zone. It is required when
+    the zone has a SET_SETPOINT action and is checked whenever it is given: a numpy floating array (at
+    most 64-bit) of exactly shape [runs, steps] (no broadcasting) with every value finite (_setpoint).
+    Alignment is the caller's responsibility and is not, and cannot be, verified here: that row i is run
+    i of the same control.Runs passed to simulate_timeline, that column k is step k of the request's
+    horizon (the run's start equal to request.start), and that the setpoint is this zone's. A NumPy
+    array's shape cannot prove any of these; a misaligned array of the right shape gives a wrong delta
+    without an error. The 2b.1 interface is unchanged and no data access is added to check it."""
     if type(request) is not ScenarioRequest:
         raise TypeError("request must come from scenario_request.parse_request")
     if type(zone_id) is not str:
@@ -228,6 +235,8 @@ def _zone(zone_id: str, raw: object) -> ZoneCapability | None:
 
 
 def _setpoint(value: object, runs: int, steps: int) -> np.ndarray:
+    """Type, dtype, exact shape [runs, steps] and finiteness only; a float64 copy. Temporal, run and zone
+    alignment are the caller's responsibility (see zone_timeline)."""
     if type(value) is not np.ndarray:
         raise TypeError("measured_setpoint must be a numpy.ndarray")
     if value.dtype.kind != "f" or value.dtype.itemsize > 8:

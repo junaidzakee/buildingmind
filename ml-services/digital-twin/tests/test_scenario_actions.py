@@ -250,6 +250,14 @@ def test_zone_without_actions_gets_the_baseline_timeline():
     assert sa.zone_timeline(r, "z-1", 0).shape == (0, 16)
 
 
+def test_reduce_to_negative_zero_gives_the_same_timeline_bytes_as_zero():
+    """Signed zero is normalized at parsing, so u_scale holds +0.0 (tobytes tells the two apart)."""
+    pos = sa.zone_timeline(_req([_act(kind="HVAC_REDUCE", value=0.0)]), "z-1", 1)
+    neg = sa.zone_timeline(_req([_act(kind="HVAC_REDUCE", value=-0.0)]), "z-1", 1)
+    _same(neg.u_scale, pos.u_scale)
+    assert not np.signbit(neg.u_scale).any()
+
+
 def test_adjacent_actions_stay_separate_windows():
     r = _req([_act(kind="HVAC_REDUCE", value=0.5, offset=0, duration=60), _act(kind="HVAC_OFF", offset=60, duration=60),
               _act(kind="HVAC_REDUCE", value=0.75, offset=120, duration=60)])
