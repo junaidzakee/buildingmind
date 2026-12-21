@@ -156,7 +156,7 @@ Read-only review using training and validation data only. No model, result, migr
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) merged in PR #9; stage 2 paused for model remediation `m2.2` (R0 documentation and R1 evaluation framework done; R2 not adopted; R3 closure gate: DFAB B passed CV and validation confirmation, code-reviewed and merged in PR #13, separate 13.12 review not yet held, adoption undecided; stage 2a, the execution-safety foundation only, authorized 2026-12-14, merged in PRs #16–#22 and audited 2026-12-20; the production manifest is empty, so it approves no real model; stage 2b-α (synthetic-only engine engineering, 2b.1–2b.4) authorized 2026-12-20: 2b.1 timeline simulator merged in PR #25, 2b.2 request parsing and validity checks merged in PR #27, 2b.3 and 2b.4 not started and not authorized to begin, each pending its own plan and approval)** (see below)), then optimisation.
+4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) merged in PR #9; stage 2 paused for model remediation `m2.2` (R0 documentation and R1 evaluation framework done; R2 not adopted; R3 closure gate: DFAB B passed CV and validation confirmation, code-reviewed and merged in PR #13, separate 13.12 review not yet held, adoption undecided; stage 2a, the execution-safety foundation only, authorized 2026-12-14, merged in PRs #16–#22 and audited 2026-12-20; the production manifest is empty, so it approves no real model; stage 2b-α (synthetic-only engine engineering, 2b.1–2b.4) authorized 2026-12-20: 2b.1 timeline simulator merged in PR #25, 2b.2 request parsing and validity checks merged in PR #27; 2026-12-21: 2b.3, 2b.4 and an in-memory 2b.5 orchestrator authorized (research doc 13.15), 2b.3 implemented and in review)** (see below)), then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
@@ -196,8 +196,9 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
     trusted code, writer delay under overlapping runs, no Linux or real-artefact run) are listed in research
     doc 13.13 part 10.
 - **Stage 2b-α — synthetic-only engine engineering** (authorized 2026-12-20, owner decision D1 option B;
-  research doc 13.14; in progress: 2b.1 and 2b.2 complete, 2b.3 and 2b.4 not started and not authorized to
-  begin):
+  research doc 13.14; extended 2026-12-21, research doc 13.15: the owner authorized 2b.3 with its decisions,
+  2b.4 and a synthetic-only, in-memory 2b.5 orchestrator; in progress: 2b.1 and 2b.2 complete, 2b.3
+  implemented and in review, not merged):
   - Authorized: synthetic-only engineering and testing of 2b.1 timeline simulator, 2b.2 request parsing,
     scope and validity checks, 2b.3 historical input builder and split policy, 2b.4 energy and peak KPIs.
   - Each submilestone needs its own implementation plan and explicit owner approval before implementation,
@@ -207,6 +208,10 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
     protocol changes, migrations, persistence, S2 comfort integration, stored-heat calculation,
     orchestration and CLI (2b.5), real-data runs (2b.6), M4 and S5.
   - Stage 2a decisions, the empty manifest and all scientific restrictions are unchanged.
+  - 2026-12-21 (research doc 13.15): 2b.3, 2b.4 and an in-memory 2b.5 orchestrator are authorized for
+    synthetic-only engineering. Still not authorized: real-building scenario execution and 2b.6, production
+    manifest entries, allowlist changes, migrations and persistence, S2 comfort, stored heat, D14 hashing,
+    D-ENV, D9, HTTP routes and contract changes (M4), S5.
   - **2b.1 timeline simulator — complete** (plan approved 2026-12-20; merged in PR #25, merge `9b1ac82`,
     2026-12-19 21:10 UTC):
     - New `twin/scenario_timeline.py`: an immutable, validated `Timeline` (per-step setpoint shift, valve
@@ -267,7 +272,21 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
     - Not changed: frozen modules, the 2b.1 simulator, Stage 2a modules, contracts, migrations (V11 is still
       the latest), the empty manifest and the `m2`/`m2.1` allowlists. Software correctness only: no
       evidence of intervention accuracy or energy savings, and no real-building or real-model run.
-- **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13; stage 2a, above, is closed and stage 2b-α, above, is the only other authorized part; D2, D4 and D8–D11 still unapproved, D3 and D7 approved for stage 2a only, and D5, D6 and D12 approved for 2b.2's synthetic scope only; the 2b submilestones 2b.1–2b.6 regroup the stages below as a plan of future work and authorize nothing by themselves: the stage 2b-α authorization covers only 2b.1–2b.4, each submilestone still needs its own implementation plan and explicit owner approval, 2b.1 and 2b.2 are complete, 2b.3 and 2b.4 are not started and not authorized to begin, and 2b.5 and 2b.6 are not authorized): 2 timeline simulation (equal to the milestone-2 closed loop
+  - **2b.3 historical input builder and split policy — implemented, in review, not merged** (plan revision 5;
+    owner decisions of 2026-12-21: D4 option A, D-2b3-2 to D-2b3-13 as recommended, T2, D-2b3-11 not
+    approved; research doc 13.15 parts 2 and 5; branch `feat/twin-m3-stage2b3-inputs`):
+    - New `twin/scenario_split.py` (pure split policy: parsing, normalized-instant consistency, read window,
+      rules M and X, option A) and `twin/scenario_inputs.py` (metadata, split consistency and policy before
+      the single bounded observation query; T2 structural target in memory; frozen run construction; exactly
+      one run per zone or the whole request refused; fixed problem payloads; read-only output with
+      provenance and the conservative `order_sensitive_aggregation` warning; no `hvac_power`, no outcome).
+    - Tests: `tests/test_scenario_split.py` (74) and `tests/test_scenario_inputs.py` (104), synthetic only.
+      2b.3 tests 178 passed; full digital-twin suite 2,457 passed, 2 skipped (existing platform case),
+      0 failed; macOS arm64, Python 3.12.13. Linux not tested. Mutation checks: 36 of 41 caught; the five
+      not caught are masked by another invariant or unreachable (research doc 13.15 part 5).
+    - Not changed: the twelve frozen modules, contracts, migrations (V11 latest), the empty manifest and the
+      `m2`/`m2.1` allowlists. Software correctness only: no evidence of intervention accuracy or savings.
+- **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13; stage 2a, above, is closed and stage 2b-α, above, is the only other authorized part; D2, D4 and D8–D11 still unapproved, D3 and D7 approved for stage 2a only, and D5, D6 and D12 approved for 2b.2's synthetic scope only; the 2b submilestones 2b.1–2b.6 regroup the stages below as a plan of future work and authorize nothing by themselves: the stage 2b-α authorization covers 2b.1–2b.4 and, since 2026-12-21 (research doc 13.15), an in-memory, synthetic-only 2b.5 orchestrator; 2b.1 and 2b.2 are complete, 2b.3 is implemented and in review, and 2b.6 (real-data runs) is not authorized): 2 timeline simulation (equal to the milestone-2 closed loop
   for constant timelines); 3 inputs and validity checks; 4 results (energy, peak, stored heat); 5 S2 comfort
   client, orchestrator, input hash and `scenario-verify`; 6 real-data runs on training/validation dates and docs;
   then full regression and PR.
