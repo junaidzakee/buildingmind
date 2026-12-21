@@ -2201,3 +2201,68 @@ copy that is never written to (equivalent).
 in 2b.5 they come only from the execution guard's verified views. KPIs are modelled from simulated valves
 and inherit the power model's limitations (12.2), the thermal models' limitations and the absence of
 intervention ground truth; they are not savings.
+
+### 13.17 Stage 2b.5: in-memory scenario orchestrator (2026-12-21; synthetic-only, authorized in 13.15)
+
+**Purpose.** One what-if scenario end to end, in memory, through the stage 2a execution guard:
+`twin/scenario_engine.run_scenario(raw_request, pairing_id)`.
+
+**Flow.**
+1. `parse_request` and `assess_validity` (2b.2), and the engine's action gate (SET_SETPOINT refused with
+   422 CAPABILITY_MISSING: D-2b3-11 is not approved), before any database access.
+2. `execution_guard.run_guarded`: ACTIVE pairing, manifest approval, verified artefacts, compatible views;
+   the callback runs under the guard's FOR SHARE locks.
+3. In the callback: the stored pairing scope is read (read-only) and cross-checked against the verified
+   views (building, protocol, every scope zone's valve kind, thermal and controller structure); a mismatch
+   is the guard's generic MODEL_NOT_READY. `check_capability` (2b.2). Zones simulated: the action zones,
+   plus every power zone when the control model has a power model (each must be a scope zone with a
+   verified controller, else 422: building energy needs them all). `load_inputs` (2b.3) on a separate
+   read-only connection.
+4. Per zone: baseline (constant timeline) and what-if (`zone_timeline`) through `simulate_timeline`
+   (2b.1) with the verified thermal parameters and controller; zones without effectful actions reuse the
+   baseline.
+5. Energy and peak (2b.4) from the simulated valves; delta.
+The frozen `ScenarioOutcome` carries the pairing and model identities, the normalized request, baseline,
+result and delta KPIs, per-zone simulated minimum and maximum temperatures (trajectories, read-only, only
+when requested), validity flags and notes, the 2b.3 input provenance and notes stating that results are
+simulated replay, not measured, not validated, and which items are not applied (S2 comfort, stored heat,
+D14, D-ENV, D9).
+
+**Not done, by design.** No persistence (no `twin.scenario*` rows), no hashing, no logging, no HTTP route,
+no CLI and no contract change. The production manifest is empty, so every real pairing is refused by the
+guard; the engine runs only on synthetic models approved in a test's monkeypatched manifest.
+
+**Tests** (`tests/test_scenario_engine.py`, 36): the session's synthetic b-twin thermal and m2.1 control
+models (trained by the real training code on synthetic data, test-scored on the synthetic test split) are
+paired, composed, activated and approved in a test-only manifest; runs go through the real guard and
+verified loader. Covered: baseline-only and HVAC_OFF / HVAC_REDUCE scenarios; byte equality with an
+independent assembly of the stages; repeated, concurrent and reordered runs; invariance to `seg.Y`;
+SET_SETPOINT and request errors refused before the guard is reached; split-policy and history refusals;
+the flagged (not refused) out-of-distribution horizon; the empty manifest, unknown and retired pairings;
+eight scope mismatches; a power zone outside the scope; capability errors; a failing load (no result,
+locks released, next run works); a power model removed (UNAVAILABLE); broken invariants; frozen outputs;
+no database writes; and the empty production manifest in a fresh interpreter. Full digital-twin suite (macOS
+arm64, Python 3.12.13; Linux not tested): 2,546 passed, 3 skipped (platform `longdouble` cases), 0 failed.
+Mutation checks: 23 mutants, 22 caught; the survivor removes a scope check that duplicates the
+guard's rule C7 (control and thermal structures already equal).
+
+**Limitations.** The callback runs under the guard's locks for the whole simulation (bounded: at most
+192 steps per zone). The stored scope is trusted only after the cross-check; scope fields the views
+cannot confirm (actions, setpoint policy) come from `pairing.compose_scope`. Results are modelled
+quantities of the paired models on training-split replay: no forecast, no measurement, no intervention
+accuracy and no savings.
+
+### 13.18 Blocked S4 items (2026-12-21)
+
+These need real data, real models or research decisions that are not authorized; nothing was run or
+changed for them.
+- **2b.6 real-data runs and closure:** real-building scenario execution stays paused (13.8; 13.15 part
+  3). It also needs production manifest entries (empty) for any real pairing.
+- **R4 (DFAB power), R5 (SolAce power, needs approval), R6 (HVAC_OFF validity versus D9, needs approval),
+  R7 (SolAce and UMAR setpoint support):** each is a real-data experiment with its own protocol and
+  review (13.8), and none was started. The m2.2 protocol (13.1–13.7) fixes their rules; their real-data
+  runs, and test scoring, need the owner's approval.
+- **S2 comfort KPIs, stored heat, input hashing (D14), envelope checks (D-ENV), persistence, the CLI,
+  HTTP routes and contract additions (M4):** not authorized (13.14 part 5, 13.15 part 3).
+- **SET_SETPOINT in scenario execution:** refused by the engine until D-2b3-11 (and D5 beyond 2b.2's
+  synthetic scope) is approved.

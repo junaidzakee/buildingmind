@@ -297,6 +297,19 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
     - Tests: `tests/test_scenario_kpis.py` (54, synthetic). Full digital-twin suite 2,510 passed, 3 skipped
       (platform `longdouble` cases), 0 failed; macOS arm64, Python 3.12.13; Linux not tested. Mutation
       checks: 23 of 24 caught (the survivor is equivalent).
+  - **2b.5 in-memory scenario orchestrator — implemented, in review, not merged** (authorized 2026-12-21;
+    research doc 13.17; branch `feat/twin-m3-stage2b5-engine`, stacked on 2b.4):
+    - New `twin/scenario_engine.py`: `run_scenario(raw_request, pairing_id)` = 2b.2 parsing and validity, an
+      action gate (SET_SETPOINT refused), the stage 2a execution guard, a cross-check of the stored scope
+      against the verified views, 2b.3 inputs, 2b.1 baseline and what-if simulation and 2b.4 KPIs, in
+      memory. No persistence, hashing, logging, CLI, HTTP route or contract change; the empty manifest
+      refuses every real pairing.
+    - Tests: `tests/test_scenario_engine.py` (36), end to end on the session's synthetic b-twin models
+      through the real guard and verified loader with a test-only manifest. Mutation checks: 22 of 23
+      caught (the survivor duplicates guard rule C7). Full digital-twin suite 2,546 passed, 3 skipped, 0
+      failed; macOS arm64, Python 3.12.13; Linux not tested.
+  - **Blocked** (research doc 13.18): 2b.6 real-data runs; R4–R7; S2 comfort, stored heat, D14, D-ENV,
+    persistence, CLI, HTTP and contract work; SET_SETPOINT execution.
 - **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13; stage 2a, above, is closed and stage 2b-α, above, is the only other authorized part; D2, D4 and D8–D11 still unapproved, D3 and D7 approved for stage 2a only, and D5, D6 and D12 approved for 2b.2's synthetic scope only; the 2b submilestones 2b.1–2b.6 regroup the stages below as a plan of future work and authorize nothing by themselves: the stage 2b-α authorization covers 2b.1–2b.4 and, since 2026-12-21 (research doc 13.15), an in-memory, synthetic-only 2b.5 orchestrator; 2b.1 and 2b.2 are complete, 2b.3 is implemented and in review, and 2b.6 (real-data runs) is not authorized): 2 timeline simulation (equal to the milestone-2 closed loop
   for constant timelines); 3 inputs and validity checks; 4 results (energy, peak, stored heat); 5 S2 comfort
   client, orchestrator, input hash and `scenario-verify`; 6 real-data runs on training/validation dates and docs;
