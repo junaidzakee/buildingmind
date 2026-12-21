@@ -10,7 +10,7 @@ complete that is not merged and verified.
 | --- | --- | --- | --- |
 | 2b.3 input builder and split policy | implemented, in review, **not merged** | `feat/twin-m3-stage2b3-inputs`, PR #29 → `main` | `822b137` |
 | 2b.4 energy and peak KPIs | implemented, in review, **not merged** | `feat/twin-m3-stage2b4-kpis`, PR #30 → PR #29's branch | `0ac7e8b` |
-| 2b.5 in-memory orchestrator | implemented, in review, **not merged** | `feat/twin-m3-stage2b5-engine`, PR → PR #30's branch | see `git log` |
+| 2b.5 in-memory orchestrator | implemented, in review, **not merged** | `feat/twin-m3-stage2b5-engine`, PR #31 → PR #30's branch | `2761704` |
 | 2b.6 real-data runs | **blocked**: real-building execution paused (13.8, 13.15 part 3) | — | — |
 | R4–R7 remediation | **blocked**: real-data experiments and open research decisions (13.8) | — | — |
 
@@ -34,7 +34,7 @@ persistence, HTTP routes, contract changes, manifest entries and allowlist chang
   Mutations 36/41 caught (survivors masked by another invariant or unreachable).
 - 2b.4 head `0ac7e8b`: full suite 2,510 passed, 3 skipped (platform `longdouble`), 0 failed. Mutations
   23/24 caught (one equivalent).
-- 2b.5: full suite 2,546 passed, 3 skipped, 0 failed. Mutations 22/23 caught (survivor duplicates guard
+- 2b.5 head `2761704`: full suite 2,546 passed, 3 skipped, 0 failed. Mutations 22/23 caught (survivor duplicates guard
   rule C7).
 - Mutation scripts live in the session scratchpad only (not committed).
 
@@ -45,7 +45,7 @@ persistence, HTTP routes, contract changes, manifest entries and allowlist chang
 ## Next action
 All authorized implementation is done. Remaining steps need the owner:
 1. Review and merge PR #29 (2b.3) into `main`; then retarget PR #30 (2b.4) to `main`, review, merge; then
-   retarget the 2b.5 PR to `main`, review, merge. Use merge commits, `--match-head-commit`, keep branches.
+   retarget PR #31 (2b.5) to `main`, review, merge. Use merge commits, `--match-head-commit`, keep branches.
 2. After each merge: fast-forward local `main`, run the full suite on merged `main`, and record the merge
    SHA in `PROJECT_STATUS.md` (separate docs PR, as before).
 3. Blocked until separately approved: 2b.6 real-data runs, R4–R7, S2 comfort, stored heat, D14, D-ENV,
