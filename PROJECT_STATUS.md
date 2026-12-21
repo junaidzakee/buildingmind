@@ -156,7 +156,7 @@ Read-only review using training and validation data only. No model, result, migr
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) merged in PR #9; stage 2 paused for model remediation `m2.2` (R0 documentation and R1 evaluation framework done; R2 not adopted; R3 closure gate: DFAB B passed CV and validation confirmation, code-reviewed and merged in PR #13, separate 13.12 review not yet held, adoption undecided; stage 2a, the execution-safety foundation only, authorized 2026-12-14, merged in PRs #16–#22 and audited 2026-12-20; the production manifest is empty, so it approves no real model; stage 2b-α (synthetic-only engine engineering, 2b.1–2b.4) authorized 2026-12-20: 2b.1 timeline simulator merged in PR #25, 2b.2–2b.4 each pending its own plan and approval)** (see below)), then optimisation.
+4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) merged in PR #9; stage 2 paused for model remediation `m2.2` (R0 documentation and R1 evaluation framework done; R2 not adopted; R3 closure gate: DFAB B passed CV and validation confirmation, code-reviewed and merged in PR #13, separate 13.12 review not yet held, adoption undecided; stage 2a, the execution-safety foundation only, authorized 2026-12-14, merged in PRs #16–#22 and audited 2026-12-20; the production manifest is empty, so it approves no real model; stage 2b-α (synthetic-only engine engineering, 2b.1–2b.4) authorized 2026-12-20: 2b.1 timeline simulator merged in PR #25, 2b.2 request parsing and validity checks merged in PR #27, 2b.3 and 2b.4 not started and not authorized to begin, each pending its own plan and approval)** (see below)), then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
@@ -196,7 +196,8 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
     trusted code, writer delay under overlapping runs, no Linux or real-artefact run) are listed in research
     doc 13.13 part 10.
 - **Stage 2b-α — synthetic-only engine engineering** (authorized 2026-12-20, owner decision D1 option B;
-  research doc 13.14; in progress: 2b.1 complete, 2b.2–2b.4 not started):
+  research doc 13.14; in progress: 2b.1 and 2b.2 complete, 2b.3 and 2b.4 not started and not authorized to
+  begin):
   - Authorized: synthetic-only engineering and testing of 2b.1 timeline simulator, 2b.2 request parsing,
     scope and validity checks, 2b.3 historical input builder and split policy, 2b.4 energy and peak KPIs.
   - Each submilestone needs its own implementation plan and explicit owner approval before implementation,
@@ -226,7 +227,47 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
     - Not changed: frozen modules, Stage 2a modules, contracts, migrations (V11 is still the latest), the
       empty manifest and the `m2`/`m2.1` allowlist. Software correctness only: no evidence of intervention
       accuracy or energy savings, and no real-building or real-model run.
-- **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13; stage 2a, above, is closed and stage 2b-α, above, is the only other authorized part; D2 and D4–D12 still unapproved, and D3 and D7 approved for stage 2a only; the 2b submilestones 2b.1–2b.6 regroup the stages below): 2 timeline simulation (equal to the milestone-2 closed loop
+  - **2b.2 request parsing and validity checks — complete** (plan approved 2026-12-20 with D5, D6, D12 and
+    the action-window rules for overlapping and out-of-horizon actions, for 2b.2's synthetic scope only;
+    merged in PR #27, commits `82366d0` and `ffc3b23`, merge `1c611ae`, 2026-12-20 17:34 UTC):
+    - New `twin/scenario_request.py`: `parse_request` parses and validates a request in the existing
+      contract shape (no contract change) in two stages, syntax then semantics, each raising one
+      400 VALIDATION_FAILED with sorted field errors that carry no request values. Unknown fields are
+      refused; start, offsets and durations must be on the 15-minute grid and are never rounded; actions
+      cover half-open step windows inside the horizon; effectful actions need at least 15 minutes; effectful
+      actions on one zone may not overlap, and adjacent actions stay separate. Values: SET_SETPOINT an
+      absolute setpoint of 10–30 °C, HVAC_REDUCE the fraction of valve heat kept (0–1), HVAC_OFF and
+      NO_ACTION null. The result is frozen and normalized: start in UTC, signed zero folded to +0.0, and
+      actions sorted deterministically, so equivalent requests in any action or key order give the same
+      result.
+    - New `twin/scenario_actions.py`: `check_capability` checks a request against a pairing scope in the
+      `compose_scope` shape: building and zones (400), DATA_DRIVEN backend only, any weather override,
+      SCHEDULE_SHIFT, unsupported zone actions, the scope protocol against the `m2`/`m2.1` allowlist and
+      zone configurations against the 2b.1 simulator (422 CAPABILITY_MISSING). It never widens the scope.
+      `assess_validity` applies only the approved 24-h horizon rule (a flag, or 422 OUT_OF_DISTRIBUTION
+      when the request asks for rejection). `zone_timeline` converts a zone's actions into the 2b.1
+      `Timeline`: SET_SETPOINT as `value − measured setpoint` (the controller sees the requested value, or
+      within one ulp of it), HVAC_REDUCE as `u_scale`, HVAC_OFF as `valve_off`, NO_ACTION as nothing.
+    - New tests `tests/test_scenario_request.py` (168) and `tests/test_scenario_actions.py` (74), synthetic
+      requests and scopes only: validation, capability and validity rules, byte-exact equality with
+      `control.closed_loop` through the 2b.1 simulator, signed-zero and order-independent normalization,
+      determinism, import isolation and no I/O; all 25 mutation checks caught. Digital-twin suite on the
+      final implementation (`ffc3b23`) and on merged `main` (`1c611ae`): 2,279 passed, 2 skipped (the
+      platform `longdouble` dtype case in `test_scenario_timeline`), 0 failed; macOS arm64, Python
+      3.12.13. Linux not tested.
+    - Limitations: the measured setpoint passed to `zone_timeline` is checked for type, dtype, exact shape
+      and finiteness only; its alignment with the runs, the request's time steps and the zone is the
+      caller's responsibility and cannot be checked from the array. The construction seal on parsed
+      requests guards against accidental misuse (direct construction, `dataclasses.replace`) and is not a
+      security boundary. The capability check trusts the scope it is given; model identity stays with the
+      stage 2a execution guard.
+    - Deferred: D9 (the 6-h HVAC_OFF/HVAC_REDUCE rule versus R6) is not applied and stays unapproved;
+      SCHEDULE_SHIFT, weather override and other backends stay refused; nothing calls these modules outside
+      the tests (orchestration, CLI and HTTP are 2b.5 and M4).
+    - Not changed: frozen modules, the 2b.1 simulator, Stage 2a modules, contracts, migrations (V11 is still
+      the latest), the empty manifest and the `m2`/`m2.1` allowlists. Software correctness only: no
+      evidence of intervention accuracy or energy savings, and no real-building or real-model run.
+- **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13; stage 2a, above, is closed and stage 2b-α, above, is the only other authorized part; D2, D4 and D8–D11 still unapproved, D3 and D7 approved for stage 2a only, and D5, D6 and D12 approved for 2b.2's synthetic scope only; the 2b submilestones 2b.1–2b.6 regroup the stages below as a plan of future work and authorize nothing by themselves: the stage 2b-α authorization covers only 2b.1–2b.4, each submilestone still needs its own implementation plan and explicit owner approval, 2b.1 and 2b.2 are complete, 2b.3 and 2b.4 are not started and not authorized to begin, and 2b.5 and 2b.6 are not authorized): 2 timeline simulation (equal to the milestone-2 closed loop
   for constant timelines); 3 inputs and validity checks; 4 results (energy, peak, stored heat); 5 S2 comfort
   client, orchestrator, input hash and `scenario-verify`; 6 real-data runs on training/validation dates and docs;
   then full regression and PR.
