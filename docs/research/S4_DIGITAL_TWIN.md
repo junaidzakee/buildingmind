@@ -2165,3 +2165,39 @@ protocol; none exists, and there is no intervention ground truth.
   OpenMeteo UMAR/SolAce mapping splits are not inspected (synthetic-only stage); the runtime check
   decides. `control.Runs` stays a mutable frozen dataclass: read-only arrays guard against accidental
   misuse, not a security boundary. Nothing outside the tests calls these modules in 2b.3.
+
+### 13.16 Stage 2b.4: energy and peak KPIs (2026-12-21; synthetic-only, authorized in 13.15)
+
+**Purpose.** Energy and peak KPIs of one simulated scenario run, in the contract's `Kpis` and
+`ScenarioResult.delta` shape, following the approved milestone-3 rules (section 11 and 9.9).
+
+**Method** (`twin/scenario_kpis.py`, pure). For each zone of the control model's power model, the valve
+heat of the *simulated* delivered valve, `q_z = u_z (c_z + d_z Trm_z)` (the frozen thermal model's term);
+modelled HVAC thermal power `P = control.predict_power(fit, q, structure)`; energy
+`control.thermal_energy_kwh(P)` (heat delivered plus heat removed, `Σ|P| Δt`); peak `max |P|` (the R1
+PEAK24 definition). The arithmetic is byte-equal to the milestone-2 evaluation (`control_training`).
+Energy basis HVAC_THERMAL only with a power model; otherwise UNAVAILABLE with energy and peak null. Cost and
+CO2 are always null (thermal energy is not electricity). Models with a constant offset (`pooled`,
+`per_zone`, milestone 2) carry a caveat note: the offset is counted at every step. Delta: result minus
+baseline; `energy_pct` null below a 0.1 kWh baseline (contract) or when energy is unavailable; the two
+bases must match. Every power zone's valve heat is required (building energy needs them all); zones outside
+the power model are ignored.
+
+**Outcome boundary** (13.15 part 4). The inputs are simulated valves only: the API has no parameter for
+runs, `seg.Y`, a meter or any measured outcome. Every result carries the note that it is simulated, not
+measured, and that intervention effects are not empirically validated. Comfort (S2) and stored heat are
+not computed (not authorized).
+
+**Tests** (`tests/test_scenario_kpis.py`, 54; synthetic only): hand-computed power, energy, peak and
+delta for the three power structures; byte equality with the milestone-2 evaluation formula; offset and
+near-zero-baseline rules (the 0.1 kWh contract threshold at its boundary); UNAVAILABLE; input checks
+(shape, one run, dtype, NaN and infinity, broadcasting, missing power zones, parameter and power-model
+validation); frozen results and unchanged inputs; determinism; no I/O imports; and an integration through
+the 2b.3 builder and the 2b.1 simulator (HVAC_OFF on every power zone gives exactly zero modelled energy
+for an offset-free model). Mutation checks: 24 mutants, 23 caught; the one not caught removes a defensive
+copy that is never written to (equivalent).
+
+**Limitations.** One run per scenario (S = 1). The power model and thermal parameters come from the caller;
+in 2b.5 they come only from the execution guard's verified views. KPIs are modelled from simulated valves
+and inherit the power model's limitations (12.2), the thermal models' limitations and the absence of
+intervention ground truth; they are not savings.

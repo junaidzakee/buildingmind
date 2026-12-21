@@ -286,6 +286,17 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
       not caught are masked by another invariant or unreachable (research doc 13.15 part 5).
     - Not changed: the twelve frozen modules, contracts, migrations (V11 latest), the empty manifest and the
       `m2`/`m2.1` allowlists. Software correctness only: no evidence of intervention accuracy or savings.
+  - **2b.4 energy and peak KPIs — implemented, in review, not merged** (authorized 2026-12-21; research doc
+    13.16; branch `feat/twin-m3-stage2b4-kpis`, stacked on 2b.3):
+    - New `twin/scenario_kpis.py` (pure): valve heat of the simulated valves, modelled HVAC thermal power
+      from the control model's power model, energy (Σ|P|Δt) and peak (max |P|), byte-equal to the milestone-2
+      evaluation arithmetic; HVAC_THERMAL only with a power model, else UNAVAILABLE (null); cost and CO2
+      always null; offset caveat for milestone-2 power models; contract delta with `energy_pct` null below a
+      0.1 kWh baseline. Inputs are simulated valves only; every result is labelled simulated and not
+      validated. No comfort, no stored heat.
+    - Tests: `tests/test_scenario_kpis.py` (54, synthetic). Full digital-twin suite 2,510 passed, 3 skipped
+      (platform `longdouble` cases), 0 failed; macOS arm64, Python 3.12.13; Linux not tested. Mutation
+      checks: 23 of 24 caught (the survivor is equivalent).
 - **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13; stage 2a, above, is closed and stage 2b-α, above, is the only other authorized part; D2, D4 and D8–D11 still unapproved, D3 and D7 approved for stage 2a only, and D5, D6 and D12 approved for 2b.2's synthetic scope only; the 2b submilestones 2b.1–2b.6 regroup the stages below as a plan of future work and authorize nothing by themselves: the stage 2b-α authorization covers 2b.1–2b.4 and, since 2026-12-21 (research doc 13.15), an in-memory, synthetic-only 2b.5 orchestrator; 2b.1 and 2b.2 are complete, 2b.3 is implemented and in review, and 2b.6 (real-data runs) is not authorized): 2 timeline simulation (equal to the milestone-2 closed loop
   for constant timelines); 3 inputs and validity checks; 4 results (energy, peak, stored heat); 5 S2 comfort
   client, orchestrator, input hash and `scenario-verify`; 6 real-data runs on training/validation dates and docs;
