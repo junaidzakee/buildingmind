@@ -1116,6 +1116,11 @@ stage 2b.1–2b.4 (timeline simulator, request and validity checks, historical i
 policy, energy and peak KPIs). Each submilestone needs its own plan and owner approval. Real-building
 scenario execution, and every other part of stage 2, still wait as stated above.
 
+*Addendum 2026-12-21 (13.15):* the project owner authorized implementation of 2b.3 (with the decisions
+listed in 13.15), 2b.4 and a synthetic-only, in-memory 2b.5 orchestrator. Real-building scenario
+execution (2b.6), S2 comfort integration, stored heat, persistence, hashing (D14), HTTP routes and contract
+changes still wait as stated above.
+
 **Open decisions:**
 1. Allow SolAce energy from its own meters (R5).
 2. Replace decision 9 (the 6-h HVAC_OFF rule) with R6.
@@ -2059,3 +2064,104 @@ D2, D3 (real entries), D7 (stage 2b persistence), D8, D10 and D11 also stay unap
   - the R3 closure gate is not adopted;
   - `m2.2` is not approved;
   - scenarios are historical replay only, never forecasts.
+
+### 13.15 Amendment 7: stage 2b.3–2b.5 authorization and the 2b.3 decisions (2026-12-21)
+
+This amendment records a decision by the project owner (written authorization of 2026-12-21 to
+complete the remaining S4 work within the existing research constraints). It changes 13.14 parts 3 and
+5 in the respects listed below. All research definitions, thresholds, protocols, results and scientific
+conclusions in 13.1–13.14 are unchanged, and 13.8 still holds: R3, R4 and R6 are not settled, so
+real-building scenario execution stays paused.
+
+**1. Authorized (synthetic-only engineering and testing, as in 13.14 part 2):**
+- **2b.3** the historical input builder and split policy, from the reviewed plan (revision 5);
+- **2b.4** energy and peak KPI calculations;
+- **2b.5** an in-memory scenario orchestrator that runs only through the stage 2a execution guard, with
+  no persistence, no HTTP route, no contract change and no CLI that reaches real models.
+Each is delivered as its own pull request and code-reviewed before merging; nothing is merged without the
+owner's merge approval.
+
+**2. Owner decisions for 2b.3** (the decision register of the 2b.3 plan, revision 5):
+
+| ID | Decision |
+| --- | --- |
+| D4 | option A: a scenario's horizon must lie in the training split; there is no validation flag |
+| D-2b3-2 | the interval semantics of the plan (context, membership and target classes; rules M and X; both checked before any observation query) |
+| D-2b3-3 | straddling train and validation is refused (implied by option A) |
+| D-2b3-4 | allow: the 5-day context may begin before the training start; it never widens membership |
+| D-2b3-5 | reuse the frozen run construction (`rc.zone_frame`, `rc.segments`, `control.runs`) |
+| T1/T2 | T2: the target row is an in-memory structural NaN and is never read |
+| D-2b3-6 | a requested zone that cannot form exactly one run refuses the whole request |
+| D-2b3-7 | the fixed error payloads of the plan (classes B, C and D as 400 VALIDATION_FAILED); the frozen `building_info` messages pass through unchanged |
+| D-2b3-8 | every contributing dataset's split is checked (normalized UTC instants; any difference refuses) |
+| D-2b3-9 | `hvac_power` is excluded from scenario inputs |
+| D-2b3-10 | constants are re-declared and tested equal to the frozen values |
+| D-2b3-11 | not approved for 2b.3: integration tests exclude SET_SETPOINT |
+| D-2b3-12 | mappings with `valid = false` are refused |
+| D-2b3-13 | option N: the narrowed determinism guarantee and the metadata-only `order_sensitive_aggregation` warning |
+
+**3. Still not authorized** (13.14 part 5 unchanged in these respects):
+- real-building scenario execution, any run against real pairings, real model records or stored real
+  artefacts, and 2b.6 (real-data runs);
+- production manifest entries (the manifest stays empty), protocol allow-list changes (`m2`, `m2.1`),
+  migrations, schema changes and scenario persistence;
+- S2 comfort integration and comfort KPIs; stored-heat calculation;
+- request and input hashing (D14) and envelope checks (D-ENV), both deferred; D9 stays unapplied;
+- HTTP routes, batch and contract changes (M4); S5; frontend work;
+- training, refitting or test-scoring any model, any experiment on real data, and test-year access;
+- any claim of a validated intervention effect or of energy savings.
+
+**4. Outcome boundary, binding on 2b.4 and later work.** `seg.Y` exists only because the frozen run
+interface requires it. Under T2 its final column is a structural NaN, not a measured observation. No
+scenario code uses `seg.Y` as an outcome or derives an intervention effect or a saving from it. Any
+comparison of scenario output with measured outcomes needs a separate, explicitly approved evaluation
+protocol; none exists, and there is no intervention ground truth.
+
+**5. Stage 2b.3 implementation record.**
+- `twin/scenario_split.py` (pure; no database, `twin.data` or psycopg import): `parse_split` (exact keys,
+  explicit offsets, 15-min grid, `start < end`, ordered and non-overlapping, else class C),
+  `same_split` / `consistent_split` (normalized UTC instants: `Z` and `+00:00` equal, a one-step
+  difference at any boundary refused), `read_window` (FR2 request checks) and `admit` (rules M and X,
+  option A; class B). Constants `LOOKBACK_STEPS = 480`, `STEP`, `MAX_STEPS` and the error detail are
+  re-declared and tested equal to the frozen values.
+- `twin/scenario_inputs.py`: `load_inputs(conn, request, zone_kinds)` runs the metadata reads
+  (`building_info(need_split=False)`, one `core.dataset_mapping` query for every dataset of the building's
+  points), the split-consistency check (missing row, `valid = false`, no or null split, malformed or
+  differing splits: class C), the policy (class B), and only then the single observation query
+  `data.load(conn, info, s − 480 Δ, s + H Δ)`. `build_inputs` (pure) checks the loaded grid (FR6, fixed
+  `AssertionError` text), appends one all-NaN row at `s + H Δ` to copies (T2), calls the frozen
+  `rc.zone_frame` and `control.runs(frame, rows, H, 1, kind)`, and requires exactly one run at grid
+  index 480 for every requested zone (else class D). Outputs are frozen containers of read-only arrays
+  with provenance (option, `validation_flag = None`, membership split, read interval, `target_row =
+  structural_nan`, `order_sensitive_aggregation`, notes). No `hvac_power`, no outcome field; `seg.Y` is
+  not used. A zone kind that differs from the building's point metadata is refused before any
+  observation query (`ValueError`).
+- History check of the synthetic fixture (data from 2021-12-29): the frozen run builder needs a complete
+  288-step warm-up and at least 48 outdoor temperatures in the 96 steps before it, not data over the whole
+  480-step read window. Accepted test starts (training split): 2022-01-03, 2022-01-05 23:45, 2022-01-06,
+  2022-02-28 23:45 and 2022-03-01 (each H = 96; none crosses an injected fault). 2022-01-01 is permitted
+  by the policy but refused as class D (one outdoor value for the first running mean).
+- Tests (synthetic only): `tests/test_scenario_split.py` (74) and `tests/test_scenario_inputs.py` (104;
+  the session database of `tests/conftest.py` and test-local copies of its synthetic series as `bm_twin`).
+  They cover the option-A policy matrix and every boundary one step either side; X on its own; the
+  absence of any observation query for class B and C refusals (statement capture); the SQL bounds; byte
+  equality with hand-built frozen runs except the structural target; T2 (no read at `s + H Δ`, sentinels
+  there change nothing, padding in memory only, final target NaN, simulation invariant to it);
+  mapping refusals; missing data, quality, implausible values and the fixture's injected faults (class
+  D); causality; read-only and frozen outputs; row-permutation regression for groups of at most two
+  points; the metadata-only order warning; exact problem+json bodies and a leak scan through a test-only
+  FastAPI app; the frozen `building_info` messages; and the request → capability → validity → inputs →
+  timeline → simulator chain without SET_SETPOINT (D-2b3-11), which computes no outcome.
+- Results (macOS arm64, Python 3.12.13, pandas 3.1.2, NumPy 2.5.5, Testcontainers PostgreSQL 16.16;
+  Linux not tested): the 2b.3 tests 178 passed; the full digital-twin suite 2,457 passed, 2 skipped (the
+  existing platform `longdouble` case), 0 failed.
+- Mutation checks (scratch script, not committed): 41 mutants of the two modules; 36 caught. Not caught:
+  three FR6 grid checks, each masked by another invariant (removing all three together is caught, by the
+  naive-grid case); the run-count check (`len(r) != 1` loosened), unreachable because the frozen
+  `rc.segments` admits only the start at index 480 for these rows; the research-input check, unreachable
+  because `rc.zone_frame` never carries the R2/R3 columns. These are kept as defence in depth.
+- Limitations: determinism is guaranteed only for an identical loaded frame (frozen `data.load` has no
+  `ORDER BY`); `order_sensitive_aggregation = false` is not a proof. Real-building point counts and the
+  OpenMeteo UMAR/SolAce mapping splits are not inspected (synthetic-only stage); the runtime check
+  decides. `control.Runs` stays a mutable frozen dataclass: read-only arrays guard against accidental
+  misuse, not a security boundary. Nothing outside the tests calls these modules in 2b.3.
