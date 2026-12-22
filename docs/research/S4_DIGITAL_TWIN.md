@@ -2235,7 +2235,8 @@ D14, D-ENV, D9).
 no CLI and no contract change. The production manifest is empty, so every real pairing is refused by the
 guard; the engine runs only on synthetic models approved in a test's monkeypatched manifest.
 
-**Tests** (`tests/test_scenario_engine.py`, 36): the session's synthetic b-twin thermal and m2.1 control
+**Tests as first implemented** (`2761704`, same code at the audited head `2724d7a`; historical figures,
+superseded by the F1 and N1 records below; `tests/test_scenario_engine.py`, 36): the session's synthetic b-twin thermal and m2.1 control
 models (trained by the real training code on synthetic data, test-scored on the synthetic test split) are
 paired, composed, activated and approved in a test-only manifest; runs go through the real guard and
 verified loader. Covered: baseline-only and HVAC_OFF / HVAC_REDUCE scenarios; byte equality with an
@@ -2246,7 +2247,7 @@ eight scope mismatches; a power zone outside the scope; capability errors; a fai
 locks released, next run works); a power model removed (UNAVAILABLE); broken invariants; frozen outputs;
 no database writes; and the empty production manifest in a fresh interpreter. Full digital-twin suite (macOS
 arm64, Python 3.12.13; Linux not tested): 2,546 passed, 3 skipped (platform `longdouble` cases), 0 failed.
-Mutation checks: 23 mutants, 22 caught; the survivor removes a scope check that duplicates the
+Implementer's mutation checks at that head: 23 mutants, 22 caught; the survivor removes a scope check that duplicates the
 guard's rule C7 (control and thermal structures already equal).
 
 **Audit fix F1 (2026-12-22).** The independent audit of `2724d7a` found that `simulate` checked only the
@@ -2256,8 +2257,9 @@ accepted, and a missing zone without a power model gave an empty UNAVAILABLE res
 start and exactly the zones to simulate; any mismatch is the broken-invariant `AssertionError` (fixed
 message), raised before any simulation or KPI. Nine tests added (45 in the file): another start (built
 and relabelled), missing zones, an extra zone, a missing zone without a power model, and a pass-through
-loader that gives the default path's outcome. Full suite 2,555 passed, 3 skipped, 0 failed; F1 mutation
-checks 8 of 8 caught; valid-path outcomes unchanged.
+loader that gives the default path's outcome. At `d55074b`: full suite 2,555 passed, 3 skipped, 0
+failed; implementer's F1 mutation checks 8 of 8 caught (the independent re-audit's own set: 10 of 11, see
+below); valid-path outcomes unchanged.
 
 **Limitations.** The callback runs under the guard's locks for the whole simulation (bounded: at most
 192 steps per zone). The stored scope is trusted only after the cross-check; scope fields the views
@@ -2313,14 +2315,20 @@ manifest. It is not research or real-world validation. The production manifest i
 (`APPROVED_SCENARIO_MODELS`), the protocol allowlists are `("m2", "m2.1")`, V11 is the latest migration,
 and real-building scenario execution remains paused. Outputs are simulated what-if quantities on
 historical (training-split) replay inputs: not measurements, not forecasts, and not evidence of an
-intervention effect or an energy saving; none is claimed. Still blocked: 13.18 (2b.6 real-data runs,
-R4–R7, S2 comfort, stored heat, D14, D-ENV, D9, persistence, CLI, HTTP and contracts, SET_SETPOINT).
+intervention effect or an energy saving; none is claimed. Still blocked (13.18): 2b.6 real-data runs,
+R4–R7, S2 comfort, stored heat, D14, D-ENV, persistence, CLI, HTTP and contracts, SET_SETPOINT. Separately,
+D9 (the 6-h HVAC_OFF rule) remains unapproved and unapplied (13.15 part 3; the engine states this in its
+notes); it is not a 13.18 item, though R6 there depends on it, and nothing implements it.
 
 **Audit follow-ups.** Numbering is per audit report; severities are as reported. None blocks; none is
 implemented here.
 
 | Audit | Item | Severity | Finding | Status |
 | --- | --- | --- | --- | --- |
+| PR #29 | F1 | Low (pre-existing, frozen) | the frozen `data.py` "building not found" message repeats the building id the caller sent; no other identifier leaks | deferred: a fix needs a change to frozen `data.py`, which is not authorized |
+| PR #29 | F2 | Low | `load_inputs` refuses a zone the building does not have as "insufficient measured history", not as a capability error; only a direct call reaches it (2b.2 and 2b.5 refuse unknown zones first) | open (optional) |
+| PR #29 | F3 | Info | one mapping problem (missing, invalid or different split on any of the building's datasets) refuses every request for the building | noted: deliberately cautious, as planned |
+| PR #29 | F4 | Process | the mutation scripts live only in the session scratchpad, so a reviewer cannot rerun them from the repository (also true for the 2b.4 and 2b.5 scripts) | open (process) |
 | PR #30 | F1 | Low (docs) | `PROJECT_STATUS.md` still called 2b.3 in review | resolved by this status record |
 | PR #30 | F2 | Low (test gap) | the 64-zone limit in `scenario_kpis` is never tested | open (optional) |
 | PR #30 | F3 | Low (test gap) | the zero-step check is reached only together with a shape mismatch, never on its own | open (optional) |
