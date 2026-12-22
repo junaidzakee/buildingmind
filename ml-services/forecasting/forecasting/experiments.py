@@ -5,6 +5,11 @@
 
 The deep models are run the same way: --algorithms lstm gru cnn_lstm transformer.
 
+Rolling-origin evaluation with several seeds and a significance test (forecasting/backtest.py;
+never reads the test year):
+
+    python -m forecasting.experiments backtest --building b-umar --target electric_power_total
+
 Trains every (algorithm, context set) pair on the train split, scores it on validation and
 test, and stores everything in ml.model (metrics prefixed val_ / test_). Prints a one-line
 summary per model; full results stay in the database (reports only on request).
@@ -16,7 +21,7 @@ import argparse
 import logging
 
 from bm_common import db
-from forecasting import ABLATION_CONTEXTS, HORIZONS, ensemble, registry, training
+from forecasting import ABLATION_CONTEXTS, HORIZONS, algorithms, backtest, ensemble, registry, training
 
 log = logging.getLogger("bm.forecasting.experiments")
 
@@ -73,6 +78,14 @@ def main() -> None:
     f = sub.add_parser("flag-nonnegative")
     f.add_argument("--building", required=True)
     f.add_argument("--target", default="electric_power_total")
+    b = sub.add_parser("backtest")
+    b.add_argument("--building", required=True)
+    b.add_argument("--target", default="electric_power_total")
+    b.add_argument("--context", default="ENERGY_WEATHER")
+    b.add_argument("--algorithms", nargs="+", default=list(algorithms.ALGORITHMS))
+    b.add_argument("--horizons", nargs="+", type=int, default=list(backtest.HORIZONS))
+    b.add_argument("--folds", type=int, default=backtest.FOLDS)
+    b.add_argument("--seeds", nargs="+", type=int, default=list(backtest.SEEDS))
     args = parser.parse_args()
     if args.cmd == "ensemble":
         model = ensemble.build(args.building, args.target, args.context)
@@ -80,6 +93,10 @@ def main() -> None:
         return
     if args.cmd == "flag-nonnegative":
         flag_nonnegative(args.building, args.target)
+        return
+    if args.cmd == "backtest":
+        backtest.run(args.building, args.target, args.context, args.algorithms, tuple(args.horizons), args.folds,
+                     tuple(args.seeds))
         return
     ablation(args.building, args.target, args.algorithms, args.horizons, args.contexts)
 
