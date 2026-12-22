@@ -173,17 +173,22 @@ def _interval_scores(name: str, h: int, model, columns: list[str], fs: features.
     rows = (fs.X.index >= start) & (fs.X.index + pd.Timedelta(minutes=h) < end) & have
     y, p, lo, hi, is_rolling = fs.y[rows], pred.reindex(fs.X.index)[rows], lo[rows], hi[rows], is_rolling[rows]
     s_lo, s_hi = bundle["residual_q"][h]
-    low, high = clip(row, (p + lo).to_numpy()), clip(row, (p + hi).to_numpy())
-    s_low, s_high = clip(row, (p + s_lo).to_numpy()), clip(row, (p + s_hi).to_numpy())
-    yv = y.to_numpy()
-    inside = (yv >= low) & (yv <= high)
-    inside_static = (yv >= s_low) & (yv <= s_high)
+    if (row.get("metrics") or {}).get("target_nonnegative") is True:   # served bounds are clipped at 0
+        low, high = clip(row, (p + lo).to_numpy()), clip(row, (p + hi).to_numpy())
+        s_low, s_high = clip(row, (p + s_lo).to_numpy()), clip(row, (p + s_hi).to_numpy())
+        yv = y.to_numpy()
+        inside, inside_static = (yv >= low) & (yv <= high), (yv >= s_low) & (yv <= s_high)
+        width, width_static = float((high - low).mean()), float((s_high - s_low).mean())
+    else:                                                             # unclipped: exactly the pre-0.4.0 arithmetic
+        r = (y - p).to_numpy()
+        inside, inside_static = (r >= lo.to_numpy()) & (r <= hi.to_numpy()), (r >= s_lo) & (r <= s_hi)
+        width, width_static = float((hi - lo).mean()), float(s_hi - s_lo)
     measured = (quality.reindex(y.index + pd.Timedelta(minutes=h)).to_numpy() == 0)
     pre = f"{name}_h{h}_"
     return {pre + "coverage": float(inside.mean()), pre + "coverage_measured": float(inside[measured].mean()),
             pre + "coverage_static": float(inside_static.mean()),
             pre + "coverage_static_measured": float(inside_static[measured].mean()),
-            pre + "interval_width": float((high - low).mean()), pre + "interval_width_static": float((s_high - s_low).mean()),
+            pre + "interval_width": width, pre + "interval_width_static": width_static,
             pre + "rolling_share": float(is_rolling.mean()), pre + "gap_filled_share": float(1 - measured.mean())}
 
 

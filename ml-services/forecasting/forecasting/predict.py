@@ -31,6 +31,13 @@ def _provenance(row: dict[str, Any]) -> dict[str, Any]:
             "contract_version": CONTRACT_VERSION}
 
 
+def _clipping_note(row: dict[str, Any]) -> list[dict[str, Any]]:
+    if (row.get("metrics") or {}).get("target_nonnegative") is not True:
+        return []
+    return [{"field": "clipping", "value": 0, "unit": "kW",
+             "reason": "the target cannot be negative, so predicted values (and interval bounds) are clipped at 0"}]
+
+
 def _interval(bundle: dict[str, Any], h: int, fs: features.FeatureSet, issue: pd.Timestamp) -> tuple[float, float, str]:
     """Rolling interval from residuals already observed at the issue time, else the static one."""
     static = bundle["residual_q"][h]
@@ -82,11 +89,7 @@ def forecast(req: dict[str, Any]) -> dict[str, Any]:
             methods.add(method)
             p["lower"], p["upper"] = round(float(clip(row, raw + lo)), 4), round(float(clip(row, raw + hi)), 4)
         points.append(p)
-    notes = list(assumptions)
-    if (row.get("metrics") or {}).get("target_nonnegative") is True:
-        notes.append({"field": "clipping", "value": 0, "unit": "kW",
-                      "reason": "the target never went below zero in the training split, so the forecast and its "
-                                "interval bounds are clipped at 0"})
+    notes = list(assumptions) + _clipping_note(row)
     if "rolling" in methods:
         notes.append({"field": "interval", "value": "rolling", "unit": None,
                       "reason": f"5-95% quantiles of this model's residuals over the {intervals.ROLLING_DAYS} days "
@@ -131,6 +134,6 @@ def expected_consumption(req: dict[str, Any]) -> dict[str, Any]:
                      "timestamps": [t.isoformat().replace("+00:00", "Z") for t in targets],
                      "values": [round(float(v), 4) for v in pred]},
         "residual_std": round(bundle["residual_std"][STEP_MIN], 6),
-        "assumptions": fs.assumptions,
+        "assumptions": list(fs.assumptions) + _clipping_note(row),
         "provenance": _provenance(row),
     }

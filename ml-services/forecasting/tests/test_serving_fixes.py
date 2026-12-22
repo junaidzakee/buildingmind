@@ -65,38 +65,78 @@ def test_clip_only_for_flagged_targets():
     assert clip({"metrics": {}}, v).tolist() == [-0.5, 0.2]           # models before 0.4.0: unchanged
 
 
-def test_forecasts_are_clipped_for_a_nonnegative_target_and_not_otherwise(client, two_models, env):
-    mid = two_models[0]["model_id"]
-    stored = env.execute("SELECT metrics FROM ml.model WHERE id = %s", (mid,)).fetchone()[0]
-    assert stored["target_nonnegative"] is True                      # synthetic load is always positive
-    assert client.post(f"/v1/models/{mid}/activate").status_code == 200
-    body = client.post("/v1/forecasts", json=dict(REQ, model_id=mid)).json()
-    assert any(a["field"] == "clipping" for a in body["assumptions"])
-    assert all(f["lower"] >= 0 and f["value"] >= 0 for f in body["forecasts"])
-    env.execute("UPDATE ml.model SET metrics = metrics || '{\"target_nonnegative\": false}' WHERE id = %s", (mid,))
-    body = client.post("/v1/forecasts", json=dict(REQ, model_id=mid)).json()
-    assert not any(a["field"] == "clipping" for a in body["assumptions"])
-    env.execute("UPDATE ml.model SET metrics = metrics || '{\"target_nonnegative\": true}' WHERE id = %s", (mid,))
+class Shifted:
+    """Wraps a fitted model and predicts far below zero, so clipping is visible."""
+
+    def __init__(self, m):
+        self.m = m
+
+    def predict(self, X):
+        return self.m.predict(X) - 50.0
 
 
-def test_clipped_bounds_are_what_evaluation_scores(two_models, env, monkeypatch):
-    """With a forced negative prediction, the evaluated MAE and interval use the clipped values."""
-    mid = two_models[1]["model_id"]
+def _shift_models(monkeypatch):
     from forecasting import registry
     real_load = registry.load
-
-    class Shifted:
-        def __init__(self, m):
-            self.m = m
-
-        def predict(self, X):
-            return self.m.predict(X) - 50.0                          # far below zero
 
     def load(row):
         b = dict(real_load(row))
         b["models"] = {h: Shifted(m) for h, m in b["models"].items()}
         return b
     monkeypatch.setattr(registry, "load", load)
+
+
+def _flag(env, mid: str, value: bool) -> None:
+    env.execute("UPDATE ml.model SET metrics = metrics || jsonb_build_object('target_nonnegative', %s::boolean) "
+                "WHERE id = %s", (value, mid))
+
+
+def test_forecasts_and_expected_consumption_are_clipped_only_when_flagged(client, two_models, env, monkeypatch):
+    mid = two_models[0]["model_id"]
+    stored = env.execute("SELECT metrics FROM ml.model WHERE id = %s", (mid,)).fetchone()[0]
+    assert stored["target_nonnegative"] is True                      # synthetic load is always positive
+    assert client.post(f"/v1/models/{mid}/activate").status_code == 200
+    _shift_models(monkeypatch)
+    ec_req = {"building_id": "b-syn", "target": "electric_power_total",
+              "window": {"start": "2022-02-21T00:00:00Z", "end": "2022-02-21T06:00:00Z"}}
+    try:
+        body = client.post("/v1/forecasts", json=dict(REQ, model_id=mid)).json()
+        assert any(a["field"] == "clipping" for a in body["assumptions"])
+        for f in body["forecasts"]:
+            assert f["value"] == 0 and f["lower"] == 0 and f["lower"] <= f["value"] <= f["upper"]
+        ec = client.post("/v1/expected-consumption", json=ec_req).json()
+        assert set(ec["expected"]["values"]) == {0.0} and any(a["field"] == "clipping" for a in ec["assumptions"])
+
+        _flag(env, mid, False)                                           # a target that can be negative
+        body = client.post("/v1/forecasts", json=dict(REQ, model_id=mid)).json()
+        assert not any(a["field"] == "clipping" for a in body["assumptions"])
+        assert all(f["value"] < 0 and f["lower"] < 0 for f in body["forecasts"])
+        ec = client.post("/v1/expected-consumption", json=ec_req).json()
+        assert max(ec["expected"]["values"]) < 0 and not any(a["field"] == "clipping" for a in ec["assumptions"])
+    finally:
+        _flag(env, mid, True)
+
+
+def test_boolean_flags_stay_out_of_model_summaries(client, two_models):
+    listed = client.get("/v1/models", params={"building_id": "b-syn"}).json()
+    rows = listed["models"] if isinstance(listed, dict) else listed
+    assert rows and all("target_nonnegative" not in m["metrics"] for m in rows)
+    activated = client.post(f"/v1/models/{two_models[1]['model_id']}/activate").json()
+    assert "target_nonnegative" not in activated["metrics"]
+
+
+def test_flag_nonnegative_backfill_reads_the_training_split(two_models, env):
+    from forecasting import experiments
+    mid = two_models[0]["model_id"]
+    env.execute("UPDATE ml.model SET metrics = metrics - 'target_nonnegative' WHERE id = %s", (mid,))
+    assert experiments.flag_nonnegative("b-syn", "electric_power_total") is True
+    assert env.execute("SELECT metrics->'target_nonnegative' FROM ml.model WHERE id = %s", (mid,)).fetchone()[0] is True
+
+
+def test_clipped_bounds_are_what_evaluation_scores(two_models, env, monkeypatch):
+    """With a forced negative prediction, the evaluated MAE and interval use the clipped values."""
+    mid = two_models[1]["model_id"]
+    _shift_models(monkeypatch)
     clipped = training.evaluate([mid], "test")["results"][0]["metrics"]
     env.execute("UPDATE ml.model SET metrics = metrics || '{\"target_nonnegative\": false}' WHERE id = %s", (mid,))
     raw = training.evaluate([mid], "test")["results"][0]["metrics"]

@@ -91,7 +91,7 @@ def activate(conn: psycopg.Connection, model_id: str) -> dict[str, Any]:
     row = get(conn, model_id)
     if row["status"] not in ("READY", "ACTIVE"):
         raise ApiError("CONFLICT", f"Model '{model_id}' is {row['status']}; only READY models can be activated")
-    target = conn.execute("SELECT metrics ->> 'target' AS t FROM ml.model WHERE id = %s", (model_id,)).fetchone()["t"]
+    target = (row["metrics"] or {}).get("target")
     if target is None:
         raise ApiError("CONFLICT", f"Model '{model_id}' does not record its target and cannot be activated")
     conn.execute("""UPDATE ml.model SET status = 'READY' WHERE module = %s AND building_id = %s AND status = 'ACTIVE'
