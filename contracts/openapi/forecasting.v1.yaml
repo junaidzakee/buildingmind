@@ -1,12 +1,16 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S1 Forecasting
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Energy consumption forecasting at 15 min, 30 min, 1 h and 24 h ahead, with the
     context ablation from the specification. Consumers: backend, agentic-ai (Energy
     Agent), anomaly-detection (expected consumption).
     See docs/architecture/API_CONTRACTS.md section 4.
+
+    `TrainRequest.algorithm` (common.v1.yaml) takes one of `ForecastingAlgorithm` here, and
+    `TrainRequest.config` the hyper-parameters listed in `ForecastingAlgorithm`'s description.
+    1.1.0 adds the deep models `lstm`, `gru`, `cnn_lstm` and `transformer` (additive).
 servers:
   - url: http://forecasting:8101
 security:
@@ -121,6 +125,22 @@ paths:
 
 components:
   schemas:
+    ForecastingAlgorithm:
+      type: string
+      description: |
+        Algorithms accepted by POST /v1/models/train (TrainRequest.algorithm); values may be added.
+        Baseline: linear (alpha), random_forest (n_estimators, max_depth, min_samples_leaf,
+        max_samples), xgboost (n_estimators, learning_rate, max_depth, min_child_weight,
+        early_stopping_rounds, inner_validation_fraction).
+        Deep, since 1.1.0 (small CPU networks reading the feature row plus the last
+        sequence_steps 15-min load values): lstm, gru, cnn_lstm, transformer, each with
+        sequence_steps (4-192), hidden (4-256), layers (1-4), dropout (0-0.9), learning_rate,
+        weight_decay, batch_size (16-2048), max_epochs (1-500), patience (1-100) and
+        inner_validation_fraction (0.05-0.5). For transformer, batch_size x sequence_steps^2 x
+        layers must also be at most 16777216 (laptop memory). Epochs are chosen by early stopping
+        on the last part of the training split, never on validation.
+      enum: [linear, random_forest, xgboost, lstm, gru, cnn_lstm, transformer]
+
     ContextSet:
       type: string
       description: Context ablation from the specification.

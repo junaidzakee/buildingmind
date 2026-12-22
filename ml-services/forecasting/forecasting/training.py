@@ -57,6 +57,8 @@ def _spec(payload: Any) -> dict[str, Any]:
             else:
                 integer, low, high = allowed[key]
                 validation.number(value, f"config.{key}", errors, integer=integer, low=low, high=high)
+        if not errors:
+            errors.extend(algorithms.config_errors(algorithm, config))
     validation.raise_if(errors, "Invalid training request")
     return {"building_id": building_id, "algorithm": algorithm, "target": target, "context_set": context_set,
             "horizons": horizons, "hyper": config}
@@ -85,11 +87,13 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
 
     bundle: dict[str, Any] = {"spec": spec, "models": {}, "columns": {}, "residual_q": {}, "residual_std": {},
                               "timezone": info.timezone, "fit_end": tr_end,
+                              "sequence_steps": algorithms.sequence_steps(spec["algorithm"], spec["hyper"]),
                               "interval": {"method": "rolling", "days": intervals.ROLLING_DAYS, "level": intervals.LEVEL}}
     metrics: dict[str, Any] = {"target": spec["target"]}
     source, assumptions = None, []
     for i, h in enumerate(spec["horizons"], 1):
-        fs = features.build(frame, spec["target"], h, spec["context_set"], info.timezone, info.holidays)
+        fs = features.build(frame, spec["target"], h, spec["context_set"], info.timezone, info.holidays,
+                            bundle["sequence_steps"])
         source, assumptions = fs.occupancy_source, fs.assumptions
         X, y, _ = _rows(fs, tr_start, tr_end, h)
         Xv, yv, nv = _rows(fs, va_start, va_end, h)
@@ -175,7 +179,8 @@ def evaluate(model_ids: list[str], split: str = "test", progress: Progress | Non
                                      (end + LOOKAHEAD).to_pydatetime())
         scores: dict[str, Any] = {}
         for h, model in bundle["models"].items():
-            fs = features.build(frame, spec["target"], h, spec["context_set"], info.timezone, info.holidays)
+            fs = features.build(frame, spec["target"], h, spec["context_set"], info.timezone, info.holidays,
+                                bundle.get("sequence_steps", 0))
             X, y, naive = _rows(fs, start, end, h)
             pred = model.predict(X[bundle["columns"][h]])
             for k, v in regression_report(y, pred, naive).items():

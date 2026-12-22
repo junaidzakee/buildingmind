@@ -3,6 +3,8 @@
     python -m forecasting.experiments ablation --building b-solace --target electric_power_gross \
         --algorithms linear random_forest xgboost
 
+The deep models are run the same way: --algorithms lstm gru cnn_lstm transformer.
+
 Trains every (algorithm, context set) pair on the train split, scores it on validation and
 test, and stores everything in ml.model (metrics prefixed val_ / test_). Prints a one-line
 summary per model; full results stay in the database (reports only on request).

@@ -1,6 +1,7 @@
 """Algorithm plugins, registered by name (ARCHITECTURE section 5). The specification's
-baseline ML set: linear regression, random forest, XGBoost. Deep models (LSTM, GRU,
-CNN-LSTM, Transformer) are the advanced phase and plug in here under new names."""
+baseline ML set: linear regression, random forest, XGBoost; and its advanced phase, the deep
+models LSTM, GRU, CNN-LSTM and Transformer (forecasting/deep.py), which also read a window of
+recent load (sequence_steps)."""
 
 from __future__ import annotations
 
@@ -16,8 +17,9 @@ from sklearn.preprocessing import StandardScaler
 from xgboost import XGBRegressor
 
 from bm_common.problems import ApiError
+from forecasting import deep
 
-ALGORITHMS = ("linear", "random_forest", "xgboost")
+ALGORITHMS = ("linear", "random_forest", "xgboost", *deep.KINDS)
 # Hyperparameters each algorithm accepts in TrainRequest.config: (integer, minimum, maximum).
 HYPERPARAMETERS: dict[str, dict[str, tuple[bool, float, float | None]]] = {
     "linear": {"alpha": (False, 0.0, None)},
@@ -26,8 +28,15 @@ HYPERPARAMETERS: dict[str, dict[str, tuple[bool, float, float | None]]] = {
     "xgboost": {"n_estimators": (True, 1, 5000), "learning_rate": (False, 0.0001, 1.0), "max_depth": (True, 1, 32),
                 "min_child_weight": (False, 0.0, None), "early_stopping_rounds": (True, 1, 1000),
                 "inner_validation_fraction": (False, 0.05, 0.5)},
+    **{kind: dict(deep.HYPERPARAMETERS) for kind in deep.KINDS},
 }
 EMBARGO = pd.Timedelta(days=1)
+
+
+def sequence_steps(algorithm: str, config: dict[str, Any]) -> int:
+    """Window of recent load the algorithm reads (features.build sequence_steps); 0 for the
+    tabular algorithms."""
+    return deep.sequence_steps(config) if algorithm in deep.KINDS else 0
 
 
 def inner_split(X: pd.DataFrame, horizon_min: int, fraction: float) -> tuple[np.ndarray, np.ndarray]:
@@ -68,5 +77,15 @@ def fit(algorithm: str, X: pd.DataFrame, y: pd.Series, config: dict[str, Any], h
         model = XGBRegressor(n_estimators=n_trees, **params).fit(X, y, verbose=False)
         return model, {"n_estimators": n_trees, "inner_fit_rows": int(fit_rows.sum()),
                        "inner_stop_rows": int(stop_rows.sum())}
+    if algorithm in deep.KINDS:
+        # epochs by early stopping on the same purged inner split, then refit on the training split
+        fit_rows, stop_rows = inner_split(X, horizon_min, float(config.get("inner_validation_fraction", 0.15)))
+        model = deep.DeepRegressor(algorithm, config, seed=seed)
+        return model, model.fit(X, y, fit_rows, stop_rows)
     raise ApiError("VALIDATION_FAILED", f"unknown algorithm '{algorithm}'; available: {', '.join(ALGORITHMS)}",
                    errors=[{"field": "algorithm", "message": f"one of {list(ALGORITHMS)}"}])
+
+
+def config_errors(algorithm: str, config: dict[str, Any]) -> list[dict[str, str]]:
+    """Cross-field limits beyond the per-field ranges (only the deep models have any)."""
+    return deep.config_errors(algorithm, config) if algorithm in deep.KINDS else []

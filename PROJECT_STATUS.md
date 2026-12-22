@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-20
+Last updated: 2026-12-23
 
 ## Done
 
@@ -34,6 +34,11 @@ Last updated: 2026-12-20
     - H3: the ~79% day-ahead coverage came from in-sample calibration plus a higher, more variable test-year load (not from missing data, DST or boundaries). Served intervals are now rolling 56-day residual quantiles (past data only), chosen on validation: test day-ahead coverage 88–89% (static 78–80%), but 61–78% wider. Coverage is stored on all rows and on measured targets only.
     - Day-ahead, XGBoost now stops at 8–9 trees and is the weakest model on validation; linear is the most accurate on test; no model beats seasonal naive by much day-ahead (MASE 0.90–1.00).
   - Tests: 58 forecasting tests (real PostgreSQL, least-privilege login, contract checks, malformed-input, leakage and interval-causality regressions, tampered-artefact refusal, fresh-process startup); ingestion 22/22, backend 21/21, smoke 12/12, contracts 0 failures.
+  - Deep models (service 0.3.0, contract 1.1.0, `feat/s1-deep-models`): LSTM, GRU, CNN-LSTM and Transformer in PyTorch (CPU, 6k–15k parameters), each over the last 32 load values plus the context set's features; epochs by early stopping on the purged last 15% of training, then refit; same splits, intervals, registry and selection. PyTorch runs in a helper process (`python -m forecasting.nets`), because PyTorch and XGBoost crash in one process on macOS (different OpenMP runtimes).
+    - SolAce, 4 algorithms x 3 contexts trained and tested on 2026-12-22 (48 horizon models, metrics in `ml.model`; research doc §8). At every horizon, validation and test MAE are below every classical model for 11 of 12 deep models (the Transformer with full context ties at 15 min on validation and is worse on test): best by validation, CNN-LSTM + weather, test MAE 0.0147 kW at 15 min (ACTIVE random forest 0.0183); day-ahead test MASE 0.80–0.83 (classical 0.90–1.00). One split and one seed only.
+    - Random forest stays ACTIVE; no deep model was activated. Without an ACTIVE model the unchanged rule would select CNN-LSTM + weather.
+    - Review of PR #35: helper killed and restarted after any failure or time-out, reply channel moved off fd 1, failed deep jobs not retried, laptop limits (sequence_steps ≤ 192, batch_size ≤ 2048, Transformer memory budget).
+    - Tests: 78 forecasting tests (20 new: sequence features are past-only, determinism and pickling, early stopping on the inner split only, spies proving validation and test rows are never seen, serving and evaluation, malformed deep requests, PyTorch kept out of the service process, XGBoost and PyTorch in one job, helper crash and time-out recovery, Transformer memory budget, no retry of failed deep jobs).
 
 - **Build step 4b — S2 occupancy and comfort** (PR #2, merged into `main`); method and all numbers in [`docs/research/S2_OCCUPANCY_COMFORT.md`](docs/research/S2_OCCUPANCY_COMFORT.md):
   - `ml-services/occupancy-comfort`: zone presence and count prediction (15, 30, 60, 1440 min; feature sets CALENDAR_LAGS / WITH_SENSORS; linear, random forest, XGBoost; baselines persistence, yesterday, profile); PMV/PPD (ISO 7730:2005, ASHRAE 55-2023), adaptive EN 16798-1, comfort class and score with documented defaults; occupancy-dependent comfort constraints; zone comfort score; learned comfort class on ASHRAE DB II; all contract endpoints, train/evaluate jobs, Docker image and compose services.
@@ -147,9 +152,9 @@ Read-only review using training and validation data only. No model, result, migr
 - Observed weather stands in for a weather forecast (weather results are an upper bound).
 - 4.7% of test targets are gap-filled; scored, and reported separately for coverage.
 - One ACTIVE model per building regardless of target.
-- Single split and seed; small differences between models are not shown to be significant.
+- Single split and seed (deep models included); small differences between models are not shown to be significant.
 - Rolling intervals need 28 days of post-training history (static before that); lower bounds can go below zero.
-- Not built yet: deep models (LSTM, GRU, CNN-LSTM, Transformer), DFAB/UMAR ablation, service-account tokens for backend calls, CI.
+- Not built yet: DFAB/UMAR ablation, service-account tokens for backend calls, CI.
 
 ## Next (build order, ARCHITECTURE §13)
 

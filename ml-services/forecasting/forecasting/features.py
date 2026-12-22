@@ -44,7 +44,9 @@ def occupancy_source(frame: pd.DataFrame) -> str | None:
 
 
 def build(frame: pd.DataFrame, target: str, horizon_min: int, context_set: str, timezone: str,
-          holidays: set[date]) -> FeatureSet:
+          holidays: set[date], sequence_steps: int = 0) -> FeatureSet:
+    """sequence_steps > 0 adds the window of recent load the deep models read: seq_lag_000 is the
+    load at the issue time, seq_lag_001 the step before, and so on (all known at the issue time)."""
     if target not in frame:
         raise ApiError("CAPABILITY_MISSING", f"no '{target}' data in range", missing=[target])
     h = horizon_min // STEP_MIN
@@ -99,6 +101,10 @@ def build(frame: pd.DataFrame, target: str, horizon_min: int, context_set: str, 
             X["schedule_at_target"] = frame["occupancy_synthetic"].shift(-h)
             fs_assumptions.append({"field": "occupancy_synthetic", "value": None, "unit": "count",
                                    "reason": "synthetic occupancy used only as a known schedule input"})
+
+    if sequence_steps:
+        X = pd.concat([X, pd.DataFrame({f"seq_lag_{k:03d}": y_now.shift(k) for k in range(sequence_steps)},
+                                       index=X.index)], axis=1)
 
     y = y_now.shift(-h)
     naive = y_now.shift(STEPS_PER_DAY - h) if h <= STEPS_PER_DAY else y_now.shift(STEPS_PER_WEEK - h)

@@ -369,3 +369,210 @@ def test_rolling_interval_uses_only_past_residuals():
     assert -2.0 < lo[t] < -1.3 and 1.3 < hi[t] < 2.0                 # about the 5% / 95% normal quantiles
     l3, h3, is_rolling = intervals.with_fallback(lo, hi, (-9.0, 9.0))
     assert l3[idx[0]] == -9.0 and not is_rolling[idx[0]] and is_rolling[t]
+
+
+# ---------------------------------------------------------------- deep models (LSTM, GRU, CNN-LSTM, Transformer)
+from forecasting import deep  # noqa: E402
+
+FAST = {"max_epochs": 3, "patience": 2, "sequence_steps": 8, "hidden": 8}
+
+
+def _toy(n: int = 3000):
+    idx = pd.date_range("2022-01-01T00:00Z", periods=n, freq="15min")
+    rng = np.random.default_rng(0)
+    load = pd.Series(1 + np.sin(np.arange(n) * 2 * np.pi / 96) + 0.05 * rng.normal(size=n), index=idx)
+    frame = pd.DataFrame({"electric_power_total": load})
+    fs = features.build(frame, "electric_power_total", 60, "ENERGY_ONLY", "UTC", set(), sequence_steps=8)
+    have = fs.y.notna() & fs.X["seq_lag_007"].notna()
+    return fs.X[have], fs.y[have]
+
+
+def test_sequence_features_are_past_load_only():
+    idx = pd.date_range("2022-01-03T00:00Z", periods=800, freq="15min")
+    frame = pd.DataFrame({"electric_power_total": np.arange(800, dtype=float)}, index=idx)
+    plain = features.build(frame, "electric_power_total", 60, "ENERGY_ONLY", "UTC", set())
+    fs = features.build(frame, "electric_power_total", 60, "ENERGY_ONLY", "UTC", set(), sequence_steps=16)
+    assert not any(c.startswith(deep.SEQ_PREFIX) for c in plain.X.columns)
+    t = idx[500]
+    for k in range(16):
+        assert fs.X.at[t, f"seq_lag_{k:03d}"] == 500 - k        # load k steps before the issue time
+    assert fs.y[t] == 504                                        # label: issue + 60 min
+    assert list(fs.X.columns[: len(plain.X.columns)]) == list(plain.X.columns)
+
+
+@pytest.mark.parametrize("kind", deep.KINDS)
+def test_deep_models_learn_are_deterministic_and_survive_pickling(kind, tmp_path):
+    import joblib
+    X, y = _toy()
+    a, info = algorithms.fit(kind, X, y, FAST, 60)
+    b, _ = algorithms.fit(kind, X, y, FAST, 60)
+    pa, pb = a.predict(X), b.predict(X)
+    assert np.array_equal(pa, pb)                                # fixed seed: identical models
+    assert 1 <= info["epochs"] <= FAST["max_epochs"] and info["parameters"] > 0
+    assert np.mean(np.abs(pa - y.to_numpy())) < np.mean(np.abs(y.to_numpy() - y.mean()))  # beats the mean
+    joblib.dump(a, tmp_path / "m.joblib")
+    assert np.array_equal(joblib.load(tmp_path / "m.joblib").predict(X), pa)
+    with pytest.raises(KeyError):                                # a missing input column is an error
+        a.predict(X.drop(columns=["seq_lag_007"]))
+
+
+def test_deep_early_stopping_uses_only_the_purged_inner_split(monkeypatch):
+    """Every row the network fits or early-stops on comes from the rows given to fit, and the
+    inner split is purged: no fitting label reaches the early-stopping block."""
+    X, y = _toy()
+    seen = {}
+    real = deep.DeepRegressor.fit
+
+    def spy(self, X_, y_, fit_rows, stop_rows):
+        seen.update(index=X_.index, fit=X_.index[fit_rows], stop=X_.index[stop_rows])
+        return real(self, X_, y_, fit_rows, stop_rows)
+
+    monkeypatch.setattr(deep.DeepRegressor, "fit", spy)
+    algorithms.fit("lstm", X, y, FAST, 60)
+    assert seen["index"].equals(X.index)
+    assert (seen["fit"] + pd.Timedelta(minutes=60)).max() < seen["stop"].min() - algorithms.EMBARGO
+    assert len(seen["stop"]) == len(X) - int(len(X) * 0.85)
+
+
+@pytest.mark.parametrize("kind", ["lstm", "transformer"])
+def test_deep_training_never_touches_validation_or_test_rows(env, monkeypatch, kind):
+    """H2 for the deep models: every array that reaches the network during fitting (training rows,
+    early-stopping rows, scaler statistics) has issue and label times inside the training split."""
+    seen, fitting = [], {"on": False}
+    real_fit, real_arrays, real_scalers = deep.DeepRegressor.fit, deep.DeepRegressor._arrays, deep.DeepRegressor._scalers
+
+    def fit(self, *a, **k):
+        fitting["on"] = True
+        try:
+            return real_fit(self, *a, **k)
+        finally:
+            fitting["on"] = False
+
+    def arrays(self, X):
+        if fitting["on"]:
+            seen.append(X.index)
+        return real_arrays(self, X)
+
+    def scalers(self, X, y):
+        seen.append(X.index)
+        return real_scalers(self, X, y)
+
+    monkeypatch.setattr(deep.DeepRegressor, "fit", fit)
+    monkeypatch.setattr(deep.DeepRegressor, "_arrays", arrays)
+    monkeypatch.setattr(deep.DeepRegressor, "_scalers", scalers)
+    result = training.train({"building_id": "b-syn", "algorithm": kind,
+                             "config": {"target": "electric_power_total", "context_set": "ENERGY_WEATHER_OCCUPANCY",
+                                        "horizons": [15, 1440], **FAST}})
+    train_end = pd.Timestamp("2022-02-10T00:00Z")
+    assert len(seen) == 2 * 5   # per horizon: probe scaler, probe rows, stop rows, refit scaler, refit rows
+    for i, index in enumerate(seen):
+        h = 15 if i < 5 else 1440
+        assert (index + pd.Timedelta(minutes=h)).max() < train_end
+    m = result["metrics"]
+    assert m["fit_h15_epochs"] >= 1 and "val_h15_mae" in m and "val_h1440_mase" in m
+
+
+def test_deep_model_serves_forecasts_intervals_and_evaluation(client, env):
+    """A deep model goes through the same registry, evaluation, rolling intervals and API."""
+    r = client.post("/v1/models/train", json={"dataset_id": "syn", "building_id": "b-syn", "algorithm": "gru",
+                                              "config": {"target": "electric_power_total", "context_set": "ENERGY_WEATHER",
+                                                         "horizons": [15, 60], **FAST}})
+    assert r.status_code == 202 and jobs.run_worker(worker.HANDLERS, once=True) == 1
+    job = client.get(r.headers["Location"]).json()
+    assert job["status"] == "SUCCEEDED", job
+    model_id = job["result"]["model_id"]
+    assert_contract(job["result"], "common.v1.yaml#/components/schemas/ModelSummary")
+    assert job["result"]["algorithm"] == "gru"
+    training.evaluate([model_id], "test")
+    metrics = env.execute("SELECT metrics FROM ml.model WHERE id = %s", (model_id,)).fetchone()[0]
+    assert metrics["test_h15_mae"] > 0 and 0 <= metrics["test_h15_coverage"] <= 1
+    body = client.post("/v1/forecasts", json={"building_id": "b-syn", "target": "electric_power_total",
+                                              "issue_time": "2022-02-25T08:00:00Z", "horizons_min": [15, 60],
+                                              "model_id": model_id}).json()
+    assert_contract(body, "forecasting.v1.yaml#/components/schemas/ForecastResponse")
+    assert all(f["lower"] <= f["value"] <= f["upper"] for f in body["forecasts"])
+    assert body["provenance"]["model_id"] == model_id
+
+
+@pytest.mark.parametrize("config,field", [
+    ({"hidden": 0}, "config.hidden"), ({"sequence_steps": 193}, "config.sequence_steps"),
+    ({"batch_size": 4096}, "config.batch_size"),
+    ({"dropout": 1.5}, "config.dropout"), ({"max_epochs": 2.5}, "config.max_epochs"),
+    ({"n_estimators": 10}, "config.n_estimators"),
+])
+def test_malformed_deep_training_requests_are_400(client, config, field):
+    r = client.post("/v1/models/train", json={"dataset_id": "syn", "building_id": "b-syn", "algorithm": "lstm",
+                                              "config": config})
+    assert r.status_code == 400 and field in {e["field"] for e in r.json()["errors"]}, r.text
+
+
+def test_transformer_memory_budget_is_enforced(client):
+    """batch_size x sequence_steps^2 x layers is capped for the Transformer (laptop memory)."""
+    big = {"sequence_steps": 192, "batch_size": 1024}               # 37.7M > 2^24
+    r = client.post("/v1/models/train", json={"dataset_id": "syn", "building_id": "b-syn",
+                                              "algorithm": "transformer", "config": big})
+    assert r.status_code == 400 and "config.batch_size" in {e["field"] for e in r.json()["errors"]}, r.text
+    assert deep.config_errors("lstm", big) == []                    # recurrent models scale linearly
+    assert deep.config_errors("transformer", {"sequence_steps": 192, "batch_size": 455}) == []
+
+
+def test_deep_helper_recovers_from_a_crash_and_a_timeout(monkeypatch):
+    """A dead or hung helper is killed and restarted on the next call, never left out of step."""
+    X, y = _toy(1500)
+    model, _ = algorithms.fit("gru", X, y, FAST, 60)
+    expected = model.predict(X)
+    proc = deep._HELPER._proc
+    proc.kill()                                                     # helper dies between calls
+    proc.wait()
+    assert np.array_equal(model.predict(X), expected)              # the next call restarts it
+    assert deep._HELPER._proc is not proc
+    monkeypatch.setitem(deep.CALL_TIMEOUT, "predict", 0.001)
+    with pytest.raises(deep.HelperError, match="timed out"):
+        model.predict(X)
+    assert deep._HELPER._proc is None
+    monkeypatch.setitem(deep.CALL_TIMEOUT, "predict", 600.0)
+    assert np.array_equal(model.predict(X), expected)
+
+
+def test_failed_deep_jobs_are_not_retried(monkeypatch):
+    from bm_common.jobs import PermanentJobError
+    from forecasting import worker
+
+    def boom(*a, **k):
+        raise deep.HelperError("deep-model helper process stopped (exit code -9): EOFError")
+    monkeypatch.setattr(worker.training, "train", boom)
+    ctx = type("Ctx", (), {"payload": {}, "job_id": "j", "progress": None})()
+    with pytest.raises(PermanentJobError):
+        worker.handle_train(ctx)
+
+
+def test_pytorch_stays_out_of_the_service_process():
+    """On macOS PyTorch 2.15 and XGBoost 3.4 crash in one process (OpenMP); the deep models run
+    PyTorch in deep.py's helper process, so this process may fit XGBoost after a deep model."""
+    import sys
+    X, y = _toy(1500)
+    deep_model, _ = algorithms.fit("gru", X, y, FAST, 60)
+    xgb, _ = algorithms.fit("xgboost", X, y, {"n_estimators": 20}, 60)
+    assert "torch" not in sys.modules
+    assert np.isfinite(deep_model.predict(X)).all() and np.isfinite(xgb.predict(X)).all()
+
+
+def test_deep_models_work_when_the_main_module_imports_xgboost():
+    """Regression: a multiprocessing helper re-imported the caller's main module (for example
+    forecasting.experiments, which imports XGBoost) and crashed; the helper is now a plain
+    `python -m forecasting.nets` process."""
+    import subprocess
+    import sys
+    code = ("import xgboost, numpy as np, pandas as pd\n"
+            "from forecasting import algorithms\n"
+            "idx = pd.date_range('2022-01-01', periods=1500, freq='15min', tz='UTC')\n"
+            "rng = np.random.default_rng(0)\n"
+            "X = pd.DataFrame({f'seq_lag_{k:03d}': rng.normal(size=1500) for k in range(8)}, index=idx)\n"
+            "X['a'] = rng.normal(size=1500); y = pd.Series(rng.normal(size=1500), index=idx)\n"
+            "cfg = {'max_epochs': 2, 'sequence_steps': 8, 'hidden': 8}\n"
+            "for algo in ('xgboost', 'lstm', 'xgboost', 'transformer'):\n"
+            "    m, _ = algorithms.fit(algo, X, y, cfg if algo != 'xgboost' else {'n_estimators': 10}, 15)\n"
+            "    assert np.isfinite(m.predict(X)).all()\n"
+            "print('ok')\n")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0 and r.stdout.strip() == "ok", r.stderr[-800:]
