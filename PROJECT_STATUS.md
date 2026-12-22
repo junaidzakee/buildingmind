@@ -156,7 +156,7 @@ Read-only review using training and validation data only. No model, result, migr
 1. ~~OpenAPI files in `contracts/openapi/` for every service, with Prism mocks.~~ Done; run the mocks once Docker images may be pulled.
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
-4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) merged in PR #9; stage 2 paused for model remediation `m2.2` (R0 documentation and R1 evaluation framework done; R2 not adopted; R3 closure gate: DFAB B passed CV and validation confirmation, code-reviewed and merged in PR #13, separate 13.12 review not yet held, adoption undecided; stage 2a, the execution-safety foundation only, authorized 2026-12-14, merged in PRs #16–#22 and audited 2026-12-20; the production manifest is empty, so it approves no real model; stage 2b-α (synthetic-only engine engineering, 2b.1–2b.4) authorized 2026-12-20: 2b.1 timeline simulator merged in PR #25, 2b.2 request parsing and validity checks merged in PR #27; 2026-12-21: 2b.3, 2b.4 and an in-memory 2b.5 orchestrator authorized (research doc 13.15), 2b.3 implemented and in review)** (see below)), then optimisation.
+4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) merged in PR #9; stage 2 paused for model remediation `m2.2` (R0 documentation and R1 evaluation framework done; R2 not adopted; R3 closure gate: DFAB B passed CV and validation confirmation, code-reviewed and merged in PR #13, separate 13.12 review not yet held, adoption undecided; stage 2a, the execution-safety foundation only, authorized 2026-12-14, merged in PRs #16–#22 and audited 2026-12-20; the production manifest is empty, so it approves no real model; stage 2b-α (synthetic-only engine engineering, 2b.1–2b.4) authorized 2026-12-20: 2b.1 timeline simulator merged in PR #25, 2b.2 request parsing and validity checks merged in PR #27; 2026-12-21: 2b.3, 2b.4 and an in-memory 2b.5 orchestrator authorized (research doc 13.15); 2b.3 merged in PR #29, 2b.4 in PR #30 and 2b.5 in PR #31 (2026-12-22): synthetic-only engineering, no real-building run and no validation of intervention effects; 2b.6 not authorized; status record research doc 13.19)** (see below)), then optimisation.
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
@@ -197,8 +197,10 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
     doc 13.13 part 10.
 - **Stage 2b-α — synthetic-only engine engineering** (authorized 2026-12-20, owner decision D1 option B;
   research doc 13.14; extended 2026-12-21, research doc 13.15: the owner authorized 2b.3 with its decisions,
-  2b.4 and a synthetic-only, in-memory 2b.5 orchestrator; in progress: 2b.1 and 2b.2 complete, 2b.3
-  implemented and in review, not merged):
+  2b.4 and a synthetic-only, in-memory 2b.5 orchestrator; 2b.1–2b.5 merged (PRs #25, #27, #29, #30, #31),
+  which completes the authorized synthetic-only engineering; this is software engineering, not research or
+  real-world validation: real-building execution stays paused, the production manifest is empty, and no
+  intervention effect or energy saving is validated or claimed; 2b.6 is not authorized; research doc 13.19):
   - Authorized: synthetic-only engineering and testing of 2b.1 timeline simulator, 2b.2 request parsing,
     scope and validity checks, 2b.3 historical input builder and split policy, 2b.4 energy and peak KPIs.
   - Each submilestone needs its own implementation plan and explicit owner approval before implementation,
@@ -272,9 +274,11 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
     - Not changed: frozen modules, the 2b.1 simulator, Stage 2a modules, contracts, migrations (V11 is still
       the latest), the empty manifest and the `m2`/`m2.1` allowlists. Software correctness only: no
       evidence of intervention accuracy or energy savings, and no real-building or real-model run.
-  - **2b.3 historical input builder and split policy — implemented, in review, not merged** (plan revision 5;
-    owner decisions of 2026-12-21: D4 option A, D-2b3-2 to D-2b3-13 as recommended, T2, D-2b3-11 not
-    approved; research doc 13.15 parts 2 and 5; branch `feat/twin-m3-stage2b3-inputs`):
+  - **2b.3 historical input builder and split policy — complete** (plan revision 5; owner decisions of
+    2026-12-21: D4 option A, D-2b3-2 to D-2b3-13 as recommended, T2, D-2b3-11 not approved; research doc
+    13.15 parts 2 and 5; independent read-only audit: pass with non-blocking findings; merged in PR #29,
+    head `822b137`, merge `5f14b58`, 2026-12-21 17:44 UTC; full digital-twin suite on merged `main`:
+    2,457 passed, 2 skipped, 0 failed):
     - New `twin/scenario_split.py` (pure split policy: parsing, normalized-instant consistency, read window,
       rules M and X, option A) and `twin/scenario_inputs.py` (metadata, split consistency and policy before
       the single bounded observation query; T2 structural target in memory; frozen run construction; exactly
@@ -286,8 +290,9 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
       not caught are masked by another invariant or unreachable (research doc 13.15 part 5).
     - Not changed: the twelve frozen modules, contracts, migrations (V11 latest), the empty manifest and the
       `m2`/`m2.1` allowlists. Software correctness only: no evidence of intervention accuracy or savings.
-  - **2b.4 energy and peak KPIs — implemented, in review, not merged** (authorized 2026-12-21; research doc
-    13.16; branch `feat/twin-m3-stage2b4-kpis`, stacked on 2b.3):
+  - **2b.4 energy and peak KPIs — complete** (authorized 2026-12-21; research doc 13.16; independent
+    read-only audit: pass with non-blocking findings; merged in PR #30, head `0ac7e8b`, merge `945feec`,
+    2026-12-21 20:09 UTC; full digital-twin suite on merged `main`: 2,510 passed, 3 skipped, 0 failed):
     - New `twin/scenario_kpis.py` (pure): valve heat of the simulated valves, modelled HVAC thermal power
       from the control model's power model, energy (Σ|P|Δt) and peak (max |P|), byte-equal to the milestone-2
       evaluation arithmetic; HVAC_THERMAL only with a power model, else UNAVAILABLE (null); cost and CO2
@@ -297,8 +302,11 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
     - Tests: `tests/test_scenario_kpis.py` (54, synthetic). Full digital-twin suite 2,510 passed, 3 skipped
       (platform `longdouble` cases), 0 failed; macOS arm64, Python 3.12.13; Linux not tested. Mutation
       checks: 23 of 24 caught (the survivor is equivalent).
-  - **2b.5 in-memory scenario orchestrator — implemented, in review, not merged** (authorized 2026-12-21;
-    research doc 13.17; branch `feat/twin-m3-stage2b5-engine`, stacked on 2b.4):
+  - **2b.5 in-memory scenario orchestrator — complete** (authorized 2026-12-21; research doc 13.17;
+    independent read-only audit of `2724d7a`: pass with non-blocking findings, F1 fixed in `d55074b` and
+    re-audited, test gap N1 closed in `6ab7f17` and re-audited with no findings; merged in PR #31, head
+    `6ab7f17`, merge `dd2fc6e`, 2026-12-22 13:59 UTC; full digital-twin suite on merged `main`: 2,556
+    passed, 3 skipped, 0 failed):
     - New `twin/scenario_engine.py`: `run_scenario(raw_request, pairing_id)` = 2b.2 parsing and validity, an
       action gate (SET_SETPOINT refused), the stage 2a execution guard, a cross-check of the stored scope
       against the verified views, 2b.3 inputs, 2b.1 baseline and what-if simulation and 2b.4 KPIs, in
@@ -311,9 +319,16 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
     - Audit fix F1 (2026-12-22): `simulate` refuses inputs whose start or zone set differ from the
       request's (before any simulation or KPI); 9 tests added (45). Full suite 2,555 passed, 3 skipped, 0
       failed.
+    - Re-audit N1 (2026-12-22, test only): a same-count zone substitution is refused; 1 test added (46).
+      Full suite 2,556 passed, 3 skipped, 0 failed.
+  - **Optional audit follow-ups** (open, none blocking; recorded in research doc 13.19): from the PR #30
+    audit, F2 (64-zone limit untested), F3 (zero-step check not tested on its own), F4 (energy wording:
+    absolute power per step, then summed) and F5 (extended-precision check skipped on macOS; Linux not
+    tested); from the PR #31 audit, F2–F6 (model versions in the outcome, a power zone without a
+    controller, a step-count mismatch, capability notes, the pairing id type check on its own).
   - **Blocked** (research doc 13.18): 2b.6 real-data runs; R4–R7; S2 comfort, stored heat, D14, D-ENV,
     persistence, CLI, HTTP and contract work; SET_SETPOINT execution.
-- **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13; stage 2a, above, is closed and stage 2b-α, above, is the only other authorized part; D2, D4 and D8–D11 still unapproved, D3 and D7 approved for stage 2a only, and D5, D6 and D12 approved for 2b.2's synthetic scope only; the 2b submilestones 2b.1–2b.6 regroup the stages below as a plan of future work and authorize nothing by themselves: the stage 2b-α authorization covers 2b.1–2b.4 and, since 2026-12-21 (research doc 13.15), an in-memory, synthetic-only 2b.5 orchestrator; 2b.1 and 2b.2 are complete, 2b.3 is implemented and in review, and 2b.6 (real-data runs) is not authorized): 2 timeline simulation (equal to the milestone-2 closed loop
+- **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13; stage 2a, above, is closed and stage 2b-α, above, is the only other authorized part; D2, D4 and D8–D11 still unapproved, D3 and D7 approved for stage 2a only, and D5, D6 and D12 approved for 2b.2's synthetic scope only; the 2b submilestones 2b.1–2b.6 regroup the stages below as a plan of future work and authorize nothing by themselves: the stage 2b-α authorization covers 2b.1–2b.4 and, since 2026-12-21 (research doc 13.15), an in-memory, synthetic-only 2b.5 orchestrator; 2b.1–2b.5 are merged (synthetic-only engineering), and 2b.6 (real-data runs) is not authorized): 2 timeline simulation (equal to the milestone-2 closed loop
   for constant timelines); 3 inputs and validity checks; 4 results (energy, peak, stored heat); 5 S2 comfort
   client, orchestrator, input hash and `scenario-verify`; 6 real-data runs on training/validation dates and docs;
   then full regression and PR.
@@ -326,5 +341,5 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
 - Carbon: Electricity Maps free CSVs were discontinued (Mar 2026); using the UNIGE typical-year hourly Swiss CO2 file in `data/raw/carbon/` instead. Optional: apply for Electricity Maps academic access for dated hourly series.
 - Confirm licences for NEST raw data and ROBOD.
 - Claude API key for the agentic-ai service (needed from S5 onward).
-- Git: GitHub repository `junaidzakee/buildingmind` (remote `origin`); S1, S2 and S3 merged into `main` through PRs #1–#3 (status record PR #4); S4 milestone 1 merged through PR #5 (status record PR #6, folded into PR #7); S4 milestone 2 merged through PR #7; milestone 2.1 merged through PR #8; M3 stage 1 through PR #9; remediation R0–R3 through PRs #10–#13; M3 stage 2a authorization and decisions through PRs #14–#15 and its code through PRs #16–#22. No CI is configured; checks are run locally.
+- Git: GitHub repository `junaidzakee/buildingmind` (remote `origin`); S1, S2 and S3 merged into `main` through PRs #1–#3 (status record PR #4); S4 milestone 1 merged through PR #5 (status record PR #6, folded into PR #7); S4 milestone 2 merged through PR #7; milestone 2.1 merged through PR #8; M3 stage 1 through PR #9; remediation R0–R3 through PRs #10–#13; M3 stage 2a authorization and decisions through PRs #14–#15, its code through PRs #16–#22 and its final audit record through PR #23; stage 2b-α authorization through PR #24; 2b.1 through PR #25 (closure record PR #26), 2b.2 through PR #27 (closure record PR #28), 2b.3 through PR #29, 2b.4 through PR #30 and 2b.5 through PR #31. No CI is configured; checks are run locally.
 - End-to-end smoke test: when the ingestion worker is running it can claim the smoke test's ingestion job (which fails by design on a missing file) before the "job is QUEUED" check, failing that check and the following 409 check. Not a backend defect; the test should tolerate a claimed job.

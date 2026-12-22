@@ -10,12 +10,15 @@ complete that is not merged and verified.
 | --- | --- | --- | --- |
 | 2b.3 input builder and split policy | **merged** (audited, owner-approved) | PR #29, merge `5f14b58` | `822b137` |
 | 2b.4 energy and peak KPIs | **merged** (audited, owner-approved) | PR #30, merge `945feec` | `0ac7e8b` |
-| 2b.5 in-memory orchestrator | audited at `2724d7a`; F1 fixed (`d55074b`, re-audit pass); N1 test added; re-audit pending, **not merged** | `feat/twin-m3-stage2b5-engine`, PR #31 → `main` | see F1 commit |
+| 2b.5 in-memory orchestrator | **merged** (audited at `2724d7a`; F1 fixed in `d55074b` and N1 in `6ab7f17`, each re-audited; owner-approved) | PR #31, merge `dd2fc6e` | `6ab7f17` |
 | 2b.6 real-data runs | **blocked**: real-building execution paused (13.8, 13.15 part 3) | — | — |
 | R4–R7 remediation | **blocked**: real-data experiments and open research decisions (13.8) | — | — |
 
-`main` is `945feec` (2b.3 and 2b.4 merged and verified on merged `main`). 2b.5 is not merged.
-`PROJECT_STATUS.md` still describes #29 and #30 as in review: corrected in the docs-only PR after #31.
+`main` is `dd2fc6e` (2b.3, 2b.4 and 2b.5 merged, each verified on merged `main`; full suite after #31:
+2,556 passed, 3 skipped, 0 failed). Full merge SHAs and the audit follow-up register: research doc 13.19.
+This completes the authorized synthetic-only engineering (2b.1–2b.5). It is not research or real-world
+validation: real-building execution stays paused, the production manifest is empty, the allowlists are
+`("m2", "m2.1")`, V11 is the latest migration, and no intervention effect or energy saving is claimed.
 
 ## Decisions in force (research doc 13.15)
 D4 option A; D-2b3-2 to D-2b3-13 as recommended; T2; D-2b3-11 not approved (no SET_SETPOINT in tests,
@@ -66,13 +69,11 @@ persistence, HTTP routes, contract changes, manifest entries and allowlist chang
 - Commit identity: `git -c user.email=143314014+junaidzakee@users.noreply.github.com commit`.
 
 ## Next action
-PRs #29 and #30 are merged. Remaining steps need the owner:
-1. Independent re-audit of PR #31's N1 head (test-only change), then the owner's merge decision (merge commit pinned with
-   `--match-head-commit`, branch kept), then the full suite on merged `main`.
-2. Docs-only PR after #31: stale status in `PROJECT_STATUS.md` and this file's history, merge SHAs, and
-   follow-ups F1–F5 from the #30 audit (zone limit test, zero-step test, per-step |P| wording, longdouble /
-   Linux note).
-3. Optional test additions from the #31 audit (F2–F6): model versions, a power zone without a controller,
-   a steps mismatch, capability notes, the pairing id type check on its own.
-4. Blocked until separately approved: 2b.6 real-data runs, R4–R7, S2 comfort, stored heat, D14, D-ENV,
+PRs #29, #30 and #31 are merged; the status reconciliation (#30 audit F1, #31 audit F7) is the docs-only
+PR `docs/twin-m3-stage2b5-closure`. Remaining steps need the owner:
+1. Optional, open (research doc 13.19): PR #30 audit F2 (64-zone limit test), F3 (zero-step test on its
+   own), F4 (per-step |P| energy wording), F5 (longdouble / Linux limitation); PR #31 audit F2–F6 (model
+   versions, a power zone without a controller, a step-count mismatch, capability notes, the pairing id
+   type check on its own). Each needs its own owner approval; none blocks.
+2. Blocked until separately approved: 2b.6 real-data runs, R4–R7, S2 comfort, stored heat, D14, D-ENV,
    persistence, CLI/HTTP/contracts (M4), SET_SETPOINT execution (research doc 13.18).
