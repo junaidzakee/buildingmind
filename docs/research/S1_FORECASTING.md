@@ -473,6 +473,8 @@ The aim was to improve accuracy, especially day-ahead, without refitting anythin
   - SolAce with perfect weather is 4.6% worse on test (0.0154 against 0.0147), although validation preferred *k* = 4.
 - **None of these differences is tested for significance.**
 - **Decision:** the ensemble is **not adopted**. The selection rule and the registered single models stay as they are. The six ensemble models stay READY in the registry as a documented negative result, and none was activated.
+  - A READY ensemble is never served by a context-set lookup (`registry.find`), because its validation MAE is optimistic by construction and would otherwise win the lookup. It is served only by explicit `model_id` or once activated.
+  - Serving cost: an ensemble calls every member, so one with several deep members multiplies the helper calls per forecast, including the rolling-interval recompute. Weigh this before activating one.
 - **No honest day-ahead improvement was found on validation that held on test.** Day-ahead skill stays at:
   - MASE 0.80–0.83 for the deep models on SolAce (§8);
   - 0.72–0.74 on UMAR (§9);
