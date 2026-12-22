@@ -129,3 +129,29 @@ def predict(kind: str, c: dict[str, Any], state: dict[str, np.ndarray], seq: np.
     net = _network(kind, c, static.shape[1])
     net.load_state_dict({k: torch.from_numpy(np.asarray(v)) for k, v in state.items()})
     return _run(net, seq, static)
+
+
+def serve() -> None:
+    """Helper-process loop: reads (function name, args) pickles from stdin, writes
+    ("ok", result) or ("error", message) pickles to stdout. Only deep.py starts it, and only
+    deep.py writes to it."""
+    import pickle
+    import sys
+    inp, out = sys.stdin.buffer, sys.stdout.buffer
+    sys.stdout = sys.stderr                     # stray prints must not corrupt the channel
+    calls = {"fit": fit, "predict": predict}
+    while True:
+        try:
+            name, args = pickle.load(inp)
+        except EOFError:
+            return
+        try:
+            reply = ("ok", calls[name](*args))
+        except Exception as e:  # reported to the caller, which raises it
+            reply = ("error", f"{type(e).__name__}: {e}")
+        pickle.dump(reply, out, protocol=pickle.HIGHEST_PROTOCOL)
+        out.flush()
+
+
+if __name__ == "__main__":
+    serve()

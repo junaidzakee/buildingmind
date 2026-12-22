@@ -14,17 +14,19 @@ No validation-year data is used here. The number of epochs is chosen by early st
 same purged inner split as XGBoost (the last 15% of the training rows, with a one-day embargo;
 algorithms.inner_split); the network is then refit on all training rows for that many epochs.
 
-PyTorch runs in one helper process (spawned on first use, reused afterwards) because on macOS it
-cannot share a process with XGBoost (see nets.py). Scaling happens here, so everything the
+PyTorch runs in one helper process, `python -m forecasting.nets` (started on first use, reused
+afterwards), because on macOS it cannot share a process with XGBoost (see nets.py). Scaling happens here, so everything the
 network sees passes through _scalers and _arrays in this process. Weights are stored as numpy
 arrays in the model bundle.
 """
 
 from __future__ import annotations
 
-import multiprocessing
+import pickle
+import subprocess
+import sys
+import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
 from typing import Any
 
 import numpy as np
@@ -41,29 +43,40 @@ HYPERPARAMETERS: dict[str, tuple[bool, float, float | None]] = {
     "learning_rate": (False, 1e-5, 0.1), "weight_decay": (False, 0.0, 1.0), "batch_size": (True, 16, 8192),
     "max_epochs": (True, 1, 500), "patience": (True, 1, 100), "inner_validation_fraction": (False, 0.05, 0.5),
 }
-_POOL: ProcessPoolExecutor | None = None
 
 
-def _pool() -> ProcessPoolExecutor:
-    global _POOL
-    if _POOL is None:
-        _POOL = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
-    return _POOL
+class _Helper:
+    """One long-lived `python -m forecasting.nets` process. Started explicitly (not with
+    multiprocessing, whose children re-import the caller's main module and with it XGBoost).
+    Calls are serialised; if the process dies it is restarted on the next call."""
+
+    def __init__(self):
+        self._proc: subprocess.Popen | None = None
+        self._lock = threading.Lock()
+
+    def call(self, name: str, *args):
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None:
+                self._proc = subprocess.Popen([sys.executable, "-m", "forecasting.nets"], stdin=subprocess.PIPE,
+                                              stdout=subprocess.PIPE)
+            try:
+                pickle.dump((name, args), self._proc.stdin, protocol=pickle.HIGHEST_PROTOCOL)
+                self._proc.stdin.flush()
+                status, value = pickle.load(self._proc.stdout)
+            except (EOFError, BrokenPipeError, OSError) as e:
+                code = self._proc.poll()
+                self._proc = None
+                raise RuntimeError(f"deep-model helper process stopped (exit code {code})") from e
+        if status != "ok":
+            raise RuntimeError(f"deep-model helper: {value}")
+        return value
+
+
+_HELPER = _Helper()
 
 
 def _call(name: str, *args):
-    global _POOL
-    try:
-        return _pool().submit(_dispatch, name, *args).result()
-    except Exception as e:
-        if type(e).__name__ == "BrokenProcessPool":   # helper died: start a fresh one next time
-            _POOL = None
-        raise
-
-
-def _dispatch(name: str, *args):
-    from forecasting import nets
-    return getattr(nets, name)(*args)
+    return _HELPER.call(name, *args)
 
 
 def sequence_steps(config: dict[str, Any]) -> int:

@@ -514,3 +514,24 @@ def test_pytorch_stays_out_of_the_service_process():
     xgb, _ = algorithms.fit("xgboost", X, y, {"n_estimators": 20}, 60)
     assert "torch" not in sys.modules
     assert np.isfinite(deep_model.predict(X)).all() and np.isfinite(xgb.predict(X)).all()
+
+
+def test_deep_models_work_when_the_main_module_imports_xgboost():
+    """Regression: a multiprocessing helper re-imported the caller's main module (for example
+    forecasting.experiments, which imports XGBoost) and crashed; the helper is now a plain
+    `python -m forecasting.nets` process."""
+    import subprocess
+    import sys
+    code = ("import xgboost, numpy as np, pandas as pd\n"
+            "from forecasting import algorithms\n"
+            "idx = pd.date_range('2022-01-01', periods=1500, freq='15min', tz='UTC')\n"
+            "rng = np.random.default_rng(0)\n"
+            "X = pd.DataFrame({f'seq_lag_{k:03d}': rng.normal(size=1500) for k in range(8)}, index=idx)\n"
+            "X['a'] = rng.normal(size=1500); y = pd.Series(rng.normal(size=1500), index=idx)\n"
+            "cfg = {'max_epochs': 2, 'sequence_steps': 8, 'hidden': 8}\n"
+            "for algo in ('xgboost', 'lstm', 'xgboost', 'transformer'):\n"
+            "    m, _ = algorithms.fit(algo, X, y, cfg if algo != 'xgboost' else {'n_estimators': 10}, 15)\n"
+            "    assert np.isfinite(m.predict(X)).all()\n"
+            "print('ok')\n")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0 and r.stdout.strip() == "ok", r.stderr[-800:]
