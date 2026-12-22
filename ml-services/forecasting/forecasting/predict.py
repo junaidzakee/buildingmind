@@ -68,7 +68,8 @@ def forecast(req: dict[str, Any]) -> dict[str, Any]:
 
     points, source, assumptions, methods = [], None, [], set()
     for h in req["horizons_min"]:
-        fs = features.build(frame, target, h, spec["context_set"], info.timezone, info.holidays)
+        fs = features.build(frame, target, h, spec["context_set"], info.timezone, info.holidays,
+                            bundle.get("sequence_steps", 0))
         source, assumptions = fs.occupancy_source, fs.assumptions
         x = fs.X.loc[[issue], bundle["columns"][h]]
         value = float(bundle["models"][h].predict(x)[0])
@@ -114,7 +115,8 @@ def expected_consumption(req: dict[str, Any]) -> dict[str, Any]:
         if STEP_MIN not in bundle["models"]:
             raise ApiError("MODEL_NOT_READY", "expected consumption needs a model trained for the 15-min horizon")
         frame = load_frame(conn, building_id, (start - LOOKBACK).to_pydatetime(), (end + LOOKAHEAD).to_pydatetime())
-    fs = features.build(frame, target, STEP_MIN, bundle["spec"]["context_set"], info.timezone, info.holidays)
+    fs = features.build(frame, target, STEP_MIN, bundle["spec"]["context_set"], info.timezone, info.holidays,
+                        bundle.get("sequence_steps", 0))
     issues = fs.X.index[(fs.X.index >= start - pd.Timedelta(minutes=STEP_MIN)) & (fs.X.index < end - pd.Timedelta(minutes=STEP_MIN))]
     pred = bundle["models"][STEP_MIN].predict(fs.X.loc[issues, bundle["columns"][STEP_MIN]])
     targets = issues + pd.Timedelta(minutes=STEP_MIN)
