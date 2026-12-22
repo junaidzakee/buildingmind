@@ -45,3 +45,28 @@ def test_known_weather_model_trains_and_reports_measured_only_mae(env):
     m = training.evaluate([model["model_id"]], "test")["results"][0]["metrics"]
     assert m["test_h15_mae_measured"] == pytest.approx(m["test_h15_mae"], abs=1e-6)   # synthetic data: all measured
     assert model["feature_set"] == "ENERGY_WEATHER_KNOWN"
+
+
+def test_measured_only_mae_leaves_out_gap_filled_targets(env, monkeypatch):
+    model = training.train({"building_id": "b-syn", "algorithm": "linear",
+                            "config": {"context_set": "ENERGY_WEATHER_KNOWN", "horizons": [15]}})
+    real = training.target_quality
+    errors = {}
+
+    def half_gap_filled(*args):
+        q = real(*args)
+        q[q.index.hour < 12] = 1.0   # mornings are gap-filled
+        return q
+    monkeypatch.setattr(training, "target_quality", half_gap_filled)
+    real_report = training.regression_report
+
+    def spy(y, pred, naive):        # keep the served errors to recompute the measured-only MAE
+        errors["e"] = pd.Series(np.abs(y.to_numpy() - np.asarray(pred)), index=y.index)
+        return real_report(y, pred, naive)
+    monkeypatch.setattr(training, "regression_report", spy)
+    m = training.evaluate([model["model_id"]], "test")["results"][0]["metrics"]
+    e = errors["e"]
+    afternoon = (e.index + pd.Timedelta(minutes=15)).hour >= 12
+    assert 0 < afternoon.sum() < len(e)
+    assert m["test_h15_mae_measured"] == pytest.approx(e[afternoon].mean(), abs=1e-9)
+    assert m["test_h15_mae"] == pytest.approx(e.mean(), abs=1e-6)

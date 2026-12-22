@@ -158,7 +158,7 @@ components:
         Context ablation from the specification. ENERGY_WEATHER uses observed weather at the
         target time as a perfect weather forecast (an upper bound). ENERGY_WEATHER_KNOWN (since
         1.3.0) uses only weather observed up to the issue time, with no forecast: a lower bound.
-        A real weather forecast would lie between the two.
+        A real weather forecast is expected to lie between the two.
       enum: [ENERGY_ONLY, ENERGY_WEATHER, ENERGY_WEATHER_OCCUPANCY, ENERGY_WEATHER_KNOWN]
 
     ForecastTarget:

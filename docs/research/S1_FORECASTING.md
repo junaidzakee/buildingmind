@@ -404,7 +404,7 @@ Downloading the series would therefore have changed nothing while appearing to f
   - the 24-hour mean;
   - for horizons under one day, the value one day before the target time.
 - **No look-ahead:** a test changes all weather after the issue time and checks that the feature row is unchanged.
-- `ENERGY_WEATHER`, which uses observed weather at the target time, stays the upper bound. A real weather forecast would lie between the two.
+- `ENERGY_WEATHER`, which uses observed weather at the target time, stays the upper bound. A real weather forecast is expected to lie between the two (not guaranteed: a model trained on noisy forecasts could fall outside).
 - **Models:** all seven algorithms were trained on the three buildings with the defaults and the unchanged protocol (2026-12-22, 21:31–22:49 UTC). Each was scored once on the test year.
 - Evaluation now also reports MAE on **measured targets only** (`test_h{h}_mae_measured`), so the effect of gap-filled targets is visible.
 
@@ -422,8 +422,10 @@ Downloading the series would therefore have changed nothing while appearing to f
 - **DFAB:**
   - **Almost all of the weather gain comes from knowing the future weather.** With known weather only, the best day-ahead model, CNN-LSTM, reaches a test MAE of 0.438 kW (MASE 0.81). That is 2% better than the best energy-only model (0.447) and far from the 0.287 reached with perfect weather.
   - **At 15 min,** known weather does not help on test: 0.227 against 0.228.
-  - **The §9 statement still holds:** DFAB's weather results are an upper bound, and the gap is large. A deployed DFAB forecaster needs a real irradiance forecast. Its value lies somewhere between MASE 0.81 and 0.54 day-ahead and is not measured here.
+  - **The §9 statement still holds:** DFAB's weather results are an upper bound, and the gap is large. A deployed DFAB forecaster needs a real irradiance forecast. Its value is expected to lie between MASE 0.81 and 0.53 day-ahead and is not measured here.
 - **SolAce and UMAR:** the best model with known weather is within 0.0013 kW of the best with perfect weather, and energy only is as close. Weather does not matter for these two units, so their results do not depend on the perfect-weather assumption.
 - **Gap-filled targets:** the measured-only MAE is close to the all-row MAE.
-  - DFAB day-ahead: 0.444–0.492 measured only, against 0.438–0.489 on all rows.
+  - DFAB's validation-to-test gap is at 15 min (best known-weather model: about 0.193 on validation against 0.229 on test); day-ahead there is almost none (CNN-LSTM 0.4347 → 0.4375).
+  - DFAB 15 min on test: 0.2279–0.2500 measured only, against 0.2272–0.2484 on all rows.
   - So DFAB's 15.6% gap-filled test targets do not explain its validation-to-test gap (§9).
+- **Like for like:** the SolAce known-weather test MAEs are clipped at 0 (its models are flagged non-negative, §10), while the older SolAce energy-only and perfect-weather test MAEs were scored before clipping and not re-scored. Clipping can only lower MAE, and the effect on SolAce is tiny.
