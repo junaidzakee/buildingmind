@@ -64,6 +64,28 @@ def _spec(payload: Any) -> dict[str, Any]:
             "horizons": horizons, "hyper": config}
 
 
+# Point types that cannot be negative by definition. Negative readings of these are measurement
+# artefacts (SolAce gross: 133 of 66k training readings, down to -1.0 kW). electric_power_total
+# is not listed: it can be a net load with PV (DFAB), so it is judged on its data.
+PHYSICALLY_NONNEGATIVE = frozenset({"electric_power_gross", "heating_power", "cooling_power"})
+
+
+def nonnegative(frame: pd.DataFrame, target: str, start: pd.Timestamp, end: pd.Timestamp) -> bool:
+    """True for a target that cannot be negative: by definition (PHYSICALLY_NONNEGATIVE), or
+    because it never went below zero in [start, end) (the training split). Such a target gets
+    forecasts and interval bounds clipped at 0; a target that can be negative (net load with PV,
+    signed HVAC power) is never clipped."""
+    if target in PHYSICALLY_NONNEGATIVE:
+        return True
+    values = frame.loc[(frame.index >= start) & (frame.index < end), target].dropna() if target in frame else []
+    return bool(len(values)) and bool((values >= 0).all())
+
+
+def clip(row: dict[str, Any], values):
+    """Clips predictions or bounds at 0 when the model's target is non-negative (metrics flag)."""
+    return np.maximum(values, 0.0) if (row.get("metrics") or {}).get("target_nonnegative") is True else values
+
+
 def _rows(fs: features.FeatureSet, start: pd.Timestamp, end: pd.Timestamp, horizon_min: int):
     """Rows whose issue time AND label time (issue + horizon) both fall inside [start, end):
     no label crosses into the next split (purge at split boundaries)."""
@@ -89,7 +111,8 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
                               "timezone": info.timezone, "fit_end": tr_end,
                               "sequence_steps": algorithms.sequence_steps(spec["algorithm"], spec["hyper"]),
                               "interval": {"method": "rolling", "days": intervals.ROLLING_DAYS, "level": intervals.LEVEL}}
-    metrics: dict[str, Any] = {"target": spec["target"]}
+    metrics: dict[str, Any] = {"target": spec["target"],
+                               "target_nonnegative": nonnegative(frame, spec["target"], tr_start, tr_end)}
     source, assumptions = None, []
     for i, h in enumerate(spec["horizons"], 1):
         fs = features.build(frame, spec["target"], h, spec["context_set"], info.timezone, info.holidays,
@@ -137,26 +160,31 @@ def check_evaluate(model_ids: Any, split: Any) -> str:
 
 
 def _interval_scores(name: str, h: int, model, columns: list[str], fs: features.FeatureSet, bundle: dict[str, Any],
-                     start: pd.Timestamp, end: pd.Timestamp, quality: pd.Series) -> dict[str, float]:
+                     start: pd.Timestamp, end: pd.Timestamp, quality: pd.Series, row: dict[str, Any]) -> dict[str, float]:
     """Coverage of the served interval (rolling, static fallback) and of the static one, on the
-    split's purged rows. Reported on every row: gap-filled targets are included, and also scored
-    separately; nothing is dropped to raise coverage."""
+    split's purged rows. Bounds are the served ones: prediction + residual quantiles, clipped at 0
+    for a non-negative target. Reported on every row: gap-filled targets are included, and also
+    scored separately; nothing is dropped to raise coverage."""
     have = fs.y.notna().to_numpy()
     pred = pd.Series(model.predict(fs.X.loc[have, columns]), index=fs.X.index[have])
     resid = (fs.y[have] - pred).reindex(fs.X.index)
     lo, hi = intervals.rolling(resid, h, bundle["fit_end"])
     lo, hi, is_rolling = intervals.with_fallback(lo, hi, bundle["residual_q"][h])
     rows = (fs.X.index >= start) & (fs.X.index + pd.Timedelta(minutes=h) < end) & have
-    r, lo, hi, is_rolling = resid[rows], lo[rows], hi[rows], is_rolling[rows]
+    y, p, lo, hi, is_rolling = fs.y[rows], pred.reindex(fs.X.index)[rows], lo[rows], hi[rows], is_rolling[rows]
     s_lo, s_hi = bundle["residual_q"][h]
-    inside = (r >= lo) & (r <= hi)
-    measured = (quality.reindex(r.index + pd.Timedelta(minutes=h)).to_numpy() == 0)
-    p = f"{name}_h{h}_"
-    return {p + "coverage": float(inside.mean()), p + "coverage_measured": float(inside[measured].mean()),
-            p + "coverage_static": float(((r >= s_lo) & (r <= s_hi)).mean()),
-            p + "coverage_static_measured": float(((r >= s_lo) & (r <= s_hi))[measured].mean()),
-            p + "interval_width": float((hi - lo).mean()), p + "interval_width_static": float(s_hi - s_lo),
-            p + "rolling_share": float(is_rolling.mean()), p + "gap_filled_share": float(1 - measured.mean())}
+    low, high = clip(row, (p + lo).to_numpy()), clip(row, (p + hi).to_numpy())
+    s_low, s_high = clip(row, (p + s_lo).to_numpy()), clip(row, (p + s_hi).to_numpy())
+    yv = y.to_numpy()
+    inside = (yv >= low) & (yv <= high)
+    inside_static = (yv >= s_low) & (yv <= s_high)
+    measured = (quality.reindex(y.index + pd.Timedelta(minutes=h)).to_numpy() == 0)
+    pre = f"{name}_h{h}_"
+    return {pre + "coverage": float(inside.mean()), pre + "coverage_measured": float(inside[measured].mean()),
+            pre + "coverage_static": float(inside_static.mean()),
+            pre + "coverage_static_measured": float(inside_static[measured].mean()),
+            pre + "interval_width": float((high - low).mean()), pre + "interval_width_static": float((s_high - s_low).mean()),
+            pre + "rolling_share": float(is_rolling.mean()), pre + "gap_filled_share": float(1 - measured.mean())}
 
 
 def evaluate(model_ids: list[str], split: str = "test", progress: Progress | None = None) -> dict[str, Any]:
@@ -182,12 +210,12 @@ def evaluate(model_ids: list[str], split: str = "test", progress: Progress | Non
             fs = features.build(frame, spec["target"], h, spec["context_set"], info.timezone, info.holidays,
                                 bundle.get("sequence_steps", 0))
             X, y, naive = _rows(fs, start, end, h)
-            pred = model.predict(X[bundle["columns"][h]])
+            pred = clip(row, model.predict(X[bundle["columns"][h]]))   # what is served
             for k, v in regression_report(y, pred, naive).items():
                 if isinstance(v, (int, float)):
                     scores[f"{name}_h{h}_{k}"] = v
             if name == "test" and "fit_end" in bundle:
-                scores.update(_interval_scores(name, h, model, bundle["columns"][h], fs, bundle, start, end, quality))
+                scores.update(_interval_scores(name, h, model, bundle["columns"][h], fs, bundle, start, end, quality, row))
         with db.connect() as conn:
             conn.execute("UPDATE ml.model SET metrics = metrics || %s WHERE id = %s", (Jsonb(scores), model_id))
         results.append({"model_id": model_id, "split": name, "metrics": scores})

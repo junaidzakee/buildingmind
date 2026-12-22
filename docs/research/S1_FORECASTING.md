@@ -165,9 +165,9 @@ Regression tests cover each case (58 forecasting tests in total).
 
 1. **Perfect weather.** Observed weather at the target time stands in for a weather forecast, so weather-context results are an upper bound.
 2. **Gap-filled targets.** On SolAce, 4.7% of test targets are gap-filled (quality 1); on DFAB 15.6% and on UMAR 2.2% (§9). They are scored, and they are covered less often by the intervals (see the measured-only figures).
-3. **One active model per building,** whatever the target (`ml.model` unique index). A second target cannot be active at the same time.
+3. ~~**One active model per building,** whatever the target.~~ Fixed in service 0.4.0 (§10): one ACTIVE forecasting model per building **and target**.
 4. **Single split and seed.** No rolling-origin cross-validation and no seed variation, so differences of about 0.001 kW between models are not shown to be significant. This applies to the deep models too: each was trained once, with seed 42.
-5. **Wider rolling intervals.** Rolling intervals need 28 days of post-training history; before that, static intervals are served and under-cover. Lower bounds can be negative for a non-negative load, because intervals are not clipped.
+5. **Wider rolling intervals.** Rolling intervals need 28 days of post-training history; before that, static intervals are served and under-cover. Since service 0.4.0, forecasts and bounds are clipped at 0 for targets that cannot be negative (§10); net loads such as DFAB's are never clipped.
 6. **Day-ahead skill is close to seasonal naive** for the classical models on SolAce (MASE 0.90–1.00); on UMAR no classical model beats it (1.04–1.33, §9). The deep models reach MASE 0.80–0.83 (§8); that is better, but still only about 20% below yesterday's value.
 7. **Not done yet:**
    - service-account tokens for backend → forecasting calls
@@ -354,3 +354,33 @@ Runs: 2026-12-22, 19:06–20:49 UTC, 42 models (21 per building), metrics in `ml
 
 - On UMAR's test year, the rule's choice is not the best deep model: GRU energy-only reaches 0.0421. The difference is 0.0006 kW, well inside single-split noise.
 - Activating either model is the owner's decision. For DFAB, the choice rests on perfect-weather inputs.
+
+## 10. Serving fixes (service 0.4.0, contract 1.2.0)
+
+### One ACTIVE model per building and target
+
+- **Before:** the unique index `model_one_active_idx` (V5) allowed one ACTIVE model per module and building. A building could therefore not serve, for example, total load and HVAC power forecasts at the same time.
+- **Migration V12** changes this for forecasting only:
+  - one ACTIVE forecasting model per building **and target** (`metrics ->> 'target'`);
+  - a check constraint requires every ACTIVE forecasting model to name its target;
+  - every other module keeps the V5 rule unchanged.
+- **Activation** (`POST /v1/models/{id}/activate`) demotes only the ACTIVE model with the same building and target.
+- **Serving:** the forecast and expected-consumption endpoints already select the ACTIVE model by building and target, so nothing else changes.
+- **Contract 1.2.0** describes the new behaviour; no schema changes.
+- **Not applied yet:** the migration is not yet applied to the local database. The backend applies it with Flyway at its next start from this code.
+- No model was activated.
+
+### Clipping at 0 for targets that cannot be negative
+
+- **Which targets are clipped:** a model's target counts as non-negative when either:
+  - its point type cannot be negative by definition: `electric_power_gross`, `heating_power` or `cooling_power`;
+  - or it never went below zero in the training split. This applies to `electric_power_total`, which can be a net load with PV.
+- **The flag:** it is stored as `metrics.target_nonnegative`. It is set at training. Existing models were flagged by `experiments flag-nonnegative`, which reads the training split only:
+  - SolAce gross: yes (by definition);
+  - UMAR total: yes (never negative in training);
+  - DFAB total: **no** (net load, 33% negative).
+- **Serving.** For a flagged target, the forecast value, its lower and upper bounds, and the expected-consumption values are clipped at 0. An assumption with field `clipping` says so.
+- **Evaluation** applies the same clipping, so the metrics describe what is served.
+  - **Existing models were not re-scored on the test year.** Their stored test metrics are unclipped, which keeps the test year's one-time scoring.
+  - For a target that is truly non-negative, clipping can only lower the absolute error, narrow the interval and keep or raise coverage.
+  - **Exception: SolAce's measured gross load.** It is negative in 133 of 66,000 training readings (0.2%, down to −1.0 kW). These are measurement artefacts of a quantity that cannot be negative. On such rows a clipped interval can miss the true value where the unclipped one would have covered it. The effect on coverage is at most the share of such rows.

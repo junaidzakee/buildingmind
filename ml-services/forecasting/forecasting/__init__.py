@@ -5,8 +5,8 @@ energy only, + weather, + weather + occupancy.
 """
 
 SERVICE = "forecasting"
-VERSION = "0.3.0"
-CONTRACT_VERSION = "1.1.0"
+VERSION = "0.4.0"
+CONTRACT_VERSION = "1.2.0"
 TRAIN_JOB = "forecasting.train"
 EVALUATE_JOB = "forecasting.evaluate"
 STEP_MIN = 15

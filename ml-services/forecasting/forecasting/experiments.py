@@ -40,6 +40,22 @@ def ablation(building_id: str, target: str, algorithms: list[str], horizons: lis
     return results
 
 
+def flag_nonnegative(building_id: str, target: str) -> bool:
+    """Sets metrics.target_nonnegative on the building's existing models for the target, from the
+    training split only (models trained since service 0.4.0 record it themselves)."""
+    from forecasting.data import LOOKBACK, building_info, load_frame, window
+    with db.connect() as conn:
+        info = building_info(conn, building_id, target)
+        start, end = window(info.split, "train")
+        frame = load_frame(conn, building_id, (start - LOOKBACK).to_pydatetime(), end.to_pydatetime())
+        flag = training.nonnegative(frame, target, start, end)
+        n = conn.execute("""UPDATE ml.model SET metrics = metrics || jsonb_build_object('target_nonnegative', %s::boolean)
+                             WHERE module = 'forecasting' AND building_id = %s AND metrics ->> 'target' = %s""",
+                         (flag, building_id, target)).rowcount
+    log.info("%s %s: target_nonnegative=%s on %d models", building_id, target, flag, n)
+    return flag
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser()
@@ -50,7 +66,13 @@ def main() -> None:
     a.add_argument("--algorithms", nargs="+", default=["linear", "random_forest", "xgboost"])
     a.add_argument("--horizons", nargs="+", type=int, default=list(HORIZONS))
     a.add_argument("--contexts", nargs="+", default=list(CONTEXT_SETS))
+    f = sub.add_parser("flag-nonnegative")
+    f.add_argument("--building", required=True)
+    f.add_argument("--target", default="electric_power_total")
     args = parser.parse_args()
+    if args.cmd == "flag-nonnegative":
+        flag_nonnegative(args.building, args.target)
+        return
     ablation(args.building, args.target, args.algorithms, args.horizons, args.contexts)
 
 

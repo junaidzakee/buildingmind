@@ -10,6 +10,7 @@ import pandas as pd
 from bm_common import db
 from bm_common.problems import ApiError
 from forecasting import CONTRACT_VERSION, SERVICE, STEP_MIN, features, intervals, registry
+from forecasting.training import clip
 from forecasting.data import LOOKAHEAD, LOOKBACK, building_info, load_frame
 
 INTERVAL_LEVEL = intervals.LEVEL
@@ -72,15 +73,20 @@ def forecast(req: dict[str, Any]) -> dict[str, Any]:
                             bundle.get("sequence_steps", 0))
         source, assumptions = fs.occupancy_source, fs.assumptions
         x = fs.X.loc[[issue], bundle["columns"][h]]
-        value = float(bundle["models"][h].predict(x)[0])
+        raw = float(bundle["models"][h].predict(x)[0])
+        value = float(clip(row, raw))
         p = {"horizon_min": h, "target_time": (issue + pd.Timedelta(minutes=h)).isoformat().replace("+00:00", "Z"),
              "value": round(value, 4), "lower": None, "upper": None}
         if want_intervals:
             lo, hi, method = _interval(bundle, h, fs, issue)
             methods.add(method)
-            p["lower"], p["upper"] = round(value + lo, 4), round(value + hi, 4)
+            p["lower"], p["upper"] = round(float(clip(row, raw + lo)), 4), round(float(clip(row, raw + hi)), 4)
         points.append(p)
     notes = list(assumptions)
+    if (row.get("metrics") or {}).get("target_nonnegative") is True:
+        notes.append({"field": "clipping", "value": 0, "unit": "kW",
+                      "reason": "the target never went below zero in the training split, so the forecast and its "
+                                "interval bounds are clipped at 0"})
     if "rolling" in methods:
         notes.append({"field": "interval", "value": "rolling", "unit": None,
                       "reason": f"5-95% quantiles of this model's residuals over the {intervals.ROLLING_DAYS} days "
@@ -118,7 +124,7 @@ def expected_consumption(req: dict[str, Any]) -> dict[str, Any]:
     fs = features.build(frame, target, STEP_MIN, bundle["spec"]["context_set"], info.timezone, info.holidays,
                         bundle.get("sequence_steps", 0))
     issues = fs.X.index[(fs.X.index >= start - pd.Timedelta(minutes=STEP_MIN)) & (fs.X.index < end - pd.Timedelta(minutes=STEP_MIN))]
-    pred = bundle["models"][STEP_MIN].predict(fs.X.loc[issues, bundle["columns"][STEP_MIN]])
+    pred = clip(row, bundle["models"][STEP_MIN].predict(fs.X.loc[issues, bundle["columns"][STEP_MIN]]))
     targets = issues + pd.Timedelta(minutes=STEP_MIN)
     return {
         "expected": {"point_type": target, "unit": "kW", "step_min": STEP_MIN,

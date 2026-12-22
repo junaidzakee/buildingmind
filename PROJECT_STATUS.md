@@ -39,6 +39,7 @@ Last updated: 2026-12-23
     - Random forest stays ACTIVE; no deep model was activated. Without an ACTIVE model the unchanged rule would select CNN-LSTM + weather.
     - Review of PR #35: helper killed and restarted after any failure or time-out, reply channel moved off fd 1, failed deep jobs not retried, laptop limits (sequence_steps ≤ 192, batch_size ≤ 2048, Transformer memory budget).
     - Tests: 78 forecasting tests (20 new: sequence features are past-only, determinism and pickling, early stopping on the inner split only, spies proving validation and test rows are never seen, serving and evaluation, malformed deep requests, PyTorch kept out of the service process, XGBoost and PyTorch in one job, helper crash and time-out recovery, Transformer memory budget, no retry of failed deep jobs).
+  - Serving fixes (service 0.4.0, contract 1.2.0, migration V12, `feat/s1-serving-fixes`; research doc §10): one ACTIVE forecasting model per building and target (other modules unchanged); forecasts, bounds and expected consumption clipped at 0 for targets that cannot be negative (gross, heating and cooling power by definition; total load only if never negative in training: UMAR yes, DFAB no). Existing models flagged from the training split; their test metrics were not re-scored. V12 is applied locally at the next backend start; no model activated.
   - DFAB and UMAR ablation (`feat/s1-dfab-umar-ablation`; research doc §9): all 7 algorithms x 3 contexts per building, 42 models, defaults, test year scored once (2026-12-22 UTC). Targets fixed on training-year data before any fit: UMAR `electric_power_total` (never negative); DFAB `electric_power_total` = net grid load (no gross or PV meter; 33% negative; MAPE and CV(RMSE) not interpreted). No measured occupancy in either: full context adds only the synthetic schedule.
     - DFAB: weather (via PV) dominates, day-ahead test MASE 0.83–0.92 → 0.53–0.58, but it rests on observed irradiance, so it is an upper bound. Deep models are 6% better at 15 min (GRU + weather test 0.179 kW against random forest + weather 0.191; one split and seed, not tested for significance) and not clearly better day-ahead (0.287–0.312 against 0.290–0.304).
     - UMAR: deep models are much better at every horizon (15-min test 0.042–0.045 against 0.056–0.062 kW; day-ahead MASE 0.72–0.74 against 1.04–1.33, where no classical model beats seasonal naive). Context does not matter. Test MAE at 15 min is 32–56% above validation for every model.
@@ -155,9 +156,8 @@ Read-only review using training and validation data only. No model, result, migr
 
 - Observed weather stands in for a weather forecast (weather results are an upper bound).
 - 4.7% of test targets are gap-filled; scored, and reported separately for coverage.
-- One ACTIVE model per building regardless of target.
 - Single split and seed (deep models included); small differences between models are not shown to be significant.
-- Rolling intervals need 28 days of post-training history (static before that); lower bounds can go below zero.
+- Rolling intervals need 28 days of post-training history (static before that).
 - Observed irradiance drives DFAB's net-load forecasts, so its weather results are the most optimistic (loosest) upper bound of the three buildings.
 - Not built yet: service-account tokens for backend calls, CI.
 
