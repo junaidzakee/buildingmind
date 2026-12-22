@@ -231,3 +231,34 @@ Training time covers all four horizons, on an 8-core laptop CPU. The classical m
 - The random forest with full context stays ACTIVE for `b-solace`. No deep model was activated.
 - Without an ACTIVE model, the rule would choose CNN-LSTM + weather (validation MAE 0.0147 at 15 min).
 - Activating it is a separate decision for the building owner.
+
+## 9. DFAB and UMAR ablation (service 0.3.0)
+
+### Target choice (decided on training-year data only, before any model was trained)
+
+The forecasting targets available in the mappings, from the training split (2019-07-01 to 2021-07-01, measured or gap-filled rows):
+
+| Building | Meter | Mean (kW) | Negative | 5th–95th percentile (kW) | Decision |
+| --- | --- | --- | --- | --- | --- |
+| UMAR | `electric_power_total` | 0.274 | 0.0% | 0.13 – 0.58 | **Target**: whole-unit electricity, never negative (like SolAce gross) |
+| UMAR | `heating_power`, `cooling_power` | 0.46, 0.48 | 0.0% | 0 – 2.6 | Not used: thermal power, zero in 67–72% of rows |
+| DFAB | `electric_power_total` | −0.227 | 32.6% | −3.71 – 1.00 | **Target**: net grid load (consumption minus PV); the only electricity meter |
+| DFAB | `hvac_power` | 0.242 | 35.8% | −2.64 – 3.36 | Not used: signed thermal HVAC power (heating +, cooling −), not electricity |
+
+- **DFAB has no gross or PV meter**, so its consumption cannot be separated from its PV generation. Its target is therefore the **net load seen by the grid**, and DFAB is a net exporter on average.
+  - MAE, RMSE and MASE are meaningful for a net load.
+  - MAPE (computed only where |load| ≥ 0.05 kW) and CV(RMSE) (divided by a mean near zero) are not meaningful for DFAB and are not interpreted.
+  - Clipping interval lower bounds at 0 (phase C) must never apply to this target.
+- **Occupancy.** Neither building has measured presence. `ENERGY_WEATHER_OCCUPANCY` therefore adds only the synthetic schedule as a known input (`schedule_at_target`). It is never a prediction target.
+- **Gap-filled targets** (quality 1) are scored, as for SolAce:
+  - DFAB: 5.1% of training rows, 2.5% of validation rows, 15.6% of test rows
+  - UMAR: 4.5% of training rows, 7.9% of validation rows, 2.2% of test rows
+  
+  DFAB's test year is the most affected.
+
+### Protocol (unchanged from SolAce)
+
+- **Models:** all seven algorithms × three context sets = 21 models per building, each with four horizons.
+- **Unchanged:** splits, purge, features, hyperparameters (the defaults, untuned), seeds, intervals and evaluation.
+- **Order:** each model is trained, then evaluated once on the test year, as in the `experiments ablation` CLI.
+- **Selection:** the rule is unchanged (ACTIVE, otherwise the lowest validation MAE at 15 min). Neither building has an ACTIVE forecasting model, and none is activated without the owner's decision. The rule's choice is reported.
