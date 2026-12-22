@@ -1,7 +1,7 @@
 # S1 — Energy forecasting: method and evaluation
 
 Status: service `forecasting` 0.3.0. Numbers below come from the models stored in `ml.model`
-(building `b-solace`, target `electric_power_gross`, NEST SolAce, kW). The nine classical models
+(building `b-solace`, target `electric_power_gross`, NEST SolAce, kW; §9 adds DFAB and UMAR). The nine classical models
 were trained and evaluated on 2026-12-06, after the fixes for the independent review (H1–H3).
 The twelve deep models (§8) were trained and evaluated on 2026-12-22, with the same protocol.
 
@@ -164,13 +164,12 @@ Regression tests cover each case (58 forecasting tests in total).
 ## 7. Remaining S1 limitations (not fixed here)
 
 1. **Perfect weather.** Observed weather at the target time stands in for a weather forecast, so weather-context results are an upper bound.
-2. **Gap-filled targets.** 4.7% of test targets are gap-filled (quality 1). They are scored, and they are covered less often by the intervals (see the measured-only figures).
+2. **Gap-filled targets.** On SolAce, 4.7% of test targets are gap-filled (quality 1); on DFAB 15.6% and on UMAR 2.2% (§9). They are scored, and they are covered less often by the intervals (see the measured-only figures).
 3. **One active model per building,** whatever the target (`ml.model` unique index). A second target cannot be active at the same time.
 4. **Single split and seed.** No rolling-origin cross-validation and no seed variation, so differences of about 0.001 kW between models are not shown to be significant. This applies to the deep models too: each was trained once, with seed 42.
 5. **Wider rolling intervals.** Rolling intervals need 28 days of post-training history; before that, static intervals are served and under-cover. Lower bounds can be negative for a non-negative load, because intervals are not clipped.
-6. **Day-ahead skill is close to seasonal naive** for the classical models (MASE 0.90–1.00). The deep models reach MASE 0.80–0.83 (§8); that is better, but still only about 20% below yesterday's value.
+6. **Day-ahead skill is close to seasonal naive** for the classical models on SolAce (MASE 0.90–1.00); on UMAR no classical model beats it (1.04–1.33, §9). The deep models reach MASE 0.80–0.83 (§8); that is better, but still only about 20% below yesterday's value.
 7. **Not done yet:**
-   - the ablation on DFAB and UMAR
    - service-account tokens for backend → forecasting calls
    - CI
 
@@ -231,3 +230,127 @@ Training time covers all four horizons, on an 8-core laptop CPU. The classical m
 - The random forest with full context stays ACTIVE for `b-solace`. No deep model was activated.
 - Without an ACTIVE model, the rule would choose CNN-LSTM + weather (validation MAE 0.0147 at 15 min).
 - Activating it is a separate decision for the building owner.
+
+## 9. DFAB and UMAR ablation (service 0.3.0)
+
+### Target choice (decided before any model was trained, on training-year target values; validation and test quality flags were counted for disclosure only)
+
+The building-level power meters in the mappings, from the training split (2019-07-01 to 2021-07-01, measured or gap-filled rows):
+
+| Building | Meter | Mean (kW) | Negative | 5th–95th percentile (kW) | Decision |
+| --- | --- | --- | --- | --- | --- |
+| UMAR | `electric_power_total` | 0.274 | 0.0% | 0.13 – 0.58 | **Target**: whole-unit electricity, never negative (like SolAce gross) |
+| UMAR | `heating_power`, `cooling_power` | 0.46, 0.48 | 0.0% | 0 – 2.6 | Not used: thermal power, at ≤ 0.001 kW in about 66–72% of rows |
+| UMAR | `dhw_power` | 0.214 | 0.0% | — | Not used: hot-water sub-meter, zero in 93% of rows |
+| DFAB | `electric_power_total` | −0.227 | 32.6% | −3.71 – 1.00 | **Target**: net grid load (consumption minus PV); the only whole-building electricity meter |
+| DFAB | `hvac_power` | 0.242 | 35.8% | −2.64 – 3.36 | Not used: signed thermal HVAC power (heating +, cooling −), not electricity |
+| DFAB | `kitchen_power` | 0.027 | 0.0% | — | Not used: kitchen sub-meter, zero in 95% of rows |
+
+- **DFAB has no gross or PV meter**, so its consumption cannot be separated from its PV generation. Its target is therefore the **net load seen by the grid**, and DFAB is a net exporter on average.
+  - MAE, RMSE and MASE are meaningful for a net load.
+  - MAPE (computed only where |load| ≥ 0.05 kW) and CV(RMSE) (divided by a mean near zero) are not meaningful for DFAB and are not interpreted.
+  - Clipping interval lower bounds at 0 (phase C) must never apply to this target.
+- **Occupancy.** Neither building has measured presence. `ENERGY_WEATHER_OCCUPANCY` therefore adds only the synthetic schedule as a known input (`schedule_at_target`). It is never a prediction target.
+- **Gap-filled targets** (quality 1) are scored, as for SolAce:
+  - DFAB: 5.1% of training rows, 2.5% of validation rows, 15.6% of test rows
+  - UMAR: 4.5% of training rows, 7.9% of validation rows, 2.2% of test rows
+  
+  DFAB's test year is the most affected.
+
+### Protocol (unchanged from SolAce)
+
+- **Models:** all seven algorithms × three context sets = 21 models per building, each with four horizons.
+- **Unchanged:** splits, purge, features, hyperparameters (the defaults, untuned), seeds, intervals and evaluation.
+- **Order:** each model is trained, then evaluated once on the test year, as in the `experiments ablation` CLI.
+- **Selection:** the rule is unchanged (ACTIVE, otherwise the lowest validation MAE at 15 min). Neither building has an ACTIVE forecasting model, and none is activated without the owner's decision. The rule's choice is reported.
+
+### Results (MAE in kW; validation → test; test year scored once, right after each model was trained)
+
+Runs: 2026-12-22, 19:06–20:49 UTC, 42 models (21 per building), metrics in `ml.model`. Neither building has an ACTIVE forecasting model, and none was activated.
+
+**DFAB, net grid load** (training year: mean −0.23 kW, 5th–95th percentile −3.7 to +1.0 kW):
+
+| Model | h15 | h60 | h1440 | MASE h15 / h1440 (test) | Coverage h15 / h1440 (test) |
+| --- | --- | --- | --- | --- | --- |
+| linear, energy only | 0.2174 → 0.2546 | 0.3786 → 0.4131 | 0.5005 → 0.4959 | 0.472 / 0.921 | 0.899 / 0.907 |
+| linear, + weather | 0.1692 → 0.1919 | 0.2629 → 0.2731 | 0.3179 → 0.3038 | 0.356 / 0.564 | 0.901 / 0.901 |
+| linear, full context | 0.1693 → 0.1920 | 0.2630 → 0.2735 | 0.3179 → 0.3038 | 0.356 / 0.564 | 0.900 / 0.901 |
+| random forest, energy only | 0.1935 → 0.2300 | 0.3064 → 0.3333 | 0.4582 → 0.4574 | 0.427 / 0.850 | 0.900 / 0.906 |
+| random forest, + weather | 0.1522 → 0.1910 | 0.2352 → 0.2619 | 0.3059 → 0.2900 | 0.354 / 0.539 | 0.899 / 0.900 |
+| random forest, full context | 0.1524 → 0.1910 | 0.2347 → 0.2617 | 0.3057 → 0.2900 | 0.354 / 0.539 | 0.899 / 0.900 |
+| XGBoost, energy only | 0.1938 → 0.2286 | 0.3030 → 0.3302 | 0.4557 → 0.4491 | 0.424 / 0.834 | 0.900 / 0.903 |
+| XGBoost, + weather | 0.1549 → 0.1913 | 0.2340 → 0.2611 | 0.3051 → 0.2947 | 0.355 / 0.547 | 0.900 / 0.900 |
+| XGBoost, full context | 0.1559 → 0.1912 | 0.2326 → 0.2592 | 0.3057 → 0.2954 | 0.355 / 0.549 | 0.899 / 0.899 |
+| LSTM, energy only | 0.1919 → 0.2284 | 0.3034 → 0.3368 | 0.4524 → 0.4588 | 0.424 / 0.852 | 0.899 / 0.903 |
+| LSTM, + weather | 0.1517 → 0.1857 | 0.2302 → 0.2616 | 0.3021 → 0.3025 | 0.345 / 0.562 | 0.900 / 0.900 |
+| LSTM, full context | 0.1525 → 0.1898 | 0.2334 → 0.2637 | 0.3003 → 0.2982 | 0.352 / 0.554 | 0.900 / 0.899 |
+| GRU, energy only | 0.1971 → 0.2330 | 0.2989 → 0.3310 | 0.4499 → 0.4518 | 0.432 / 0.839 | 0.899 / 0.902 |
+| GRU, + weather | 0.1438 → 0.1790 | 0.2169 → 0.2563 | 0.2952 → 0.2965 | 0.332 / 0.551 | 0.900 / 0.899 |
+| GRU, full context | 0.1507 → 0.1861 | 0.2399 → 0.2782 | 0.3020 → 0.3122 | 0.345 / 0.580 | 0.900 / 0.898 |
+| CNN-LSTM, energy only | 0.1925 → 0.2301 | 0.2922 → 0.3247 | 0.4417 → 0.4480 | 0.427 / 0.832 | 0.899 / 0.903 |
+| CNN-LSTM, + weather | 0.1512 → 0.1873 | 0.2240 → 0.2536 | 0.2965 → 0.3031 | 0.348 / 0.563 | 0.901 / 0.898 |
+| CNN-LSTM, full context | 0.1485 → 0.1831 | 0.2250 → 0.2566 | 0.2950 → 0.2932 | 0.340 / 0.545 | 0.901 / 0.898 |
+| Transformer, energy only | 0.1920 → 0.2286 | 0.2938 → 0.3277 | 0.4473 → 0.4472 | 0.424 / 0.831 | 0.899 / 0.904 |
+| Transformer, + weather | 0.1506 → 0.1849 | 0.2321 → 0.2601 | 0.2907 → 0.2867 | 0.343 / 0.533 | 0.900 / 0.899 |
+| Transformer, full context | 0.1483 → 0.1813 | 0.2269 → 0.2603 | 0.3083 → 0.3119 | 0.337 / 0.579 | 0.900 / 0.898 |
+
+**UMAR, whole-unit electricity** (mean 0.27 kW):
+
+| Model | h15 | h60 | h1440 | MASE h15 / h1440 (test) | Coverage h15 / h1440 (test) |
+| --- | --- | --- | --- | --- | --- |
+| linear, energy only | 0.0387 → 0.0577 | 0.0598 → 0.0830 | 0.0710 → 0.0927 | 0.648 / 1.043 | 0.896 / 0.894 |
+| linear, + weather | 0.0390 → 0.0579 | 0.0611 → 0.0833 | 0.0710 → 0.0932 | 0.649 / 1.048 | 0.896 / 0.894 |
+| linear, full context | 0.0397 → 0.0581 | 0.0627 → 0.0838 | 0.0726 → 0.0934 | 0.653 / 1.050 | 0.897 / 0.893 |
+| random forest, energy only | 0.0452 → 0.0618 | 0.0559 → 0.0848 | 0.0860 → 0.1161 | 0.693 / 1.306 | 0.893 / 0.895 |
+| random forest, + weather | 0.0456 → 0.0620 | 0.0562 → 0.0856 | 0.0865 → 0.1184 | 0.696 / 1.332 | 0.892 / 0.895 |
+| random forest, full context | 0.0456 → 0.0621 | 0.0565 → 0.0854 | 0.0869 → 0.1180 | 0.697 / 1.327 | 0.892 / 0.895 |
+| XGBoost, energy only | 0.0397 → 0.0563 | 0.0546 → 0.0791 | 0.0736 → 0.0983 | 0.632 / 1.106 | 0.891 / 0.892 |
+| XGBoost, + weather | 0.0386 → 0.0567 | 0.0535 → 0.0770 | 0.0750 → 0.0994 | 0.636 / 1.118 | 0.891 / 0.892 |
+| XGBoost, full context | 0.0391 → 0.0570 | 0.0540 → 0.0764 | 0.0767 → 0.1028 | 0.639 / 1.156 | 0.891 / 0.891 |
+| LSTM, energy only | 0.0304 → 0.0425 | 0.0324 → 0.0537 | 0.0499 → 0.0660 | 0.477 / 0.743 | 0.890 / 0.892 |
+| LSTM, + weather | 0.0307 → 0.0425 | 0.0336 → 0.0536 | 0.0525 → 0.0660 | 0.477 / 0.742 | 0.890 / 0.892 |
+| LSTM, full context | 0.0312 → 0.0425 | 0.0323 → 0.0531 | 0.0517 → 0.0661 | 0.477 / 0.743 | 0.889 / 0.890 |
+| GRU, energy only | 0.0295 → 0.0421 | 0.0318 → 0.0535 | 0.0506 → 0.0643 | 0.473 / 0.723 | 0.890 / 0.890 |
+| GRU, + weather | 0.0303 → 0.0430 | 0.0319 → 0.0533 | 0.0518 → 0.0661 | 0.483 / 0.743 | 0.890 / 0.892 |
+| GRU, full context | 0.0297 → 0.0425 | 0.0324 → 0.0532 | 0.0518 → 0.0661 | 0.477 / 0.744 | 0.889 / 0.892 |
+| CNN-LSTM, energy only | 0.0323 → 0.0447 | 0.0313 → 0.0529 | 0.0493 → 0.0638 | 0.502 / 0.717 | 0.891 / 0.895 |
+| CNN-LSTM, + weather | 0.0322 → 0.0425 | 0.0321 → 0.0533 | 0.0508 → 0.0655 | 0.477 / 0.736 | 0.890 / 0.895 |
+| CNN-LSTM, full context | 0.0317 → 0.0430 | 0.0317 → 0.0529 | 0.0500 → 0.0641 | 0.483 / 0.721 | 0.891 / 0.893 |
+| Transformer, energy only | 0.0276 → 0.0429 | 0.0313 → 0.0527 | 0.0505 → 0.0646 | 0.482 / 0.727 | 0.892 / 0.893 |
+| Transformer, + weather | 0.0275 → 0.0427 | 0.0321 → 0.0531 | 0.0512 → 0.0660 | 0.479 / 0.742 | 0.893 / 0.892 |
+| Transformer, full context | 0.0279 → 0.0428 | 0.0326 → 0.0533 | 0.0515 → 0.0652 | 0.481 / 0.734 | 0.892 / 0.894 |
+
+### Reading the results
+
+**DFAB**
+
+- **Weather dominates, through PV.** Every algorithm improves sharply with weather. At 15 min, validation MAE drops from 0.19–0.22 to 0.14–0.17. Day-ahead, it drops from 0.44–0.50 to 0.29–0.32, and test MASE from 0.83–0.92 to 0.53–0.58.
+  - The target is net of PV, so the irradiance at the target time is the main input.
+  - That irradiance is **observed**, not forecast (§7.1). DFAB's weather results are therefore the most optimistic (loosest) upper bound of the three buildings: with a real day-ahead irradiance forecast, the day-ahead gain will be smaller. The size of that gap is not measured (phase C, archived forecasts).
+- **The synthetic schedule adds nothing consistent.** For the classical models, full context and + weather differ by at most 0.002 kW (XGBoost at 60 min). For the deep models it helps some and hurts others: for example, GRU day-ahead test MAE goes from 0.2965 to 0.3122, and Transformer at 15 min from 0.1849 to 0.1813.
+- **Deep against classical:**
+  - **At 15 min, deep is modestly better.** The best model on validation is GRU + weather (0.1438 → test 0.1790). The best classical model on validation is random forest + weather (0.1522 → 0.1910), so the gain is 6% on test (one split and one seed, not tested for significance, §7.4).
+  - **Day-ahead, deep is not clearly better.** The deep models with weather reach a test MAE of 0.287–0.312 against 0.290–0.304 for the classical models. The best test value, Transformer + weather at 0.2867, is 1% below random forest's 0.2900. That is within the noise of one split and one seed.
+- **Test MAE is 13–25% higher than validation at 15 min.** One possible contributor: the DFAB test year has 15.6% gap-filled targets, against 2.5% in validation. Test MAE on measured targets only is not computed, so this is not established. Day-ahead coverage on measured targets only stays at 0.902–0.906 (`test_h1440_coverage_measured`).
+- **Intervals:** test coverage is 0.898–0.907 at 15 min and day-ahead, for every model.
+
+**UMAR**
+
+- **Deep models are much better at every horizon:**
+  - **15 min:** validation 0.0275–0.0323 against 0.0386–0.0456 for the classical models; test 0.0421–0.0447 against 0.0563–0.0621.
+  - **Day-ahead:** test MASE 0.72–0.74 against 1.04–1.33.
+  - **No classical model beats seasonal naive day-ahead on test.** Random forest is the weakest model at 15 min and day-ahead (day-ahead MASE 1.31–1.33).
+- **Context does not matter.** At 15 min, weather and the schedule change no model by more than about 0.001 kW on validation, or 0.002 kW on test. UMAR's load is small (0.13–0.58 kW) and is driven by its own recent values.
+- **Test MAE is 32–56% higher than validation at 15 min for every model** (34–69% at 60 min, 26–37% day-ahead). The test year differs from the earlier years for all algorithms alike, so the ranking holds but the absolute values do not transfer.
+- **Early stopping keeps only 1–5 epochs for every day-ahead deep model,** as on SolAce.
+- **Intervals:** coverage is 0.889–0.897. That is slightly below 90% but within 1.1 points.
+
+### Model selection (rule unchanged; nothing activated)
+
+| Building | Rule's choice (lowest validation MAE at 15 min) | Validation → test MAE at 15 min | Best classical by the same rule |
+| --- | --- | --- | --- |
+| DFAB | GRU + weather | 0.1438 → 0.1790 | random forest + weather, 0.1522 → 0.1910 |
+| UMAR | Transformer + weather | 0.0275 → 0.0427 | XGBoost + weather, 0.0386 → 0.0567 |
+
+- On UMAR's test year, the rule's choice is not the best deep model: GRU energy-only reaches 0.0421. The difference is 0.0006 kW, well inside single-split noise.
+- Activating either model is the owner's decision. For DFAB, the choice rests on perfect-weather inputs.
