@@ -298,7 +298,8 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
     read-only audit: pass with non-blocking findings; merged in PR #30, head `0ac7e8b`, merge `945feec`,
     2026-12-21 20:09 UTC; full digital-twin suite on merged `main`: 2,510 passed, 3 skipped, 0 failed):
     - New `twin/scenario_kpis.py` (pure): valve heat of the simulated valves, modelled HVAC thermal power
-      from the control model's power model, energy (Σ|P|Δt) and peak (max |P|), byte-equal to the milestone-2
+      from the control model's power model, energy (per step |P|·0.25 h, summed over the horizon, kWh) and
+      peak (max |P|), byte-equal to the milestone-2
       evaluation arithmetic; HVAC_THERMAL only with a power model, else UNAVAILABLE (null); cost and CO2
       always null; offset caveat for milestone-2 power models; contract delta with `energy_pct` null below a
       0.1 kWh baseline. Inputs are simulated valves only; every result is labelled simulated and not
@@ -332,16 +333,21 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
     needs a frozen-module authorization), F2 (`load_inputs` reports an unknown zone as insufficient
     history, not a capability error; open, optional), F3 (one mapping problem refuses the whole building;
     noted, by design) and F4 (mutation scripts not committed; open, process); from the PR #30 audit, F2 (64-zone limit untested), F3 (zero-step check not tested on its own), F4 (energy wording:
-    absolute power per step, then summed) and F5 (extended-precision check skipped on macOS; Linux not
-    tested), all open; from the PR #31 audit, F2–F6 (model versions in the outcome, a power zone without a
+    absolute power per step, then summed; resolved in the docs, the module docstring is unchanged) and F5
+    (extended-precision check skipped on macOS; Linux not tested), the others open; from the PR #31 audit, F2–F6 (model versions in the outcome, a power zone without a
     controller, a step-count mismatch, capability notes, the pairing id type check on its own), all open
     and optional.
   - **Blocked** (research doc 13.18): 2b.6 real-data runs; R4–R7; S2 comfort, stored heat, D14, D-ENV,
     persistence, CLI, HTTP and contract work; SET_SETPOINT execution.
-- **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13; stage 2a, above, is closed and stage 2b-α, above, is the only other authorized part; D2, D4 and D8–D11 still unapproved, D3 and D7 approved for stage 2a only, and D5, D6 and D12 approved for 2b.2's synthetic scope only; the 2b submilestones 2b.1–2b.6 regroup the stages below as a plan of future work and authorize nothing by themselves: the stage 2b-α authorization covers 2b.1–2b.4 and, since 2026-12-21 (research doc 13.15), an in-memory, synthetic-only 2b.5 orchestrator; 2b.1–2b.5 are merged (synthetic-only engineering), and 2b.6 (real-data runs) is not authorized): 2 timeline simulation (equal to the milestone-2 closed loop
+- **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13; stage 2a, above, is closed and stage 2b-α, above, is the only other authorized part; D2 and D8–D11 still unapproved; D4 approved only as option A (a scenario's horizon must lie in the training split, no validation flag) for 2b.3's synthetic-only input builder (research doc 13.15 part 2), which approves no other D4 option, no validation- or test-split scenario dates, no test-year tuning and no lifting of the stage 2 pause; D3 and D7 approved for stage 2a only; and D5, D6 and D12 approved for 2b.2's synthetic scope only; the 2b submilestones 2b.1–2b.6 regroup the stages below as a plan of future work and authorize nothing by themselves: the stage 2b-α authorization covers 2b.1–2b.4 and, since 2026-12-21 (research doc 13.15), an in-memory, synthetic-only 2b.5 orchestrator; 2b.1–2b.5 are merged (synthetic-only engineering), and 2b.6 (real-data runs) is not authorized): 2 timeline simulation (equal to the milestone-2 closed loop
   for constant timelines); 3 inputs and validity checks; 4 results (energy, peak, stored heat); 5 S2 comfort
   client, orchestrator, input hash and `scenario-verify`; 6 real-data runs on training/validation dates and docs;
-  then full regression and PR.
+  then full regression and PR. *Delivered so far* (synthetic-only, merged): 2b.1 timeline simulator, 2b.2
+  request and action validation, 2b.3 input loading and split policy, 2b.4 energy and peak KPIs, and 2b.5
+  an in-memory orchestrator only. *Not delivered* (planned in the stages above or in section 11 of the
+  research doc, still unauthorized or deferred): the S2 comfort client, stored heat, persisted scenario
+  requests, the SHA-256 input hash (D14), the scenario CLI, `scenario-verify`, and the HTTP routes and
+  batch endpoint (M4).
 - Contract additions (`twin_model_id`, `stored_heat`) deferred to milestone 4 (decision 10).
 
 ## Open items
