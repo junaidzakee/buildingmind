@@ -58,7 +58,22 @@ def test_ensemble_is_chosen_on_validation_then_served_and_scored(env, monkeypatc
     assert [f["horizon_min"] for f in body["forecasts"]] == [15, 1440]
     assert all(f["lower"] <= f["value"] <= f["upper"] for f in body["forecasts"])
 
+    from bm_common import db                                             # not adopted: never served by lookup
+    from forecasting import registry
+    with db.connect() as conn:
+        found = registry.find(conn, "b-syn", "electric_power_total", ctx)
+    assert found["algorithm"] != "ensemble"
 
-def test_ensemble_needs_two_candidates(env):
+
+def test_ensemble_needs_two_candidates(env, monkeypatch):
     with pytest.raises(ValueError):
-        ensemble.build("b-syn", "electric_power_total", "ENERGY_ONLY_NOT_A_CONTEXT")
+        ensemble.build("b-syn", "electric_power_total", "ENERGY_ONLY_NOT_A_CONTEXT")   # no candidate
+    ctx = "ENERGY_WEATHER_OCCUPANCY"
+    ids = {training.train({"building_id": "b-syn", "algorithm": alg,
+                           "config": {"context_set": ctx, "horizons": hs}})["model_id"]
+           for alg, hs in (("linear", [15, 1440]), ("random_forest", [15]))}
+    real = ensemble.candidates
+    monkeypatch.setattr(ensemble, "candidates",                                        # just these two
+                        lambda *args: [r for r in real(*args) if r["model_id"] in ids])
+    with pytest.raises(ValueError, match="h=1440"):                                    # only one has h=1440
+        ensemble.build("b-syn", "electric_power_total", ctx, horizons=(1440,))

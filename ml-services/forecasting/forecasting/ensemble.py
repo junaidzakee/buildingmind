@@ -80,6 +80,9 @@ def build(building_id: str, target: str, context_set: str, horizons: tuple[int, 
     members_by_h: dict[str, list[str]] = {}
     for h in horizons:
         usable = [m for m in by_id if h in bundles[m]["models"]]
+        if len(usable) < 2:
+            raise ValueError(f"an ensemble at h={h} needs at least two candidate models with that horizon, "
+                             f"found {len(usable)}")
         fs = features.build(frame, target, h, context_set, info.timezone, info.holidays, steps)
         Xv, yv, nv = _rows(fs, va_start, va_end, h)
         assert (Xv.index + pd.Timedelta(minutes=h)).max() < va_end, "ensemble selection reached the test year"
