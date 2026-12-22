@@ -308,6 +308,9 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
       through the real guard and verified loader with a test-only manifest. Mutation checks: 22 of 23
       caught (the survivor duplicates guard rule C7). Full digital-twin suite 2,546 passed, 3 skipped, 0
       failed; macOS arm64, Python 3.12.13; Linux not tested.
+    - Audit fix F1 (2026-12-22): `simulate` refuses inputs whose start or zone set differ from the
+      request's (before any simulation or KPI); 9 tests added (45). Full suite 2,555 passed, 3 skipped, 0
+      failed.
   - **Blocked** (research doc 13.18): 2b.6 real-data runs; R4–R7; S2 comfort, stored heat, D14, D-ENV,
     persistence, CLI, HTTP and contract work; SET_SETPOINT execution.
 - **Remaining stages** (each reviewed before the next; stage 2 paused until remediation R2–R4 and R6 are settled, research doc section 13; stage 2a, above, is closed and stage 2b-α, above, is the only other authorized part; D2, D4 and D8–D11 still unapproved, D3 and D7 approved for stage 2a only, and D5, D6 and D12 approved for 2b.2's synthetic scope only; the 2b submilestones 2b.1–2b.6 regroup the stages below as a plan of future work and authorize nothing by themselves: the stage 2b-α authorization covers 2b.1–2b.4 and, since 2026-12-21 (research doc 13.15), an in-memory, synthetic-only 2b.5 orchestrator; 2b.1 and 2b.2 are complete, 2b.3 is implemented and in review, and 2b.6 (real-data runs) is not authorized): 2 timeline simulation (equal to the milestone-2 closed loop

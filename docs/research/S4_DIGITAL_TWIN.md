@@ -2246,6 +2246,16 @@ arm64, Python 3.12.13; Linux not tested): 2,546 passed, 3 skipped (platform `lon
 Mutation checks: 23 mutants, 22 caught; the survivor removes a scope check that duplicates the
 guard's rule C7 (control and thermal structures already equal).
 
+**Audit fix F1 (2026-12-22).** The independent audit of `2724d7a` found that `simulate` checked only the
+building and step count of the loaded inputs: through the `loader` seam, inputs for another start were
+accepted, and a missing zone without a power model gave an empty UNAVAILABLE result (not reachable from
+`run_scenario`, whose loader builds every zone or refuses). `simulate` now also requires the request's
+start and exactly the zones to simulate; any mismatch is the broken-invariant `AssertionError` (fixed
+message), raised before any simulation or KPI. Nine tests added (45 in the file): another start (built
+and relabelled), missing zones, an extra zone, a missing zone without a power model, and a pass-through
+loader that gives the default path's outcome. Full suite 2,555 passed, 3 skipped, 0 failed; F1 mutation
+checks 8 of 8 caught; valid-path outcomes unchanged.
+
 **Limitations.** The callback runs under the guard's locks for the whole simulation (bounded: at most
 192 steps per zone). The stored scope is trusted only after the cross-check; scope fields the views
 cannot confirm (actions, setpoint policy) come from `pairing.compose_scope`. Results are modelled

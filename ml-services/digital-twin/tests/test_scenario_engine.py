@@ -327,6 +327,118 @@ def test_inputs_built_for_another_valve_kind_are_a_broken_invariant(active):
         _guarded(active, lambda cp: se.execute(req, sa.assess_validity(req), cp, loader=relabelled))
 
 
+# ---------------------------------------------------------------- input consistency (audit F1)
+# The inputs a loader returns must be exactly the ones the request needs: its start, and exactly the zones
+# to simulate. Any mismatch refuses the whole request (the broken-invariant AssertionError, fixed message)
+# before any simulation or KPI; there is never a partial or UNAVAILABLE result.
+
+def _no_power(cp):
+    return dataclasses.replace(cp, control=dataclasses.replace(cp.control, power=None))
+
+
+def _only(out, keep):
+    return dataclasses.replace(out, zones=MappingProxyType({z: zi for z, zi in out.zones.items() if z in keep}))
+
+
+def _refused(active, req, loader, *, power=True, monkeypatch=None):
+    """Run execute with the loader; the request must be refused before any simulation or KPI."""
+    from twin import scenario_actions as sa
+    calls = []
+    if monkeypatch is not None:
+        def spy(name, fn):
+            def wrapped(*a, **k):
+                calls.append(name)
+                return fn(*a, **k)
+            return wrapped
+        monkeypatch.setattr(se, "simulate_timeline", spy("simulate_timeline", se.simulate_timeline))
+        monkeypatch.setattr(kp, "valve_heat", spy("valve_heat", kp.valve_heat))
+        monkeypatch.setattr(kp, "kpis", spy("kpis", kp.kpis))
+    with pytest.raises(AssertionError) as exc:
+        _guarded(active, lambda cp: se.execute(req, sa.assess_validity(req), cp if power else _no_power(cp),
+                                               loader=loader))
+    assert str(exc.value) == "inputs do not belong to the request"
+    assert calls == []
+    return exc
+
+
+@pytest.mark.parametrize("other", ["2022-02-15T06:00:00Z", "2022-02-14T06:15:00Z"])
+def test_inputs_for_another_start_are_refused(active, monkeypatch, other):
+    """Inputs really built for another (permitted, training-split) start, same building and horizon."""
+    from twin.scenario_request import parse_request
+    req, req_other = parse_request(_raw([_off()])), parse_request(_raw([_off()], start=other))
+    _refused(active, req, lambda request, kinds: se.load(req_other, kinds), monkeypatch=monkeypatch)
+
+
+def test_inputs_relabelled_with_another_start_are_refused(active, monkeypatch):
+    from twin.scenario_request import parse_request
+    req = parse_request(_raw())
+
+    def relabelled(request, kinds):
+        out = se.load(request, kinds)
+        return dataclasses.replace(out, start=out.start + np.timedelta64(15, "m"))
+
+    _refused(active, req, relabelled, monkeypatch=monkeypatch)
+
+
+@pytest.mark.parametrize("keep", [{"z-1r"}, {"z-2r"}, set()])
+def test_inputs_missing_a_requested_zone_are_refused(active, monkeypatch, keep):
+    """With the power model, both power zones are requested; dropping either (or both) is refused."""
+    from twin.scenario_request import parse_request
+    req = parse_request(_raw([_off()]))
+    _refused(active, req, lambda request, kinds: _only(se.load(request, kinds), keep), monkeypatch=monkeypatch)
+
+
+def test_inputs_with_an_unexpected_extra_zone_are_refused(active, monkeypatch):
+    """Without a power model only the action zone z-1r is requested; inputs that also carry z-2r (loaded
+    for real, valid in themselves) are refused rather than simulated."""
+    from twin.scenario_request import parse_request
+    req = parse_request(_raw([_off()]))
+
+    def extra(request, kinds):
+        assert dict(kinds) == {"z-1r": kinds["z-1r"]}
+        return se.load(request, {**kinds, "z-2r": active["scope"]["zones"]["z-2r"]["valve_kind"]})
+
+    _refused(active, req, extra, power=False, monkeypatch=monkeypatch)
+
+
+def test_a_missing_zone_without_a_power_model_is_not_an_unavailable_result(active, monkeypatch):
+    """Before F1 this returned zones [] with energy UNAVAILABLE; it must be a refusal."""
+    from twin.scenario_request import parse_request
+    req = parse_request(_raw([_off()]))
+    _refused(active, req, lambda request, kinds: _only(se.load(request, kinds), set()), power=False,
+             monkeypatch=monkeypatch)
+
+
+def test_matching_inputs_through_the_loader_seam_give_the_same_outcome(active):
+    """A pass-through loader (the inputs the request needs) is accepted and gives exactly the default path's
+    outcome, with and without a power model."""
+    from twin import scenario_actions as sa
+    from twin.scenario_request import parse_request
+    raw = _raw([_off(), _off("z-2r", 0, 480)], include_trajectories=True)
+    req = parse_request(raw)
+    seen = []
+
+    def passthrough(request, kinds):
+        seen.append(dict(kinds))
+        return se.load(request, kinds)
+
+    via_seam = _guarded(active, lambda cp: se.execute(req, sa.assess_validity(req), cp, loader=passthrough))
+    default = se.run_scenario(raw, active["pairing_id"])
+    assert seen == [{"z-1r": seen[0]["z-1r"], "z-2r": seen[0]["z-2r"]}]
+    assert [z.zone_id for z in via_seam.zones] == ["z-1r", "z-2r"]
+    for f in dataclasses.fields(se.ScenarioOutcome):
+        if f.name != "zones":
+            assert getattr(via_seam, f.name) == getattr(default, f.name), f.name
+    for a, b in zip(via_seam.zones, default.zones, strict=True):
+        for f in dataclasses.fields(se.ZoneResult):
+            va, vb = getattr(a, f.name), getattr(b, f.name)
+            assert (np.array_equal(va, vb) if isinstance(va, np.ndarray) else va == vb), f.name
+    no_power = _guarded(active, lambda cp: se.execute(req, sa.assess_validity(req), _no_power(cp),
+                                                      loader=passthrough))
+    assert [z.zone_id for z in no_power.zones] == ["z-1r", "z-2r"]
+    assert no_power.baseline.energy_basis == "UNAVAILABLE"
+
+
 def test_without_a_power_model_energy_is_unavailable(active):
     """A verified control view whose power model is removed (test-only construction through
     dataclasses.replace): no power zones are added, energy and peak are null with basis UNAVAILABLE."""

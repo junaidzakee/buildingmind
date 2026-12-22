@@ -36,6 +36,7 @@ from types import MappingProxyType
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from bm_common import db
 from bm_common.problems import ApiError
@@ -163,7 +164,13 @@ def simulate(request: ScenarioRequest, validity: sa.Validity, compatible: Compat
                              (inputs, si.ScenarioInputs, "inputs")):
         if type(value) is not cls:
             raise TypeError(f"{name} has the wrong type")
-    if inputs.building_id != request.building_id or inputs.steps != request.steps:
+    # The inputs must be exactly the ones the request needs (audit F1): same building, start and horizon,
+    # and exactly the zones to simulate. A loader that returns another start, a missing zone or an extra
+    # zone is a broken invariant: the whole request is refused before any simulation or KPI, never a
+    # partial or UNAVAILABLE result.
+    if (inputs.building_id != request.building_id or inputs.steps != request.steps
+            or inputs.start != pd.Timestamp(request.start)
+            or set(inputs.zones) != set(simulation_zones(capability, compatible, scope))):
         raise AssertionError("inputs do not belong to the request")
     thermal, control = compatible.thermal, compatible.control
     H = request.steps
