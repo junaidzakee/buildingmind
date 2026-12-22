@@ -157,6 +157,33 @@ def test_valve_heat_arrays_are_checked(bad):
         k.building_power(SPLIT, {"z-a": bad, "z-b": QB})
 
 
+def _zone_ids(n):
+    return tuple(f"z-{i:02d}" for i in range(n))
+
+
+def test_power_zone_limit_is_64():
+    """PR #30 audit F2: the PowerSpec zone-count boundary (MAX_ZONES = 64) on its own: the same distinct,
+    well-formed zones and offset-free 'split' coefficients, only the count differs."""
+    assert k.MAX_ZONES == 64
+    spec = k.PowerSpec("split", _zone_ids(64), (2.0, 3.0), 0.0)
+    assert len(spec.zones) == 64
+    heat = {z: QB for z in spec.zones}
+    assert k.kpis(spec, heat).energy_basis == "HVAC_THERMAL"            # 64 zones are usable end to end
+    with pytest.raises(ValueError, match="^power zones must be a non-empty tuple$"):
+        k.PowerSpec("split", _zone_ids(65), (2.0, 3.0), 0.0)
+
+
+def test_zero_steps_are_refused_on_their_own():
+    """PR #30 audit F3: every array has the same shape [1, 0] (ndim 2, one run), so only the zero-step
+    condition of the array check can refuse it; no shape mismatch or other check is involved."""
+    empty = np.zeros((1, 0))
+    for call in (lambda: k.building_power(SPLIT, {"z-a": empty, "z-b": empty}),
+                 lambda: k.kpis(SPLIT, {"z-a": empty, "z-b": empty}),
+                 lambda: k.valve_heat(empty, {"c": 0.1, "d": 0.0}, empty)):
+        with pytest.raises(ValueError, match=r"must have shape \[1, steps\]$"):
+            call()
+
+
 def test_longdouble_is_refused_where_the_platform_has_one():
     if np.dtype(np.longdouble).itemsize <= 8:
         pytest.skip("this platform's longdouble is float64")
