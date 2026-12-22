@@ -5,12 +5,15 @@ models, sections 1–8) is merged (PR #5). Milestone 2 (zone controllers, closed
 power, section 9) is merged with its documented limitations (PR #7). Milestone 2.1 (valve lag and
 offset-free DFAB power, section 10) is merged (PR #8). Milestone 3 (scenario engine, section 11): stage 1
 (model pairings, migrations V10 and V11, CLI) merged into main (PR #9); **stage 2 paused** until the
-model remediation is done; only stage 2a, the execution-safety foundation, is authorized (13.13). Diagnostic review and corrections: section 12. Remediation protocol `m2.2`, written
+model remediation is done; stage 2a, the execution-safety foundation (13.13), and stage 2b-α,
+synthetic-only engine engineering (13.14, 13.15), are the only authorized parts. Stage 2a is merged, and
+2b.1–2b.5 are merged (PRs #25, #27, #29, #30, #31; status record 13.19): this is synthetic-only
+software engineering, not validation, and real-building scenario execution remains paused. Diagnostic review and corrections: section 12. Remediation protocol `m2.2`, written
 before any model change: section 13. Service `digital-twin` 0.1.0, contract `digital-twin.v1.yaml` 1.1.0 (unchanged
 by milestone 2). All numbers come from the models stored in `ml.model` (module `digital-twin`) and
-`twin.twin_model`, trained, selected and evaluated on 2026-12-09. Later milestones (scenario engine,
-baseline comparison and batch, API and Docker integration, scientific validation of what-if runs) are
-not built yet.
+`twin.twin_model`, trained, selected and evaluated on 2026-12-09. Later work (scenario runs on real
+buildings, baseline comparison and batch, API and Docker integration, scientific validation of what-if
+runs) is not built yet; the scenario engine exists only as the synthetic-only, in-memory 2b.5 orchestrator.
 
 **What milestone 1 shows and what it does not.** It shows how well a physically constrained thermal
 model of each zone reproduces measured zone temperatures over 1-, 6- and 24-hour simulations, driven
@@ -2232,7 +2235,8 @@ D14, D-ENV, D9).
 no CLI and no contract change. The production manifest is empty, so every real pairing is refused by the
 guard; the engine runs only on synthetic models approved in a test's monkeypatched manifest.
 
-**Tests** (`tests/test_scenario_engine.py`, 36): the session's synthetic b-twin thermal and m2.1 control
+**Tests as first implemented** (`2761704`, same code at the audited head `2724d7a`; historical figures,
+superseded by the F1 and N1 records below; `tests/test_scenario_engine.py`, 36): the session's synthetic b-twin thermal and m2.1 control
 models (trained by the real training code on synthetic data, test-scored on the synthetic test split) are
 paired, composed, activated and approved in a test-only manifest; runs go through the real guard and
 verified loader. Covered: baseline-only and HVAC_OFF / HVAC_REDUCE scenarios; byte equality with an
@@ -2243,7 +2247,7 @@ eight scope mismatches; a power zone outside the scope; capability errors; a fai
 locks released, next run works); a power model removed (UNAVAILABLE); broken invariants; frozen outputs;
 no database writes; and the empty production manifest in a fresh interpreter. Full digital-twin suite (macOS
 arm64, Python 3.12.13; Linux not tested): 2,546 passed, 3 skipped (platform `longdouble` cases), 0 failed.
-Mutation checks: 23 mutants, 22 caught; the survivor removes a scope check that duplicates the
+Implementer's mutation checks at that head: 23 mutants, 22 caught; the survivor removes a scope check that duplicates the
 guard's rule C7 (control and thermal structures already equal).
 
 **Audit fix F1 (2026-12-22).** The independent audit of `2724d7a` found that `simulate` checked only the
@@ -2253,14 +2257,24 @@ accepted, and a missing zone without a power model gave an empty UNAVAILABLE res
 start and exactly the zones to simulate; any mismatch is the broken-invariant `AssertionError` (fixed
 message), raised before any simulation or KPI. Nine tests added (45 in the file): another start (built
 and relabelled), missing zones, an extra zone, a missing zone without a power model, and a pass-through
-loader that gives the default path's outcome. Full suite 2,555 passed, 3 skipped, 0 failed; F1 mutation
-checks 8 of 8 caught; valid-path outcomes unchanged.
+loader that gives the default path's outcome. At `d55074b`: full suite 2,555 passed, 3 skipped, 0
+failed; implementer's F1 mutation checks 8 of 8 caught (the independent re-audit's own set: 10 of 11, see
+below); valid-path outcomes unchanged.
 
 **Limitations.** The callback runs under the guard's locks for the whole simulation (bounded: at most
 192 steps per zone). The stored scope is trusted only after the cross-check; scope fields the views
 cannot confirm (actions, setpoint policy) come from `pairing.compose_scope`. Results are modelled
 quantities of the paired models on training-split replay: no forecast, no measurement, no intervention
 accuracy and no savings.
+
+**Re-audit and merge (2026-12-22).** The independent read-only re-audit of `d55074b` passed the F1 fix with
+one Low test gap (N1: no test substituted one zone for another with the same count, so a count-only zone
+check survived mutation) and one informational note (N2: "8 of 8" counts only the implementer's mutants).
+N1 was closed in `6ab7f17` by a test only (production code unchanged): without a power model, inputs
+loaded for z-2r in place of the requested z-1r are refused before any simulation or KPI; the test fails
+on the old engine and is the only one that kills the count-only mutant. Engine tests 46; full suite
+2,556 passed, 3 skipped, 0 failed. A fresh read-only re-audit of `6ab7f17` passed with no findings. Merged
+in PR #31 (merge `dd2fc6e`); the full suite on merged `main` gave 2,556 passed, 3 skipped, 0 failed.
 
 ### 13.18 Blocked S4 items (2026-12-21)
 
@@ -2276,3 +2290,57 @@ changed for them.
   HTTP routes and contract additions (M4):** not authorized (13.14 part 5, 13.15 part 3).
 - **SET_SETPOINT in scenario execution:** refused by the engine until D-2b3-11 (and D5 beyond 2b.2's
   synthetic scope) is approved.
+
+### 13.19 S4 engineering status after 2b.5 (2026-12-22)
+
+**Merged.** Each stage 2b-α submilestone was reviewed before merging; 2b.3–2b.5 also had an independent
+read-only audit and the owner's merge approval, and each merge was pinned to the audited head. SHAs are
+taken from the Git history of `main`.
+
+| Submilestone | PR | PR head | Merge commit | Merged (UTC) |
+| --- | --- | --- | --- | --- |
+| 2b.1 timeline simulator | #25 (closure record #26) | `6a8efed` | `9b1ac82a3c97ff1716d11030359d81ff7cc1b1ae` | 2026-12-19 21:10 |
+| 2b.2 request parsing and validity | #27 (closure record #28) | `ffc3b23` | `1c611aee430607e0762ce3fc7609501f0be34c6a` | 2026-12-20 17:34 |
+| 2b.3 input builder and split policy | #29 | `822b137` | `5f14b58b7e06d6738f2be4bbd2505cac1205c349` | 2026-12-21 17:44 |
+| 2b.4 energy and peak KPIs | #30 | `0ac7e8b` | `945feec325bf0f30543ad8b765aed98243ab2086` | 2026-12-21 20:09 |
+| 2b.5 in-memory orchestrator | #31 | `6ab7f17187b05787049d4738ca24b4c6f3757a2d` | `dd2fc6e3007baf1407e24f27a4d2e46dfe43095e` | 2026-12-22 13:59 |
+
+Full digital-twin suite on merged `main` after #29: 2,457 passed, 2 skipped; after #30: 2,510 passed, 3
+skipped; after #31: 2,556 passed, 3 skipped; 0 failed each time (macOS arm64, Python 3.12.13; Linux not
+tested). The skipped cases are the platform `longdouble` checks.
+
+**What this is and is not.** The authorized stage 2b-α engineering (2b.1–2b.5) is complete as software:
+the engine runs end to end, in memory, only on synthetic models approved in a test's monkeypatched
+manifest. It is not research or real-world validation. The production manifest is empty
+(`APPROVED_SCENARIO_MODELS`), the protocol allowlists are `("m2", "m2.1")`, V11 is the latest migration,
+and real-building scenario execution remains paused. Outputs are simulated what-if quantities on
+historical (training-split) replay inputs: not measurements, not forecasts, and not evidence of an
+intervention effect or an energy saving; none is claimed. Still blocked (13.18): 2b.6 real-data runs,
+R4–R7, S2 comfort, stored heat, D14, D-ENV, persistence, CLI, HTTP and contracts, SET_SETPOINT. Separately,
+D9 (the 6-h HVAC_OFF rule) remains unapproved and unapplied (13.15 part 3; the engine states this in its
+notes); it is not a 13.18 item, though R6 there depends on it, and nothing implements it.
+
+**Audit follow-ups.** Numbering is per audit report; severities are as reported. None blocks; none is
+implemented here.
+
+| Audit | Item | Severity | Finding | Status |
+| --- | --- | --- | --- | --- |
+| PR #29 | F1 | Low (pre-existing, frozen) | the frozen `data.py` "building not found" message repeats the building id the caller sent; no other identifier leaks | deferred: a fix needs a change to frozen `data.py`, which is not authorized |
+| PR #29 | F2 | Low | `load_inputs` refuses a zone the building does not have as "insufficient measured history", not as a capability error; only a direct call reaches it (2b.2 and 2b.5 refuse unknown zones first) | open (optional) |
+| PR #29 | F3 | Info | one mapping problem (missing, invalid or different split on any of the building's datasets) refuses every request for the building | noted: deliberately cautious, as planned |
+| PR #29 | F4 | Process | the mutation scripts live only in the session scratchpad, so a reviewer cannot rerun them from the repository (also true for the 2b.4 and 2b.5 scripts) | open (process) |
+| PR #30 | F1 | Low (docs) | `PROJECT_STATUS.md` still called 2b.3 in review | resolved by this status record |
+| PR #30 | F2 | Low (test gap) | the 64-zone limit in `scenario_kpis` is never tested | open (optional) |
+| PR #30 | F3 | Low (test gap) | the zero-step check is reached only together with a shape mismatch, never on its own | open (optional) |
+| PR #30 | F4 | Info | energy is the sum over steps of the absolute total power: heating and cooling in different zones cancel within a step before the absolute value; the wording in `scenario_kpis` and 13.16 could say so | open (optional wording) |
+| PR #30 | F5 | Info | the extended-precision (`longdouble`) check cannot run on macOS arm64 and is skipped; Linux is not tested | open (platform limitation) |
+| PR #31 | F1 | Medium | `simulate` did not check the inputs' start and zone set | resolved (`d55074b`, re-audited) |
+| PR #31 | F2 | Low (test gap) | `thermal_version` / `control_version` in the outcome are never asserted | open (optional) |
+| PR #31 | F3 | Low (test gap) | no test has a power zone in the scope without a verified controller (422 path in `simulation_zones`) | open (optional) |
+| PR #31 | F4 | Low (test gap) | no test passes inputs built for another step count | open (optional) |
+| PR #31 | F5 | Low (test gap) | the synthetic scope has no capability notes, so dropping them is not detected | open (optional) |
+| PR #31 | F6 | Low (test gap) | the engine's `pairing_id` type check is not tested in isolation (the guard raises the same error) | open (optional) |
+| PR #31 | F7 | Low (docs) | `PROJECT_STATUS.md` and `S4_AUTONOMOUS_PROGRESS.md` still called #29 and #30 unmerged | resolved by this status record |
+| Re-audit of `d55074b` | N1 | Low (test gap) | no same-count zone substitution test | resolved (`6ab7f17`, re-audited) |
+| Re-audit of `d55074b` | N2 | Info | "8 of 8" F1 mutations counted the implementer's set only | noted (re-audit of `6ab7f17`: 10 of 10 of its own set) |
+| Re-audit of `6ab7f17` | — | — | no findings | — |

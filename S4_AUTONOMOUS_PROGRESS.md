@@ -10,12 +10,15 @@ complete that is not merged and verified.
 | --- | --- | --- | --- |
 | 2b.3 input builder and split policy | **merged** (audited, owner-approved) | PR #29, merge `5f14b58` | `822b137` |
 | 2b.4 energy and peak KPIs | **merged** (audited, owner-approved) | PR #30, merge `945feec` | `0ac7e8b` |
-| 2b.5 in-memory orchestrator | audited at `2724d7a`; F1 fixed (`d55074b`, re-audit pass); N1 test added; re-audit pending, **not merged** | `feat/twin-m3-stage2b5-engine`, PR #31 → `main` | see F1 commit |
+| 2b.5 in-memory orchestrator | **merged** (audited at `2724d7a`; F1 fixed in `d55074b` and N1 in `6ab7f17`, each re-audited; owner-approved) | PR #31, merge `dd2fc6e` | `6ab7f17` |
 | 2b.6 real-data runs | **blocked**: real-building execution paused (13.8, 13.15 part 3) | — | — |
 | R4–R7 remediation | **blocked**: real-data experiments and open research decisions (13.8) | — | — |
 
-`main` is `945feec` (2b.3 and 2b.4 merged and verified on merged `main`). 2b.5 is not merged.
-`PROJECT_STATUS.md` still describes #29 and #30 as in review: corrected in the docs-only PR after #31.
+`main` is `dd2fc6e` (2b.3, 2b.4 and 2b.5 merged, each verified on merged `main`; full suite after #31:
+2,556 passed, 3 skipped, 0 failed). Full merge SHAs and the audit follow-up register: research doc 13.19.
+This completes the authorized synthetic-only engineering (2b.1–2b.5). It is not research or real-world
+validation: real-building execution stays paused, the production manifest is empty, the allowlists are
+`("m2", "m2.1")`, V11 is the latest migration, and no intervention effect or energy saving is claimed.
 
 ## Decisions in force (research doc 13.15)
 D4 option A; D-2b3-2 to D-2b3-13 as recommended; T2; D-2b3-11 not approved (no SET_SETPOINT in tests,
@@ -28,7 +31,7 @@ persistence, HTTP routes, contract changes, manifest entries and allowlist chang
 - 2b.4: `twin/scenario_kpis.py`, `tests/test_scenario_kpis.py` (54).
 - 2b.5: `twin/scenario_engine.py`, `tests/test_scenario_engine.py` (46 with the F1 and N1 tests).
 - Docs: research doc 13.15 (authorization, decisions, 2b.3 record), 13.16 (2b.4), 13.17 (2b.5), 13.18
-  (blocked items); `PROJECT_STATUS.md`.
+  (blocked items), 13.19 (merge record and audit follow-up register); `PROJECT_STATUS.md`.
 
 ## Test results (macOS arm64, Python 3.12.13; Linux not tested)
 - 2b.3 head `822b137`: 2b.3 tests 178 passed; full digital-twin suite 2,457 passed, 2 skipped, 0 failed.
@@ -41,11 +44,11 @@ persistence, HTTP routes, contract changes, manifest entries and allowlist chang
   3 equivalent, 5 test gaps F2–F6). Finding F1 (Medium): `simulate` did not check that the loaded inputs
   have the request's start and exactly the zones to simulate; through the `loader` seam another start was
   accepted and a missing zone without a power model gave an empty UNAVAILABLE result.
-- F1 fix (2026-12-22): `simulate` also requires `inputs.start == request.start` and `set(inputs.zones) ==
+- F1 fix (2026-12-22, `d55074b`): `simulate` also requires `inputs.start == request.start` and `set(inputs.zones) ==
   set(simulation_zones(...))`, else the existing broken-invariant `AssertionError` (fixed message) before
   any simulation or KPI. 9 new tests (another start x2, relabelled start, missing zone x3, extra zone,
   missing zone without power model, matching pass-through equals the default path): engine tests 45
-  passed; the 8 refusal tests fail on the old engine. F1 mutations 8/8 caught (each check removed, both
+  passed; the 8 refusal tests fail on the old engine. Implementer's F1 mutations 8/8 caught (each check removed, both
   removed, one-sided zone checks, action-zones-only, start by day, empty inputs ignored). Valid-path
   outcomes identical before and after on 5 requests (scratch per-field digests; only the session-trained
   model version strings differ between test sessions). Full digital-twin suite 2,555 passed, 3 skipped,
@@ -53,12 +56,14 @@ persistence, HTTP routes, contract changes, manifest entries and allowlist chang
 - Re-audit of the F1 head `d55074b` (independent, read-only): pass with non-blocking findings. N1 (Low):
   no test substituted one zone for another with the same count, so a count-only zone check survived its
   mutation run (10/11 caught); N2 (info): the "8/8" above was the implementer's own mutant set only.
-- N1 fix (2026-12-22, test only; production code unchanged from `d55074b`): one test where, without a
+- N1 fix (2026-12-22, `6ab7f17`, test only; production code unchanged from `d55074b`): one test where, without a
   power model, the loader returns real inputs for z-2r in place of the requested z-1r (same count); it is
   refused with the fixed message before any simulation or KPI. It fails on the old engine (`2724d7a`: did
   not raise) and passes on the fixed one, and it is the only test that kills the count-only mutant. Engine
-  tests 46 passed; full digital-twin suite 2,556 passed, 3 skipped, 0 failed. Mutations of the F1 check
-  9/9 caught (the earlier 8 plus count-only).
+  tests 46 passed; full digital-twin suite 2,556 passed, 3 skipped, 0 failed. Implementer's mutations of
+  the F1 check 9/9 caught (the earlier 8 plus count-only).
+- Re-audit of `6ab7f17` (independent, read-only): pass, no findings; its own F1 mutants 10/10 caught.
+  These (46 tests, 2,556 / 3 / 0) are the final 2b.5 figures; PR #31 merged as `dd2fc6e`.
 - Mutation scripts live in the session scratchpad only (not committed).
 
 ## Commands
@@ -66,13 +71,14 @@ persistence, HTTP routes, contract changes, manifest entries and allowlist chang
 - Commit identity: `git -c user.email=143314014+junaidzakee@users.noreply.github.com commit`.
 
 ## Next action
-PRs #29 and #30 are merged. Remaining steps need the owner:
-1. Independent re-audit of PR #31's N1 head (test-only change), then the owner's merge decision (merge commit pinned with
-   `--match-head-commit`, branch kept), then the full suite on merged `main`.
-2. Docs-only PR after #31: stale status in `PROJECT_STATUS.md` and this file's history, merge SHAs, and
-   follow-ups F1–F5 from the #30 audit (zone limit test, zero-step test, per-step |P| wording, longdouble /
-   Linux note).
-3. Optional test additions from the #31 audit (F2–F6): model versions, a power zone without a controller,
-   a steps mismatch, capability notes, the pairing id type check on its own.
-4. Blocked until separately approved: 2b.6 real-data runs, R4–R7, S2 comfort, stored heat, D14, D-ENV,
+PRs #29, #30 and #31 are merged; the status reconciliation (#30 audit F1, #31 audit F7) is the docs-only
+PR `docs/twin-m3-stage2b5-closure`. Remaining steps need the owner:
+1. Audit follow-ups (research doc 13.19; none blocks): PR #29 audit F1 (frozen `data.py` message repeats
+   the building id; deferred, needs a frozen-module authorization), F2 (unknown zone reported as
+   insufficient history; open, optional), F3 (one mapping problem refuses the building; noted, by design),
+   F4 (mutation scripts not committed; open, process). Optional, open: PR #30 audit F2 (64-zone limit test), F3 (zero-step test on its
+   own), F4 (per-step |P| energy wording), F5 (longdouble / Linux limitation); PR #31 audit F2–F6 (model
+   versions, a power zone without a controller, a step-count mismatch, capability notes, the pairing id
+   type check on its own). Each needs its own owner approval; none blocks.
+2. Blocked until separately approved: 2b.6 real-data runs, R4–R7, S2 comfort, stored heat, D14, D-ENV,
    persistence, CLI/HTTP/contracts (M4), SET_SETPOINT execution (research doc 13.18).
