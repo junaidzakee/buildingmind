@@ -39,10 +39,33 @@ DEFAULTS: dict[str, float] = {"sequence_steps": 32, "hidden": 32, "layers": 1, "
                               "inner_validation_fraction": 0.15}
 # Hyperparameters accepted in TrainRequest.config: (integer, minimum, maximum).
 HYPERPARAMETERS: dict[str, tuple[bool, float, float | None]] = {
-    "sequence_steps": (True, 4, 672), "hidden": (True, 4, 256), "layers": (True, 1, 4), "dropout": (False, 0.0, 0.9),
-    "learning_rate": (False, 1e-5, 0.1), "weight_decay": (False, 0.0, 1.0), "batch_size": (True, 16, 8192),
+    "sequence_steps": (True, 4, 192), "hidden": (True, 4, 256), "layers": (True, 1, 4), "dropout": (False, 0.0, 0.9),
+    "learning_rate": (False, 1e-5, 0.1), "weight_decay": (False, 0.0, 1.0), "batch_size": (True, 16, 2048),
     "max_epochs": (True, 1, 500), "patience": (True, 1, 100), "inner_validation_fraction": (False, 0.05, 0.5),
 }
+# Laptop budget for the Transformer, whose attention memory grows with batch x steps^2 x layers:
+# 2^24 keeps one training step under about 3 GB (the default, 256 x 32^2 x 1, uses 1/64 of it).
+TRANSFORMER_BUDGET = 2 ** 24
+# Longest a helper call may take before the helper is killed (seconds). Training on two years
+# of 15-min rows takes minutes with the defaults; predictions take seconds.
+CALL_TIMEOUT = {"fit": 6 * 3600.0, "predict": 600.0}
+
+
+class HelperError(RuntimeError):
+    """The deep-model helper failed: a Python error in fit/predict, or the process died or timed out.
+    Deterministic for a given request (bad settings, out of memory), so jobs do not retry it."""
+
+
+def config_errors(kind: str, config: dict[str, Any]) -> list[dict[str, str]]:
+    """Cross-field checks after the per-field ranges (training._spec)."""
+    if kind != "transformer":
+        return []
+    load = _setting(config, "batch_size") * _setting(config, "sequence_steps") ** 2 * _setting(config, "layers")
+    if load > TRANSFORMER_BUDGET:
+        return [{"field": "config.batch_size",
+                 "message": f"batch_size x sequence_steps^2 x layers must be at most {TRANSFORMER_BUDGET} "
+                            f"for transformer (laptop memory); got {load}"}]
+    return []
 
 
 class _Helper:
@@ -57,18 +80,31 @@ class _Helper:
     def call(self, name: str, *args):
         with self._lock:
             if self._proc is None or self._proc.poll() is not None:
-                self._proc = subprocess.Popen([sys.executable, "-m", "forecasting.nets"], stdin=subprocess.PIPE,
+                # -P: never import modules from the current directory.
+                self._proc = subprocess.Popen([sys.executable, "-P", "-m", "forecasting.nets"], stdin=subprocess.PIPE,
                                               stdout=subprocess.PIPE)
+            proc = self._proc
+            timer = threading.Timer(CALL_TIMEOUT.get(name, 600.0), proc.kill)
+            timer.start()
             try:
-                pickle.dump((name, args), self._proc.stdin, protocol=pickle.HIGHEST_PROTOCOL)
-                self._proc.stdin.flush()
-                status, value = pickle.load(self._proc.stdout)
-            except (EOFError, BrokenPipeError, OSError) as e:
-                code = self._proc.poll()
+                pickle.dump((name, args), proc.stdin, protocol=pickle.HIGHEST_PROTOCOL)
+                proc.stdin.flush()
+                status, value = pickle.load(proc.stdout)
+            except BaseException as e:
+                # Any failure between request and reply (death, timeout, corrupt reply, interrupt)
+                # leaves the channel out of step: kill the helper so the next call starts clean.
+                timed_out = not timer.is_alive()
+                proc.kill()
+                proc.wait()
                 self._proc = None
-                raise RuntimeError(f"deep-model helper process stopped (exit code {code})") from e
+                if not isinstance(e, Exception):
+                    raise
+                reason = "timed out" if timed_out else f"stopped (exit code {proc.returncode})"
+                raise HelperError(f"deep-model helper process {reason}: {type(e).__name__}") from e
+            finally:
+                timer.cancel()
         if status != "ok":
-            raise RuntimeError(f"deep-model helper: {value}")
+            raise HelperError(f"deep-model helper: {value}")
         return value
 
 

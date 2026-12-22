@@ -84,3 +84,8 @@ def fit(algorithm: str, X: pd.DataFrame, y: pd.Series, config: dict[str, Any], h
         return model, model.fit(X, y, fit_rows, stop_rows)
     raise ApiError("VALIDATION_FAILED", f"unknown algorithm '{algorithm}'; available: {', '.join(ALGORITHMS)}",
                    errors=[{"field": "algorithm", "message": f"one of {list(ALGORITHMS)}"}])
+
+
+def config_errors(algorithm: str, config: dict[str, Any]) -> list[dict[str, str]]:
+    """Cross-field limits beyond the per-field ranges (only the deep models have any)."""
+    return deep.config_errors(algorithm, config) if algorithm in deep.KINDS else []

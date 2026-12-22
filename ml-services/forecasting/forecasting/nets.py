@@ -8,13 +8,20 @@ it in a separate process. Inputs arrive already scaled; outputs are in scaled ta
 
 from __future__ import annotations
 
+if __name__ == "__main__":
+    # Helper process: move the reply channel off fd 1 before torch loads, so that nothing torch
+    # or a C library prints can corrupt it; fd 1 then points at stderr.
+    import os as _os
+    _CHANNEL = _os.fdopen(_os.dup(1), "wb")
+    _os.dup2(2, 1)
+
 from typing import Any
 
 import numpy as np
 import torch
 
 THREADS = 4          # fixed, so results do not depend on the machine's core count
-PREDICT_BATCH = 8192
+PREDICT_BATCH = 8192   # rows per prediction batch at 32 steps; scaled down for longer windows (_predict_batch)
 
 
 def _heads(hidden: int) -> int:
@@ -66,12 +73,13 @@ def _network(kind: str, c: dict[str, Any], n_static: int) -> torch.nn.Module:
     return build(kind, n_static, c["sequence_steps"], c["hidden"], c["layers"], c["dropout"])
 
 
-def _run(net, seq: np.ndarray, static: np.ndarray) -> np.ndarray:
+def _run(net, kind: str, seq: np.ndarray, static: np.ndarray) -> np.ndarray:
     net.eval()
     out = []
     with torch.no_grad():
-        for i in range(0, len(seq), PREDICT_BATCH):
-            out.append(net(torch.from_numpy(seq[i:i + PREDICT_BATCH]), torch.from_numpy(static[i:i + PREDICT_BATCH])).numpy())
+        step = _predict_batch(kind, seq.shape[1])
+        for i in range(0, len(seq), step):
+            out.append(net(torch.from_numpy(seq[i:i + step]), torch.from_numpy(static[i:i + step])).numpy())
     return np.concatenate(out) if out else np.zeros(0, dtype=np.float32)
 
 
@@ -96,7 +104,7 @@ def _train(kind: str, c: dict[str, Any], seed: int, data, epochs: int, stop=None
         if stop is None:
             continue
         s_seq, s_static, s_y, y_mean, y_std = stop
-        mae = float(np.mean(np.abs(_run(net, s_seq, s_static).astype(np.float64) * y_std + y_mean - s_y)))
+        mae = float(np.mean(np.abs(_run(net, kind, s_seq, s_static).astype(np.float64) * y_std + y_mean - s_y)))
         history.append(mae)
         if mae < best - 1e-9:
             best, best_epoch = mae, epoch
@@ -124,11 +132,17 @@ def fit(kind: str, c: dict[str, Any], seed: int, probe, stop, full) -> dict[str,
     return {"state": state, "epochs": epochs, "history": history}
 
 
+def _predict_batch(kind: str, steps: int) -> int:
+    """Memory grows with steps (recurrent) or steps^2 (attention); keep it near the 32-step cost."""
+    scale = (32 / max(steps, 1)) ** (2 if kind == "transformer" else 1)
+    return max(64, min(PREDICT_BATCH, int(PREDICT_BATCH * scale)))
+
+
 def predict(kind: str, c: dict[str, Any], state: dict[str, np.ndarray], seq: np.ndarray, static: np.ndarray) -> np.ndarray:
     torch.set_num_threads(THREADS)
     net = _network(kind, c, static.shape[1])
     net.load_state_dict({k: torch.from_numpy(np.asarray(v)) for k, v in state.items()})
-    return _run(net, seq, static)
+    return _run(net, kind, seq, static)
 
 
 def serve() -> None:
@@ -137,7 +151,8 @@ def serve() -> None:
     deep.py writes to it."""
     import pickle
     import sys
-    inp, out = sys.stdin.buffer, sys.stdout.buffer
+    inp = sys.stdin.buffer
+    out = _CHANNEL if "_CHANNEL" in globals() else sys.stdout.buffer
     sys.stdout = sys.stderr                     # stray prints must not corrupt the channel
     calls = {"fit": fit, "predict": predict}
     while True:

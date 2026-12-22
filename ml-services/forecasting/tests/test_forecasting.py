@@ -495,7 +495,8 @@ def test_deep_model_serves_forecasts_intervals_and_evaluation(client, env):
 
 
 @pytest.mark.parametrize("config,field", [
-    ({"hidden": 0}, "config.hidden"), ({"sequence_steps": 1000}, "config.sequence_steps"),
+    ({"hidden": 0}, "config.hidden"), ({"sequence_steps": 193}, "config.sequence_steps"),
+    ({"batch_size": 4096}, "config.batch_size"),
     ({"dropout": 1.5}, "config.dropout"), ({"max_epochs": 2.5}, "config.max_epochs"),
     ({"n_estimators": 10}, "config.n_estimators"),
 ])
@@ -503,6 +504,46 @@ def test_malformed_deep_training_requests_are_400(client, config, field):
     r = client.post("/v1/models/train", json={"dataset_id": "syn", "building_id": "b-syn", "algorithm": "lstm",
                                               "config": config})
     assert r.status_code == 400 and field in {e["field"] for e in r.json()["errors"]}, r.text
+
+
+def test_transformer_memory_budget_is_enforced(client):
+    """batch_size x sequence_steps^2 x layers is capped for the Transformer (laptop memory)."""
+    big = {"sequence_steps": 192, "batch_size": 1024}               # 37.7M > 2^24
+    r = client.post("/v1/models/train", json={"dataset_id": "syn", "building_id": "b-syn",
+                                              "algorithm": "transformer", "config": big})
+    assert r.status_code == 400 and "config.batch_size" in {e["field"] for e in r.json()["errors"]}, r.text
+    assert deep.config_errors("lstm", big) == []                    # recurrent models scale linearly
+    assert deep.config_errors("transformer", {"sequence_steps": 192, "batch_size": 455}) == []
+
+
+def test_deep_helper_recovers_from_a_crash_and_a_timeout(monkeypatch):
+    """A dead or hung helper is killed and restarted on the next call, never left out of step."""
+    X, y = _toy(1500)
+    model, _ = algorithms.fit("gru", X, y, FAST, 60)
+    expected = model.predict(X)
+    proc = deep._HELPER._proc
+    proc.kill()                                                     # helper dies between calls
+    proc.wait()
+    assert np.array_equal(model.predict(X), expected)              # the next call restarts it
+    assert deep._HELPER._proc is not proc
+    monkeypatch.setitem(deep.CALL_TIMEOUT, "predict", 0.001)
+    with pytest.raises(deep.HelperError, match="timed out"):
+        model.predict(X)
+    assert deep._HELPER._proc is None
+    monkeypatch.setitem(deep.CALL_TIMEOUT, "predict", 600.0)
+    assert np.array_equal(model.predict(X), expected)
+
+
+def test_failed_deep_jobs_are_not_retried(monkeypatch):
+    from bm_common.jobs import PermanentJobError
+    from forecasting import worker
+
+    def boom(*a, **k):
+        raise deep.HelperError("deep-model helper process stopped (exit code -9): EOFError")
+    monkeypatch.setattr(worker.training, "train", boom)
+    ctx = type("Ctx", (), {"payload": {}, "job_id": "j", "progress": None})()
+    with pytest.raises(PermanentJobError):
+        worker.handle_train(ctx)
 
 
 def test_pytorch_stays_out_of_the_service_process():

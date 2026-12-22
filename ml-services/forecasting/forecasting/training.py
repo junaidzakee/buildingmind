@@ -57,6 +57,8 @@ def _spec(payload: Any) -> dict[str, Any]:
             else:
                 integer, low, high = allowed[key]
                 validation.number(value, f"config.{key}", errors, integer=integer, low=low, high=high)
+        if not errors:
+            errors.extend(algorithms.config_errors(algorithm, config))
     validation.raise_if(errors, "Invalid training request")
     return {"building_id": building_id, "algorithm": algorithm, "target": target, "context_set": context_set,
             "horizons": horizons, "hyper": config}

@@ -178,7 +178,7 @@ Regression tests cover each case (58 forecasting tests in total).
 
 ### Method
 
-- **Models** (PyTorch 2.15, CPU, 6k–14k parameters each):
+- **Models** (PyTorch 2.15, CPU, 6k–15k parameters each):
   - `lstm` and `gru`: one recurrent layer over the last 32 load values (8 hours)
   - `cnn_lstm`: two 1-D convolutions (kernel 3) before the LSTM
   - `transformer`: a one-layer encoder with a learned position embedding; the last token is used
@@ -190,7 +190,8 @@ Regression tests cover each case (58 forecasting tests in total).
 - **Scaling.** Features are standardised with the training rows' mean and standard deviation; missing values are replaced by the training median.
 - **Everything else is unchanged:** features, purge, splits, rolling intervals, registry, model selection and evaluation.
 - **Settings were fixed before any result was seen** and were not tuned on validation or test. Hyperparameters can be changed per request (contract enum `ForecastingAlgorithm`, version 1.1.0).
-- **Process isolation.** PyTorch runs in a helper process (`python -m forecasting.nets`), not inside the service or job process. On macOS, PyTorch and XGBoost load different OpenMP runtimes and crash when they share a process.
+- **Process isolation.** PyTorch runs in a helper process (`python -m forecasting.nets`), not inside the service or job process. On macOS, PyTorch and XGBoost load different OpenMP runtimes and crash when they share a process. A helper that fails, dies or exceeds its time limit (6 h to fit, 10 min to predict) is killed and restarted on the next call, and the job fails without retry. The first deep-model call in a process pays about 1–2 s to start the helper.
+- **Laptop limits.** `sequence_steps` is at most 192 (two days) and `batch_size` at most 2048. For the Transformer, batch_size × sequence_steps² × layers must be at most 2^24; prediction batches shrink for longer windows.
 
 ### Results (MAE in kW; validation → test)
 
@@ -213,12 +214,13 @@ Training time covers all four horizons, on an 8-core laptop CPU. The classical m
 
 ### Reading the results
 
-- **At 15 min,** eleven of the twelve deep models have a lower validation MAE than every classical model (best classical: random forest, 0.0167). The exception is the Transformer with full context (0.0167).
+- **At 15 min,** every deep model has a validation MAE at or below the best classical model (random forest, 0.0167). The Transformer with full context only ties with it (0.01666 against 0.01670).
   - On the test year the best deep model by validation, CNN-LSTM + weather, reaches 0.0147. That is 20% below the ACTIVE random forest (0.0183) and 16% below the best classical test MAE (linear, 0.0176).
   - The gap between models is larger than the 0.001 kW noise level of §7.4, but it rests on one split and one seed.
 - **At 60 min,** every deep model is better on both validation (0.0251–0.0268 against 0.0285 or more) and test (0.0327–0.0354 against 0.0368 or more).
 - **Day-ahead,** every deep model is better on validation (0.0437–0.0451 against 0.0496 or more) and on test (0.0617–0.0639 against 0.0690 or more; MASE 0.80–0.83 against 0.90–1.00).
-  - Early stopping keeps only 1 to 8 epochs for most day-ahead models: they start to overfit almost at once. The gain over linear regression (about 9–11% on test) is real but modest.
+  - Early stopping keeps only 1 to 8 epochs for the day-ahead models: they start to overfit almost at once.
+  - At 15 and 30 min, three runs (GRU + weather at h15 and h30, LSTM + weather at h15) reached the 30-epoch cap without early stopping: there the cap, not early stopping, set the number of epochs. The gain over the best classical model on test (linear, 0.0690) is 7–11%: real but modest.
 - **Context barely matters,** as for the classical models. Weather and occupancy do not change any deep model by more than about 0.001 kW at 15 min.
 - **The Transformer** is the weakest deep model at 15 min and, with full context, overfits (validation 0.0167 → test 0.0184).
 - **Intervals** use the unchanged rolling residual method and stay near the 90% target (0.897–0.901 at 15 min, 0.889–0.893 day-ahead).
