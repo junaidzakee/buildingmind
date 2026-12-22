@@ -1,8 +1,9 @@
 # S1 — Energy forecasting: method and evaluation
 
-Status: service `forecasting` 0.2.0. Numbers below come from the models stored in `ml.model`
-(building `b-solace`, target `electric_power_gross`, NEST SolAce, kW). They were trained and
-evaluated on 2026-12-06, after the fixes for the independent review (H1–H3).
+Status: service `forecasting` 0.3.0. Numbers below come from the models stored in `ml.model`
+(building `b-solace`, target `electric_power_gross`, NEST SolAce, kW). The nine classical models
+were trained and evaluated on 2026-12-06, after the fixes for the independent review (H1–H3).
+The twelve deep models (§8) were trained and evaluated on 2026-12-22, with the same protocol.
 
 ## 1. Task and data
 
@@ -15,14 +16,14 @@ evaluated on 2026-12-06, after the fixes for the independent review (H1–H3).
   - `ENERGY_ONLY`: lags, rolling means, calendar
   - `ENERGY_WEATHER`: adds weather now and at the target time
   - `ENERGY_WEATHER_OCCUPANCY`: adds measured presence and the synthetic schedule as a known input
-- Algorithms: ridge regression, random forest, XGBoost.
+- Algorithms: ridge regression, random forest, XGBoost; since 0.3.0 also LSTM, GRU, CNN-LSTM and Transformer (§8).
 - Baseline: seasonal naive (same time yesterday), used for MASE.
 
 ## 2. Evaluation protocol
 
 | Split | Used for | Never used for |
 | --- | --- | --- |
-| Train | Fitting. XGBoost's number of trees is chosen by early stopping on the last 15% of the training rows, with purged labels (§3). | — |
+| Train | Fitting. XGBoost's number of trees and the deep models' number of epochs are chosen by early stopping on the last 15% of the training rows, with purged labels (§3, §8). | — |
 | Validation | Model selection (lowest validation MAE at 15 min, the rule in `registry.find`); static interval calibration; choosing the interval method (§4). | Fitting or early stopping |
 | Test | One final evaluation of every model, after selection. | Any choice of model, hyperparameter or interval method |
 
@@ -165,11 +166,66 @@ Regression tests cover each case (58 forecasting tests in total).
 1. **Perfect weather.** Observed weather at the target time stands in for a weather forecast, so weather-context results are an upper bound.
 2. **Gap-filled targets.** 4.7% of test targets are gap-filled (quality 1). They are scored, and they are covered less often by the intervals (see the measured-only figures).
 3. **One active model per building,** whatever the target (`ml.model` unique index). A second target cannot be active at the same time.
-4. **Single split and seed.** No rolling-origin cross-validation and no seed variation, so differences of about 0.001 kW between models are not shown to be significant.
+4. **Single split and seed.** No rolling-origin cross-validation and no seed variation, so differences of about 0.001 kW between models are not shown to be significant. This applies to the deep models too: each was trained once, with seed 42.
 5. **Wider rolling intervals.** Rolling intervals need 28 days of post-training history; before that, static intervals are served and under-cover. Lower bounds can be negative for a non-negative load, because intervals are not clipped.
-6. **Day-ahead skill is close to seasonal naive** (MASE 0.90–1.00).
+6. **Day-ahead skill is close to seasonal naive** for the classical models (MASE 0.90–1.00). The deep models reach MASE 0.80–0.83 (§8); that is better, but still only about 20% below yesterday's value.
 7. **Not done yet:**
-   - deep models (LSTM, GRU, CNN-LSTM, Transformer)
    - the ablation on DFAB and UMAR
    - service-account tokens for backend → forecasting calls
    - CI
+
+## 8. Deep models (service 0.3.0)
+
+### Method
+
+- **Models** (PyTorch 2.15, CPU, 6k–14k parameters each):
+  - `lstm` and `gru`: one recurrent layer over the last 32 load values (8 hours)
+  - `cnn_lstm`: two 1-D convolutions (kernel 3) before the LSTM
+  - `transformer`: a one-layer encoder with a learned position embedding; the last token is used
+- **Inputs.** The sequence holds past load only (`seq_lag_000` … `seq_lag_031` = load at the issue time and the 31 steps before it). All other features of the context set (lags, rolling means, calendar, weather, occupancy) enter through a small dense branch. The two branches are joined in a dense head. One model per horizon, as for the other algorithms.
+- **Training.** AdamW, L1 loss, gradient clipping 1.0, batch 256, at most 30 epochs, seed 42, deterministic algorithms on.
+  - The number of epochs is chosen by early stopping (patience 4) on the last 15% of the training rows, after the same 1-day embargo as XGBoost (`algorithms.inner_split`).
+  - The model is then refitted on all training rows for that number of epochs.
+  - The validation and test years are never used for fitting or early stopping. Tests spy on every array the network sees and check that all label times fall before the validation split.
+- **Scaling.** Features are standardised with the training rows' mean and standard deviation; missing values are replaced by the training median.
+- **Everything else is unchanged:** features, purge, splits, rolling intervals, registry, model selection and evaluation.
+- **Settings were fixed before any result was seen** and were not tuned on validation or test. Hyperparameters can be changed per request (contract enum `ForecastingAlgorithm`, version 1.1.0).
+- **Process isolation.** PyTorch runs in a helper process (`python -m forecasting.nets`), not inside the service or job process. On macOS, PyTorch and XGBoost load different OpenMP runtimes and crash when they share a process.
+
+### Results (MAE in kW; validation → test)
+
+| Model | h15 | h60 | h1440 | h1440 MASE (test) | Coverage h15 / h1440 (test) | Training time |
+| --- | --- | --- | --- | --- | --- | --- |
+| LSTM, energy only | 0.0151 → 0.0152 | 0.0257 → 0.0327 | 0.0448 → 0.0630 | 0.819 | 0.900 / 0.890 | 358 s |
+| LSTM, + weather | 0.0152 → 0.0158 | 0.0254 → 0.0327 | 0.0451 → 0.0629 | 0.819 | 0.900 / 0.891 | 443 s |
+| LSTM, full context | 0.0152 → 0.0152 | 0.0251 → 0.0336 | 0.0441 → 0.0617 | 0.803 | 0.900 / 0.893 | 414 s |
+| GRU, energy only | 0.0160 → 0.0167 | 0.0260 → 0.0330 | 0.0437 → 0.0633 | 0.824 | 0.901 / 0.893 | 363 s |
+| GRU, + weather | 0.0154 → 0.0161 | 0.0258 → 0.0335 | 0.0449 → 0.0625 | 0.814 | 0.900 / 0.890 | 270 s |
+| GRU, full context | 0.0150 → 0.0153 | 0.0255 → 0.0337 | 0.0449 → 0.0629 | 0.819 | 0.899 / 0.892 | 169 s |
+| CNN-LSTM, energy only | 0.0149 → 0.0155 | 0.0268 → 0.0340 | 0.0445 → 0.0631 | 0.821 | 0.899 / 0.890 | 482 s |
+| CNN-LSTM, + weather | **0.0147** → 0.0147 | 0.0254 → 0.0328 | 0.0447 → 0.0626 | 0.815 | 0.900 / 0.889 | 488 s |
+| CNN-LSTM, full context | 0.0149 → 0.0155 | 0.0259 → 0.0344 | 0.0441 → 0.0618 | 0.804 | 0.900 / 0.891 | 623 s |
+| Transformer, energy only | 0.0162 → 0.0172 | 0.0255 → 0.0331 | 0.0451 → 0.0630 | 0.821 | 0.899 / 0.890 | 256 s |
+| Transformer, + weather | 0.0162 → 0.0159 | 0.0260 → 0.0344 | 0.0449 → 0.0630 | 0.820 | 0.899 / 0.889 | 293 s |
+| Transformer, full context | 0.0167 → 0.0184 | 0.0253 → 0.0354 | 0.0442 → 0.0639 | 0.832 | 0.897 / 0.889 | 297 s |
+
+Training time covers all four horizons, on an 8-core laptop CPU. The classical models train in seconds to about a minute.
+
+### Reading the results
+
+- **At 15 min,** eleven of the twelve deep models have a lower validation MAE than every classical model (best classical: random forest, 0.0167). The exception is the Transformer with full context (0.0167).
+  - On the test year the best deep model by validation, CNN-LSTM + weather, reaches 0.0147. That is 20% below the ACTIVE random forest (0.0183) and 16% below the best classical test MAE (linear, 0.0176).
+  - The gap between models is larger than the 0.001 kW noise level of §7.4, but it rests on one split and one seed.
+- **At 60 min,** every deep model is better on both validation (0.0251–0.0268 against 0.0285 or more) and test (0.0327–0.0354 against 0.0368 or more).
+- **Day-ahead,** every deep model is better on validation (0.0437–0.0451 against 0.0496 or more) and on test (0.0617–0.0639 against 0.0690 or more; MASE 0.80–0.83 against 0.90–1.00).
+  - Early stopping keeps only 1 to 8 epochs for most day-ahead models: they start to overfit almost at once. The gain over linear regression (about 9–11% on test) is real but modest.
+- **Context barely matters,** as for the classical models. Weather and occupancy do not change any deep model by more than about 0.001 kW at 15 min.
+- **The Transformer** is the weakest deep model at 15 min and, with full context, overfits (validation 0.0167 → test 0.0184).
+- **Intervals** use the unchanged rolling residual method and stay near the 90% target (0.897–0.901 at 15 min, 0.889–0.893 day-ahead).
+
+### Model selection
+
+- The selection rule is unchanged: the ACTIVE model, otherwise the lowest validation MAE at 15 min.
+- The random forest with full context stays ACTIVE for `b-solace`. No deep model was activated.
+- Without an ACTIVE model, the rule would choose CNN-LSTM + weather (validation MAE 0.0147 at 15 min).
+- Activating it is a separate decision for the building owner.
