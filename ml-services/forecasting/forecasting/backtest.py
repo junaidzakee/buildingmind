@@ -18,6 +18,14 @@ Protocol (fixed before any backtest was run):
   regression is deterministic and fitted once.
 - Loss: absolute error per row, averaged over seeds (the algorithm's expected error under
   seed randomness). CV MAE pools all folds.
+- Scope (fixed 2026-12-23 before any backtest finished, approved by the project owner to save
+  laptop time): the deep models (lstm, gru, cnn_lstm, transformer) are backtested on
+  ENERGY_WEATHER only, on all three buildings; the classical models (linear, random forest,
+  XGBoost) on all three specification context sets. Reason: in the phase A/B ablation the
+  context set barely changed deep-model accuracy, and ENERGY_WEATHER is the set the unchanged
+  selection rule picked for the deep models on all three buildings. The best-deep vs
+  best-classical comparison is therefore made on ENERGY_WEATHER; the deep models are not
+  cross-validated on ENERGY_ONLY or ENERGY_WEATHER_OCCUPANCY.
 - Significance: Diebold-Mariano test on daily mean loss differences against the algorithm with
   the lowest CV MAE, with Newey-West variance (lag = floor(days^(1/3))), the Harvey et al.
   small-sample correction and Student-t p-values (two-sided); Holm correction over the
@@ -57,6 +65,8 @@ HORIZONS = (15, 1440)
 DETERMINISTIC = {"linear"}
 CLASSICAL = ("linear", "random_forest", "xgboost")
 PROTOCOL = "rolling-origin-v1"
+SCOPE = ("deep models on ENERGY_WEATHER only; classical models on ENERGY_ONLY, ENERGY_WEATHER and "
+         "ENERGY_WEATHER_OCCUPANCY (decided before results, to save laptop time)")
 
 
 def origins(start: pd.Timestamp, end: pd.Timestamp, folds: int) -> list[pd.Timestamp]:
@@ -123,7 +133,7 @@ def run(building_id: str, target: str, context_set: str, algorithm_names: list[s
         frame = frame[frame.index < va_end]
     cuts = origins(va_start, va_end, folds)
 
-    results: dict[str, Any] = {"protocol": PROTOCOL, "building_id": building_id, "target": target,
+    results: dict[str, Any] = {"protocol": PROTOCOL, "scope": SCOPE, "building_id": building_id, "target": target,
                                "context_set": context_set, "folds": folds, "seeds": list(seeds),
                                "origins": [c.isoformat() for c in cuts], "algorithms": list(algorithm_names),
                                "configs": configs, "horizons": {}}
@@ -200,7 +210,8 @@ def run(building_id: str, target: str, context_set: str, algorithm_names: list[s
 
 
 def _metrics_for(results: dict[str, Any], name: str) -> dict[str, Any]:
-    m: dict[str, Any] = {"cv_protocol": results["protocol"], "cv_folds": results["folds"],
+    m: dict[str, Any] = {"cv_protocol": results["protocol"], "cv_scope": results.get("scope", SCOPE),
+                         "cv_folds": results["folds"],
                          "cv_finished_at": results["finished_at"]}
     for h, out in results["horizons"].items():
         p = f"cv_h{h}_"
