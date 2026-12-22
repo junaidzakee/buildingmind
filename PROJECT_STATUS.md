@@ -39,9 +39,9 @@ Last updated: 2026-12-23
     - Random forest stays ACTIVE; no deep model was activated. Without an ACTIVE model the unchanged rule would select CNN-LSTM + weather.
     - Review of PR #35: helper killed and restarted after any failure or time-out, reply channel moved off fd 1, failed deep jobs not retried, laptop limits (sequence_steps ≤ 192, batch_size ≤ 2048, Transformer memory budget).
     - Tests: 78 forecasting tests (20 new: sequence features are past-only, determinism and pickling, early stopping on the inner split only, spies proving validation and test rows are never seen, serving and evaluation, malformed deep requests, PyTorch kept out of the service process, XGBoost and PyTorch in one job, helper crash and time-out recovery, Transformer memory budget, no retry of failed deep jobs).
-  - DFAB and UMAR ablation (`feat/s1-dfab-umar-ablation`; research doc §9): all 7 algorithms x 3 contexts per building, 42 models, defaults, test year scored once (2026-12-23). Targets fixed on training data before any fit: UMAR `electric_power_total` (never negative); DFAB `electric_power_total` = net grid load (no gross or PV meter; 33% negative; MAPE and CV(RMSE) not interpreted). No measured occupancy in either: full context adds only the synthetic schedule.
-    - DFAB: weather (via PV) dominates, day-ahead MASE 0.83–0.92 → 0.53–0.58, but it rests on observed irradiance, so it is an upper bound. Deep models are 6% better at 15 min (GRU + weather test 0.179 kW against random forest + weather 0.191) and not clearly better day-ahead (0.287–0.312 against 0.290–0.304).
-    - UMAR: deep models are much better at every horizon (15-min test 0.042–0.045 against 0.056–0.062 kW; day-ahead MASE 0.72–0.74 against 1.04–1.33, where no classical model beats seasonal naive). Context does not matter. Test MAE is 32–55% above validation for every model.
+  - DFAB and UMAR ablation (`feat/s1-dfab-umar-ablation`; research doc §9): all 7 algorithms x 3 contexts per building, 42 models, defaults, test year scored once (2026-12-22 UTC). Targets fixed on training-year data before any fit: UMAR `electric_power_total` (never negative); DFAB `electric_power_total` = net grid load (no gross or PV meter; 33% negative; MAPE and CV(RMSE) not interpreted). No measured occupancy in either: full context adds only the synthetic schedule.
+    - DFAB: weather (via PV) dominates, day-ahead test MASE 0.83–0.92 → 0.53–0.58, but it rests on observed irradiance, so it is an upper bound. Deep models are 6% better at 15 min (GRU + weather test 0.179 kW against random forest + weather 0.191; one split and seed, not tested for significance) and not clearly better day-ahead (0.287–0.312 against 0.290–0.304).
+    - UMAR: deep models are much better at every horizon (15-min test 0.042–0.045 against 0.056–0.062 kW; day-ahead MASE 0.72–0.74 against 1.04–1.33, where no classical model beats seasonal naive). Context does not matter. Test MAE at 15 min is 32–56% above validation for every model.
     - Coverage is 0.889–0.907. The rule would choose GRU + weather (DFAB) and Transformer + weather (UMAR). Nothing was activated.
 
 - **Build step 4b — S2 occupancy and comfort** (PR #2, merged into `main`); method and all numbers in [`docs/research/S2_OCCUPANCY_COMFORT.md`](docs/research/S2_OCCUPANCY_COMFORT.md):
@@ -158,7 +158,7 @@ Read-only review using training and validation data only. No model, result, migr
 - One ACTIVE model per building regardless of target.
 - Single split and seed (deep models included); small differences between models are not shown to be significant.
 - Rolling intervals need 28 days of post-training history (static before that); lower bounds can go below zero.
-- Observed irradiance drives DFAB's net-load forecasts, so its weather results are the strongest upper bound of the three buildings.
+- Observed irradiance drives DFAB's net-load forecasts, so its weather results are the most optimistic (loosest) upper bound of the three buildings.
 - Not built yet: service-account tokens for backend calls, CI.
 
 ## Next (build order, ARCHITECTURE §13)

@@ -164,11 +164,11 @@ Regression tests cover each case (58 forecasting tests in total).
 ## 7. Remaining S1 limitations (not fixed here)
 
 1. **Perfect weather.** Observed weather at the target time stands in for a weather forecast, so weather-context results are an upper bound.
-2. **Gap-filled targets.** 4.7% of test targets are gap-filled (quality 1). They are scored, and they are covered less often by the intervals (see the measured-only figures).
+2. **Gap-filled targets.** On SolAce, 4.7% of test targets are gap-filled (quality 1); on DFAB 15.6% and on UMAR 2.2% (§9). They are scored, and they are covered less often by the intervals (see the measured-only figures).
 3. **One active model per building,** whatever the target (`ml.model` unique index). A second target cannot be active at the same time.
 4. **Single split and seed.** No rolling-origin cross-validation and no seed variation, so differences of about 0.001 kW between models are not shown to be significant. This applies to the deep models too: each was trained once, with seed 42.
 5. **Wider rolling intervals.** Rolling intervals need 28 days of post-training history; before that, static intervals are served and under-cover. Lower bounds can be negative for a non-negative load, because intervals are not clipped.
-6. **Day-ahead skill is close to seasonal naive** for the classical models (MASE 0.90–1.00). The deep models reach MASE 0.80–0.83 (§8); that is better, but still only about 20% below yesterday's value.
+6. **Day-ahead skill is close to seasonal naive** for the classical models on SolAce (MASE 0.90–1.00); on UMAR no classical model beats it (1.04–1.33, §9). The deep models reach MASE 0.80–0.83 (§8); that is better, but still only about 20% below yesterday's value.
 7. **Not done yet:**
    - service-account tokens for backend → forecasting calls
    - CI
@@ -233,16 +233,18 @@ Training time covers all four horizons, on an 8-core laptop CPU. The classical m
 
 ## 9. DFAB and UMAR ablation (service 0.3.0)
 
-### Target choice (decided on training-year data only, before any model was trained)
+### Target choice (decided before any model was trained, on training-year target values; validation and test quality flags were counted for disclosure only)
 
-The forecasting targets available in the mappings, from the training split (2019-07-01 to 2021-07-01, measured or gap-filled rows):
+The building-level power meters in the mappings, from the training split (2019-07-01 to 2021-07-01, measured or gap-filled rows):
 
 | Building | Meter | Mean (kW) | Negative | 5th–95th percentile (kW) | Decision |
 | --- | --- | --- | --- | --- | --- |
 | UMAR | `electric_power_total` | 0.274 | 0.0% | 0.13 – 0.58 | **Target**: whole-unit electricity, never negative (like SolAce gross) |
-| UMAR | `heating_power`, `cooling_power` | 0.46, 0.48 | 0.0% | 0 – 2.6 | Not used: thermal power, zero in 67–72% of rows |
-| DFAB | `electric_power_total` | −0.227 | 32.6% | −3.71 – 1.00 | **Target**: net grid load (consumption minus PV); the only electricity meter |
+| UMAR | `heating_power`, `cooling_power` | 0.46, 0.48 | 0.0% | 0 – 2.6 | Not used: thermal power, at ≤ 0.001 kW in about 66–72% of rows |
+| UMAR | `dhw_power` | 0.214 | 0.0% | — | Not used: hot-water sub-meter, zero in 93% of rows |
+| DFAB | `electric_power_total` | −0.227 | 32.6% | −3.71 – 1.00 | **Target**: net grid load (consumption minus PV); the only whole-building electricity meter |
 | DFAB | `hvac_power` | 0.242 | 35.8% | −2.64 – 3.36 | Not used: signed thermal HVAC power (heating +, cooling −), not electricity |
+| DFAB | `kitchen_power` | 0.027 | 0.0% | — | Not used: kitchen sub-meter, zero in 95% of rows |
 
 - **DFAB has no gross or PV meter**, so its consumption cannot be separated from its PV generation. Its target is therefore the **net load seen by the grid**, and DFAB is a net exporter on average.
   - MAE, RMSE and MASE are meaningful for a net load.
@@ -264,9 +266,9 @@ The forecasting targets available in the mappings, from the training split (2019
 
 ### Results (MAE in kW; validation → test; test year scored once, right after each model was trained)
 
-Runs: 2026-12-23, 42 models (21 per building), metrics in `ml.model`. Neither building has an ACTIVE forecasting model, and none was activated.
+Runs: 2026-12-22, 19:06–20:49 UTC, 42 models (21 per building), metrics in `ml.model`. Neither building has an ACTIVE forecasting model, and none was activated.
 
-**DFAB, net grid load** (mean about −0.2 kW, range about −4 to +1 kW):
+**DFAB, net grid load** (training year: mean −0.23 kW, 5th–95th percentile −3.7 to +1.0 kW):
 
 | Model | h15 | h60 | h1440 | MASE h15 / h1440 (test) | Coverage h15 / h1440 (test) |
 | --- | --- | --- | --- | --- | --- |
@@ -322,14 +324,14 @@ Runs: 2026-12-23, 42 models (21 per building), metrics in `ml.model`. Neither bu
 
 **DFAB**
 
-- **Weather dominates, through PV.** Every algorithm improves sharply with weather. At 15 min, validation MAE drops from 0.19–0.22 to 0.14–0.17. Day-ahead, it drops from 0.44–0.50 to 0.29–0.32 and MASE from 0.83–0.92 to 0.53–0.58.
+- **Weather dominates, through PV.** Every algorithm improves sharply with weather. At 15 min, validation MAE drops from 0.19–0.22 to 0.14–0.17. Day-ahead, it drops from 0.44–0.50 to 0.29–0.32, and test MASE from 0.83–0.92 to 0.53–0.58.
   - The target is net of PV, so the irradiance at the target time is the main input.
-  - That irradiance is **observed**, not forecast (§7.1). DFAB's weather results are therefore a stronger upper bound than SolAce's or UMAR's: with a real day-ahead irradiance forecast, the day-ahead gain will be smaller. The size of that gap is not measured (phase C, archived forecasts).
-- **The synthetic schedule adds nothing consistent.** For the classical models, full context and + weather differ by at most 0.001 kW. For the deep models it helps some and hurts others: for example, GRU day-ahead test MAE goes from 0.2965 to 0.3122, and Transformer at 15 min from 0.1849 to 0.1813.
+  - That irradiance is **observed**, not forecast (§7.1). DFAB's weather results are therefore the most optimistic (loosest) upper bound of the three buildings: with a real day-ahead irradiance forecast, the day-ahead gain will be smaller. The size of that gap is not measured (phase C, archived forecasts).
+- **The synthetic schedule adds nothing consistent.** For the classical models, full context and + weather differ by at most 0.002 kW (XGBoost at 60 min). For the deep models it helps some and hurts others: for example, GRU day-ahead test MAE goes from 0.2965 to 0.3122, and Transformer at 15 min from 0.1849 to 0.1813.
 - **Deep against classical:**
-  - **At 15 min, deep is modestly better.** The best model on validation is GRU + weather (0.1438 → test 0.1790). The best classical model on validation is random forest + weather (0.1522 → 0.1910), so the gain is 6% on test.
+  - **At 15 min, deep is modestly better.** The best model on validation is GRU + weather (0.1438 → test 0.1790). The best classical model on validation is random forest + weather (0.1522 → 0.1910), so the gain is 6% on test (one split and one seed, not tested for significance, §7.4).
   - **Day-ahead, deep is not clearly better.** The deep models with weather reach a test MAE of 0.287–0.312 against 0.290–0.304 for the classical models. The best test value, Transformer + weather at 0.2867, is 1% below random forest's 0.2900. That is within the noise of one split and one seed.
-- **Test MAE is 13–25% higher than validation at 15 min.** The DFAB test year has 15.6% gap-filled targets, against 2.5% in validation. Day-ahead coverage on measured targets only stays at 0.902–0.906 (`test_h1440_coverage_measured`).
+- **Test MAE is 13–25% higher than validation at 15 min.** One possible contributor: the DFAB test year has 15.6% gap-filled targets, against 2.5% in validation. Test MAE on measured targets only is not computed, so this is not established. Day-ahead coverage on measured targets only stays at 0.902–0.906 (`test_h1440_coverage_measured`).
 - **Intervals:** test coverage is 0.898–0.907 at 15 min and day-ahead, for every model.
 
 **UMAR**
@@ -339,8 +341,8 @@ Runs: 2026-12-23, 42 models (21 per building), metrics in `ml.model`. Neither bu
   - **Day-ahead:** test MASE 0.72–0.74 against 1.04–1.33.
   - **No classical model beats seasonal naive day-ahead on test.** Random forest is the weakest model at 15 min and day-ahead (day-ahead MASE 1.31–1.33).
 - **Context does not matter.** At 15 min, weather and the schedule change no model by more than about 0.001 kW on validation, or 0.002 kW on test. UMAR's load is small (0.13–0.58 kW) and is driven by its own recent values.
-- **Test MAE is 32–55% higher than validation at 15 min for every model.** The test year differs from the earlier years for all algorithms alike, so the ranking holds but the absolute values do not transfer.
-- **Every day-ahead deep model stops after 1–5 epochs,** as on SolAce.
+- **Test MAE is 32–56% higher than validation at 15 min for every model** (34–69% at 60 min, 26–37% day-ahead). The test year differs from the earlier years for all algorithms alike, so the ranking holds but the absolute values do not transfer.
+- **Early stopping keeps only 1–5 epochs for every day-ahead deep model,** as on SolAce.
 - **Intervals:** coverage is 0.889–0.897. That is slightly below 90% but within 1.1 points.
 
 ### Model selection (rule unchanged; nothing activated)
