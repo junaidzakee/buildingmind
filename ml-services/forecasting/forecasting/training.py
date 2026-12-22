@@ -219,6 +219,9 @@ def evaluate(model_ids: list[str], split: str = "test", progress: Progress | Non
             for k, v in regression_report(y, pred, naive).items():
                 if isinstance(v, (int, float)):
                     scores[f"{name}_h{h}_{k}"] = v
+            measured = quality.reindex(X.index + pd.Timedelta(minutes=h)).to_numpy() == 0
+            if measured.any():   # gap-filled targets (quality 1) are scored above; here they are left out
+                scores[f"{name}_h{h}_mae_measured"] = float(np.mean(np.abs(y.to_numpy()[measured] - np.asarray(pred)[measured])))
             if name == "test" and "fit_end" in bundle:
                 scores.update(_interval_scores(name, h, model, bundle["columns"][h], fs, bundle, start, end, quality, row))
         with db.connect() as conn:

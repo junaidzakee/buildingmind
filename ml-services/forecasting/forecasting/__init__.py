@@ -5,11 +5,13 @@ energy only, + weather, + weather + occupancy.
 """
 
 SERVICE = "forecasting"
-VERSION = "0.4.0"
-CONTRACT_VERSION = "1.2.0"
+VERSION = "0.5.0"
+CONTRACT_VERSION = "1.3.0"
 TRAIN_JOB = "forecasting.train"
 EVALUATE_JOB = "forecasting.evaluate"
 STEP_MIN = 15
 HORIZONS = (15, 30, 60, 1440)
-CONTEXT_SETS = ("ENERGY_ONLY", "ENERGY_WEATHER", "ENERGY_WEATHER_OCCUPANCY")
+CONTEXT_SETS = ("ENERGY_ONLY", "ENERGY_WEATHER", "ENERGY_WEATHER_OCCUPANCY", "ENERGY_WEATHER_KNOWN")
+# The specification's context ablation (the default of `experiments ablation`).
+ABLATION_CONTEXTS = CONTEXT_SETS[:3]
 TARGETS = ("electric_power_total", "electric_power_gross", "hvac_power", "heating_power", "cooling_power")
