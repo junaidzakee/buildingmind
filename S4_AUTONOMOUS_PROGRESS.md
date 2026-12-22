@@ -10,7 +10,7 @@ complete that is not merged and verified.
 | --- | --- | --- | --- |
 | 2b.3 input builder and split policy | **merged** (audited, owner-approved) | PR #29, merge `5f14b58` | `822b137` |
 | 2b.4 energy and peak KPIs | **merged** (audited, owner-approved) | PR #30, merge `945feec` | `0ac7e8b` |
-| 2b.5 in-memory orchestrator | audited at `2724d7a` (pass, non-blocking findings); F1 fixed; re-audit pending, **not merged** | `feat/twin-m3-stage2b5-engine`, PR #31 → `main` | see F1 commit |
+| 2b.5 in-memory orchestrator | audited at `2724d7a`; F1 fixed (`d55074b`, re-audit pass); N1 test added; re-audit pending, **not merged** | `feat/twin-m3-stage2b5-engine`, PR #31 → `main` | see F1 commit |
 | 2b.6 real-data runs | **blocked**: real-building execution paused (13.8, 13.15 part 3) | — | — |
 | R4–R7 remediation | **blocked**: real-data experiments and open research decisions (13.8) | — | — |
 
@@ -26,7 +26,7 @@ persistence, HTTP routes, contract changes, manifest entries and allowlist chang
 - 2b.3: `ml-services/digital-twin/twin/scenario_split.py`, `twin/scenario_inputs.py`,
   `tests/test_scenario_split.py` (74), `tests/test_scenario_inputs.py` (104).
 - 2b.4: `twin/scenario_kpis.py`, `tests/test_scenario_kpis.py` (54).
-- 2b.5: `twin/scenario_engine.py`, `tests/test_scenario_engine.py` (45 with the F1 tests).
+- 2b.5: `twin/scenario_engine.py`, `tests/test_scenario_engine.py` (46 with the F1 and N1 tests).
 - Docs: research doc 13.15 (authorization, decisions, 2b.3 record), 13.16 (2b.4), 13.17 (2b.5), 13.18
   (blocked items); `PROJECT_STATUS.md`.
 
@@ -50,6 +50,15 @@ persistence, HTTP routes, contract changes, manifest entries and allowlist chang
   outcomes identical before and after on 5 requests (scratch per-field digests; only the session-trained
   model version strings differ between test sessions). Full digital-twin suite 2,555 passed, 3 skipped,
   0 failed (2,546 + 9).
+- Re-audit of the F1 head `d55074b` (independent, read-only): pass with non-blocking findings. N1 (Low):
+  no test substituted one zone for another with the same count, so a count-only zone check survived its
+  mutation run (10/11 caught); N2 (info): the "8/8" above was the implementer's own mutant set only.
+- N1 fix (2026-12-22, test only; production code unchanged from `d55074b`): one test where, without a
+  power model, the loader returns real inputs for z-2r in place of the requested z-1r (same count); it is
+  refused with the fixed message before any simulation or KPI. It fails on the old engine (`2724d7a`: did
+  not raise) and passes on the fixed one, and it is the only test that kills the count-only mutant. Engine
+  tests 46 passed; full digital-twin suite 2,556 passed, 3 skipped, 0 failed. Mutations of the F1 check
+  9/9 caught (the earlier 8 plus count-only).
 - Mutation scripts live in the session scratchpad only (not committed).
 
 ## Commands
@@ -58,7 +67,7 @@ persistence, HTTP routes, contract changes, manifest entries and allowlist chang
 
 ## Next action
 PRs #29 and #30 are merged. Remaining steps need the owner:
-1. Independent re-audit of PR #31's F1 head, then the owner's merge decision (merge commit pinned with
+1. Independent re-audit of PR #31's N1 head (test-only change), then the owner's merge decision (merge commit pinned with
    `--match-head-commit`, branch kept), then the full suite on merged `main`.
 2. Docs-only PR after #31: stale status in `PROJECT_STATUS.md` and this file's history, merge SHAs, and
    follow-ups F1–F5 from the #30 audit (zone limit test, zero-step test, per-step |P| wording, longdouble /

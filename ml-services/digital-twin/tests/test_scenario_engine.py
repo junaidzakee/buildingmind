@@ -409,6 +409,21 @@ def test_a_missing_zone_without_a_power_model_is_not_an_unavailable_result(activ
              monkeypatch=monkeypatch)
 
 
+def test_inputs_for_a_substituted_zone_are_refused(active, monkeypatch):
+    """Without a power model only z-1r is requested; inputs loaded for real for z-2r instead have the same
+    zone count, so only a zone-set comparison (not a count) refuses them (independent re-audit N1)."""
+    from twin.scenario_request import parse_request
+    req = parse_request(_raw([_off()]))
+
+    def substituted(request, kinds):
+        assert set(kinds) == {"z-1r"}
+        out = se.load(request, {"z-2r": active["scope"]["zones"]["z-2r"]["valve_kind"]})
+        assert set(out.zones) == {"z-2r"} and len(out.zones) == len(kinds)
+        return out
+
+    _refused(active, req, substituted, power=False, monkeypatch=monkeypatch)
+
+
 def test_matching_inputs_through_the_loader_seam_give_the_same_outcome(active):
     """A pass-through loader (the inputs the request needs) is accepted and gives exactly the default path's
     outcome, with and without a power model."""
