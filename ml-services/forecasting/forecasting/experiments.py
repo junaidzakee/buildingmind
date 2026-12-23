@@ -16,7 +16,7 @@ import argparse
 import logging
 
 from bm_common import db
-from forecasting import CONTEXT_SETS, HORIZONS, registry, training
+from forecasting import ABLATION_CONTEXTS, HORIZONS, registry, training
 
 log = logging.getLogger("bm.forecasting.experiments")
 
@@ -65,7 +65,7 @@ def main() -> None:
     a.add_argument("--target", default="electric_power_total")
     a.add_argument("--algorithms", nargs="+", default=["linear", "random_forest", "xgboost"])
     a.add_argument("--horizons", nargs="+", type=int, default=list(HORIZONS))
-    a.add_argument("--contexts", nargs="+", default=list(CONTEXT_SETS))
+    a.add_argument("--contexts", nargs="+", default=list(ABLATION_CONTEXTS))
     f = sub.add_parser("flag-nonnegative")
     f.add_argument("--building", required=True)
     f.add_argument("--target", default="electric_power_total")

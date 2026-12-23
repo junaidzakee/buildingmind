@@ -84,6 +84,24 @@ def build(frame: pd.DataFrame, target: str, horizon_min: int, context_set: str, 
         for w in sorted(set(WEATHER) - set(found)):
             fs_assumptions.append({"field": w, "value": None, "unit": None, "reason": "not available for this building"})
 
+    if context_set == "ENERGY_WEATHER_KNOWN":
+        # Weather observed up to the issue time only: no forecast, so nothing after t is used.
+        # The lower bound of what weather can add (ENERGY_WEATHER, with observed weather at the
+        # target time, is the upper bound); a real weather forecast lies in between.
+        found = [w for w in WEATHER if w in frame and frame[w].notna().any()]
+        if not found:
+            raise ApiError("CAPABILITY_MISSING", "no weather data for the weather context",
+                           missing=["outdoor_temperature"])
+        for w in found:
+            X[f"{w}_now"] = frame[w]
+            X[f"{w}_mean_24h"] = frame[w].rolling(STEPS_PER_DAY, min_periods=STEPS_PER_DAY // 2).mean()
+            if h < STEPS_PER_DAY:   # value one day before the target time, already observed at t
+                X[f"{w}_target_time_yesterday"] = frame[w].shift(STEPS_PER_DAY - h)
+        fs_assumptions.append({"field": "weather", "value": None, "unit": None,
+                               "reason": "only weather observed up to the issue time is used (no weather forecast)"})
+        for w in sorted(set(WEATHER) - set(found)):
+            fs_assumptions.append({"field": w, "value": None, "unit": None, "reason": "not available for this building"})
+
     source = None
     if context_set == "ENERGY_WEATHER_OCCUPANCY":
         source = occupancy_source(frame)

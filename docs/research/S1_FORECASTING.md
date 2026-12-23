@@ -163,7 +163,7 @@ Regression tests cover each case (58 forecasting tests in total).
 
 ## 7. Remaining S1 limitations (not fixed here)
 
-1. **Perfect weather.** Observed weather at the target time stands in for a weather forecast, so weather-context results are an upper bound.
+1. **Perfect weather.** Observed weather at the target time stands in for a weather forecast, so `ENERGY_WEATHER` results are an upper bound. Since service 0.5.0 `ENERGY_WEATHER_KNOWN` gives the lower bound (§11). No archived weather forecast covers 2019–2023 for this site, so the real-forecast value in between is not measured.
 2. **Gap-filled targets.** On SolAce, 4.7% of test targets are gap-filled (quality 1); on DFAB 15.6% and on UMAR 2.2% (§9). They are scored, and they are covered less often by the intervals (see the measured-only figures).
 3. ~~**One active model per building,** whatever the target.~~ Fixed in service 0.4.0 (§10): one ACTIVE forecasting model per building **and target**.
 4. **Single split and seed.** No rolling-origin cross-validation and no seed variation, so differences of about 0.001 kW between models are not shown to be significant. This applies to the deep models too: each was trained once, with seed 42.
@@ -384,3 +384,48 @@ Runs: 2026-12-22, 19:06–20:49 UTC, 42 models (21 per building), metrics in `ml
   - **Existing models were not re-scored on the test year.** Their stored test metrics are unclipped, which keeps the test year's one-time scoring.
   - For a target that is truly non-negative, clipping can only lower the absolute error, narrow the interval and keep or raise coverage.
   - **Exception: SolAce's measured gross load.** It is negative in 133 of 66,000 training readings (0.2%, down to −1.0 kW). These are measurement artefacts of a quantity that cannot be negative. On such rows a clipped interval can miss the true value where the unclipped one would have covered it. The effect on coverage is at most the share of such rows.
+
+## 11. Weather: upper and lower bound (service 0.5.0, contract 1.3.0)
+
+### Why no archived forecast was used
+
+The plan was to replace the perfect-weather proxy with archived weather forecasts from Open-Meteo. I checked the Historical Forecast API on 2026-12-23 with probe requests of a few kB each.
+
+- **The European models start too late.** The ICON models (DWD) and MeteoSwiss ICON-CH start between November 2022 and July 2025, after our training and validation years.
+- **The models that cover 2019–2023 are not forecasts here.** The `ecmwf_ifs` series returns 2019–2023 values, but for this site its solar radiation is **identical**, hour for hour, to the reanalysis archive. I compared 2019-07-01, 2020-07-01, 2021-08-01, 2022-08-01 and 2023-03-01. Temperature differs only by a constant elevation offset of 0.3 K. These values are a stitched near-analysis, not forecasts.
+- **Real day-ahead archives start too late.** Forecasts issued one day ahead (the Previous Runs API) mostly start in January 2024, after our test year.
+
+Downloading the series would therefore have changed nothing while appearing to fix the limitation. No file was downloaded, and `data/raw` is unchanged.
+
+### Lower bound: `ENERGY_WEATHER_KNOWN`
+
+- **Inputs:** this context set adds only weather observed **up to the issue time**:
+  - the value now;
+  - the 24-hour mean;
+  - for horizons under one day, the value one day before the target time.
+- **No look-ahead:** a test changes all weather after the issue time and checks that the feature row is unchanged.
+- `ENERGY_WEATHER`, which uses observed weather at the target time, stays the upper bound. A real weather forecast is expected to lie between the two (not guaranteed: a model trained on noisy forecasts could fall outside).
+- **Models:** all seven algorithms were trained on the three buildings with the defaults and the unchanged protocol (2026-12-22, 21:31–22:49 UTC). Each was scored once on the test year.
+- Evaluation now also reports MAE on **measured targets only** (`test_h{h}_mae_measured`), so the effect of gap-filled targets is visible.
+
+**Test MAE (kW), with the range over the seven algorithms:**
+
+| Building | Horizon | `ENERGY_ONLY` (§5, §8, §9) | `ENERGY_WEATHER_KNOWN` (lower bound) | `ENERGY_WEATHER`, perfect weather (upper bound; §5, §8, §9) |
+| --- | --- | --- | --- | --- |
+| DFAB | 15 min | 0.228–0.255 | 0.227–0.248 | 0.179–0.192 |
+| DFAB | day-ahead | 0.447–0.496 (MASE 0.83–0.92) | 0.438–0.489 (MASE 0.81–0.91) | 0.287–0.304 (MASE 0.53–0.56) |
+| SolAce | 15 min | 0.0152–0.0188 | 0.0160–0.0195 | 0.0147–0.0190 |
+| SolAce | day-ahead | 0.0630–0.0762 | 0.0627–0.0750 | 0.0625–0.0754 |
+| UMAR | 15 min | 0.0421–0.0618 | 0.0425–0.0626 | 0.0425–0.0620 |
+| UMAR | day-ahead | 0.0638–0.1161 | 0.0647–0.1208 | 0.0655–0.1184 |
+
+- **DFAB:**
+  - **Almost all of the weather gain comes from knowing the future weather.** With known weather only, the best day-ahead model, CNN-LSTM, reaches a test MAE of 0.438 kW (MASE 0.81). That is 2% better than the best energy-only model (0.447) and far from the 0.287 reached with perfect weather.
+  - **At 15 min,** known weather does not help on test: 0.227 against 0.228.
+  - **The §9 statement still holds:** DFAB's weather results are an upper bound, and the gap is large. A deployed DFAB forecaster needs a real irradiance forecast. Its value is expected to lie between MASE 0.81 and 0.53 day-ahead and is not measured here.
+- **SolAce and UMAR:** the best model with known weather is within 0.0013 kW of the best with perfect weather, and energy only is as close. Weather does not matter for these two units, so their results do not depend on the perfect-weather assumption.
+- **Gap-filled targets:** the measured-only MAE is close to the all-row MAE.
+  - DFAB's validation-to-test gap is at 15 min (best known-weather model: about 0.193 on validation against 0.229 on test); day-ahead there is almost none (CNN-LSTM 0.4347 → 0.4375).
+  - DFAB 15 min on test: 0.2279–0.2500 measured only, against 0.2272–0.2484 on all rows.
+  - So DFAB's 15.6% gap-filled test targets do not explain its validation-to-test gap (§9).
+- **Like for like:** the SolAce known-weather test MAEs are clipped at 0 (its models are flagged non-negative, §10), while the older SolAce energy-only and perfect-weather test MAEs were scored before clipping and not re-scored. Clipping can only lower MAE, and the effect on SolAce is tiny.

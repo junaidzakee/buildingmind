@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S1 Forecasting
-  version: 1.2.0
+  version: 1.3.0
   description: |
     Energy consumption forecasting at 15 min, 30 min, 1 h and 24 h ahead, with the
     context ablation from the specification. Consumers: backend, agentic-ai (Energy
@@ -21,6 +21,7 @@ info:
       and an assumption with field `clipping` says so (`residual_std` stays the unclipped
       validation residual spread). A target that can be negative (net load with PV, signed
       HVAC power) is never clipped.
+    1.3.0 adds the context set `ENERGY_WEATHER_KNOWN` (additive).
 servers:
   - url: http://forecasting:8101
 security:
@@ -153,8 +154,12 @@ components:
 
     ContextSet:
       type: string
-      description: Context ablation from the specification.
-      enum: [ENERGY_ONLY, ENERGY_WEATHER, ENERGY_WEATHER_OCCUPANCY]
+      description: |
+        Context ablation from the specification. ENERGY_WEATHER uses observed weather at the
+        target time as a perfect weather forecast (an upper bound). ENERGY_WEATHER_KNOWN (since
+        1.3.0) uses only weather observed up to the issue time, with no forecast: a lower bound.
+        A real weather forecast is expected to lie between the two.
+      enum: [ENERGY_ONLY, ENERGY_WEATHER, ENERGY_WEATHER_OCCUPANCY, ENERGY_WEATHER_KNOWN]
 
     ForecastTarget:
       type: string

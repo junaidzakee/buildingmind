@@ -527,8 +527,9 @@ def test_deep_helper_recovers_from_a_crash_and_a_timeout(monkeypatch):
     assert np.array_equal(model.predict(X), expected)              # the next call restarts it
     assert deep._HELPER._proc is not proc
     monkeypatch.setitem(deep.CALL_TIMEOUT, "predict", 0.001)
+    big = pd.concat([X] * 200)                                      # far longer than 1 ms, even on a warm helper
     with pytest.raises(deep.HelperError, match="timed out"):
-        model.predict(X)
+        model.predict(big)
     assert deep._HELPER._proc is None
     monkeypatch.setitem(deep.CALL_TIMEOUT, "predict", 600.0)
     assert np.array_equal(model.predict(X), expected)
