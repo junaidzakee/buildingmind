@@ -166,7 +166,7 @@ Regression tests cover each case (58 forecasting tests in total).
 1. **Perfect weather.** Observed weather at the target time stands in for a weather forecast, so `ENERGY_WEATHER` results are an upper bound. Since service 0.5.0 `ENERGY_WEATHER_KNOWN` gives the lower bound (§11). No archived weather forecast covers 2019–2023 for this site, so the real-forecast value in between is not measured.
 2. **Gap-filled targets.** On SolAce, 4.7% of test targets are gap-filled (quality 1); on DFAB 15.6% and on UMAR 2.2% (§9). They are scored, and they are covered less often by the intervals (see the measured-only figures).
 3. ~~**One active model per building,** whatever the target.~~ Fixed in service 0.4.0 (§10): one ACTIVE forecasting model per building **and target**.
-4. **Single split and seed.** No rolling-origin cross-validation and no seed variation, so differences of about 0.001 kW between models are not shown to be significant. This applies to the deep models too: each was trained once, with seed 42.
+4. **Single split and seed.** The registered models still rest on one split and seed 42. Since §13 a rolling-origin backtest (4 origins in the validation year, seeds 42–44, Diebold-Mariano tests) checks which differences are real. The deep models were backtested on `ENERGY_WEATHER` only.
 5. **Wider rolling intervals.** Rolling intervals need 28 days of post-training history; before that, static intervals are served and under-cover. Since service 0.4.0, forecasts and bounds are clipped at 0 for targets that cannot be negative (§10); net loads such as DFAB's are never clipped.
 6. **Day-ahead skill is close to seasonal naive** for the classical models on SolAce (MASE 0.90–1.00); on UMAR no classical model beats it (1.04–1.33, §9). The deep models reach MASE 0.80–0.83 (§8); that is better, but still only about 20% below yesterday's value.
 7. **Not done yet:**
@@ -479,3 +479,80 @@ The aim was to improve accuracy, especially day-ahead, without refitting anythin
   - MASE 0.80–0.83 for the deep models on SolAce (§8);
   - 0.72–0.74 on UMAR (§9);
   - 0.81–0.91 on DFAB with known weather (§11).
+
+## 13. Rolling-origin backtest with seeds and significance tests
+
+### Protocol (fixed before any result; `forecasting/backtest.py`)
+
+- **Origins:** four whole-day origins split the validation year (Jul 2021–Jun 2022) into four blocks. Fold *k* fits on the training split plus the validation rows before origin *k*, and scores the next block. The purge between issue and label times is the same as between splits. Fold 0 is the registered models' own setting.
+- **The test year is never loaded.** Data end at the end of the validation split, and an assertion checks every label time.
+- **Settings:** default hyperparameters for every algorithm, as for the registered models. Seeds 42, 43 and 44 for random forest, XGBoost and the deep models; ridge regression is deterministic and fitted once.
+- **Horizons:** 15 min and day-ahead.
+- **Loss:** absolute error per row, averaged over seeds. CV MAE pools the four folds. CV MASE divides it by the seasonal-naive MAE on the same rows (the definition of §2).
+- **Significance:** a Diebold-Mariano test on daily mean loss differences against the algorithm with the lowest CV MAE.
+  - Variance: Newey-West, lag floor(days^(1/3)), with the Harvey-Leybourne-Newbold small-sample correction and two-sided Student-t p-values.
+  - Holm correction over the comparisons of one building, context and horizon.
+  - One planned comparison more (not Holm-adjusted): the best deep model against the best classical model.
+- **Scope (fixed and committed on 2026-12-22 at 21:23 UTC (author date of the scope commit; its committer date changed when the branch was rebased), before any backtest finished; approved by the project owner to save laptop time):**
+  - The deep models (LSTM, GRU, CNN-LSTM, Transformer) are backtested on `ENERGY_WEATHER` only, on all three buildings.
+  - The classical models (ridge, random forest, XGBoost) are backtested on all three specification context sets.
+  - Reason: in the phase A/B ablation (§8, §9) the context set barely changed deep-model accuracy, and `ENERGY_WEATHER` is the set the unchanged selection rule picked for the deep models on all three buildings.
+  - **The deep models were not cross-validated on `ENERGY_ONLY` or `ENERGY_WEATHER_OCCUPANCY`.** The best-deep vs best-classical comparison is made on `ENERGY_WEATHER`.
+  - The `ENERGY_WEATHER` runs, all seven algorithms, started at 21:02 UTC, before the scope was written into the code (they were already the planned default context). So their JSON files have no `scope` field and their models no `cv_scope` metric; the other six files and their models have both.
+- **Outputs:**
+  - JSON files with the daily loss series in `data/derived/forecasting/backtests/` (nine files).
+  - `cv_*` metrics on the matching READY or ACTIVE models (same building, target, algorithm and context set).
+- **Run time:** the `ENERGY_WEATHER` runs took 4.1–4.8 h per building, finishing at 01:09–01:53 UTC on 2026-12-23. The classical runs on the other two context sets took 10–17 min each.
+
+### Results on `ENERGY_WEATHER` (CV MAE in kW, CV MASE in brackets; p = Holm-adjusted Diebold-Mariano p-value against the best)
+
+| Building | Horizon | Best | Not significantly worse than the best (p ≥ 0.05) | Significantly worse (p < 0.05) |
+| --- | --- | --- | --- | --- |
+| SolAce | 15 min | CNN-LSTM 0.0147 (0.27) | none | GRU 0.0150, LSTM 0.0150, Transformer 0.0157, random forest 0.0163, ridge 0.0180, XGBoost 0.0180 (all p < 0.001) |
+| SolAce | day-ahead | GRU 0.0438 (0.81) | CNN-LSTM 0.0440 (p 0.78), LSTM 0.0441 (0.78), Transformer 0.0442 (0.56) | ridge 0.0494, random forest 0.0507, XGBoost 0.0518 (all p < 0.001) |
+| DFAB | 15 min | CNN-LSTM 0.1459 (0.29) | random forest 0.1464 (p 0.76), XGBoost 0.1502 (0.08) | GRU 0.1482, LSTM 0.1482, Transformer 0.1485, ridge 0.1682 (all p < 0.001) |
+| DFAB | day-ahead | GRU 0.2872 (0.57) | XGBoost 0.2878, Transformer 0.2881, random forest 0.2891, CNN-LSTM 0.2897 (all p 1.00) | LSTM 0.2918 (p 0.002), ridge 0.3145 (p < 0.001) |
+| UMAR | 15 min | GRU 0.0248 (0.46) | CNN-LSTM 0.0257 (p 0.19) | Transformer 0.0263, LSTM 0.0280, XGBoost 0.0349, random forest 0.0372, ridge 0.0373 (all p < 0.001) |
+| UMAR | day-ahead | CNN-LSTM 0.0479 (0.90) | Transformer 0.0480 (p 0.66) | GRU 0.0488 (p 0.017), LSTM 0.0493 (0.006), ridge 0.0661, XGBoost 0.0700, random forest 0.0778 (all p < 0.001) |
+
+**Best deep vs best classical (planned comparison, `ENERGY_WEATHER`; unadjusted DM p-value):**
+
+| Building | 15 min | Day-ahead |
+| --- | --- | --- |
+| SolAce | CNN-LSTM 0.0147 vs random forest 0.0163, p < 0.001 | GRU 0.0438 vs ridge 0.0494, p < 0.001 |
+| DFAB | CNN-LSTM 0.1459 vs random forest 0.1464, p 0.76 | GRU 0.2872 vs XGBoost 0.2878, p 0.86 |
+| UMAR | GRU 0.0248 vs XGBoost 0.0349, p < 0.001 | CNN-LSTM 0.0479 vs ridge 0.0661, p < 0.001 |
+
+**Classical models on the other context sets (best per building and horizon, CV MAE):**
+
+| Building | Horizon | `ENERGY_ONLY` | `ENERGY_WEATHER` | `ENERGY_WEATHER_OCCUPANCY` |
+| --- | --- | --- | --- | --- |
+| SolAce | 15 min | random forest 0.0163 | random forest 0.0163 | random forest 0.0162 |
+| SolAce | day-ahead | ridge 0.0500 | ridge 0.0494 | ridge 0.0490 |
+| DFAB | 15 min | random forest 0.1914 | random forest 0.1464 | random forest 0.1465 |
+| DFAB | day-ahead | XGBoost 0.4493 | XGBoost 0.2878 | XGBoost 0.2872 |
+| UMAR | 15 min | XGBoost 0.0347 | XGBoost 0.0349 | XGBoost 0.0349 |
+| UMAR | day-ahead | ridge 0.0658 | ridge 0.0661 | ridge 0.0673 |
+
+**Seed spread:** the standard deviation of CV MAE over the three seeds is at most 0.0036 kW, apart from DFAB LSTM day-ahead (0.0107). For SolAce and UMAR it is at most 0.0023 kW.
+
+### Reading
+
+- **The deep models' advantage is real on SolAce and UMAR, at both horizons.** Every deep model beats every classical model there, and the planned comparison has p < 0.001 on both buildings. On UMAR day-ahead the classical models are worse than seasonal naive (CV MASE 1.24–1.46), while the deep models reach 0.90–0.92. This confirms §8 and §9 with four origins and three seeds instead of one split and one seed.
+- **On DFAB the deep models are not better.** Best deep vs best classical gives p 0.76 at 15 min and 0.86 day-ahead. Day-ahead, five of the seven models cannot be told apart. The "modest" deep gain at 15 min in §9 was within the noise.
+- **Which deep model is best is settled in only two of six cases.** At 15 min on SolAce and DFAB the best deep model (CNN-LSTM) is significantly ahead of the other deep models (on DFAB, random forest and XGBoost tie with it). Day-ahead on SolAce all four deep models tie; elsewhere one or two deep models tie with the best.
+- **The single-split selection is supported on SolAce; on DFAB and UMAR the backtest does not support it, but this is not conclusive:**
+  - SolAce: the rule picked CNN-LSTM + weather (§8), and CNN-LSTM is also the backtest's best at 15 min, significantly ahead of all others.
+  - DFAB: the rule would pick GRU + weather (§9). At 15 min, the horizon the rule uses, the seed-averaged GRU loses to CNN-LSTM (0.1482 against 0.1459, p < 0.001). CNN-LSTM in turn is not significantly better than random forest.
+  - UMAR: the rule would pick Transformer + weather (§9). At 15 min the seed-averaged Transformer loses to GRU (0.0263 against 0.0248, p < 0.001).
+  - **Caveat:** the p-values hold for seeds 42–44 averaged; seed-to-seed variance is not in them. In both cases the gap (0.0023 and 0.0015 kW) is about the size of GRU's seed spread (standard deviation 0.0036 on DFAB, 0.0023 on UMAR). So a single seed-42 GRU, as registered, could rank differently. Per-seed MAE was not kept by these runs; the backtest now stores it (`seed_mae`) for future runs.
+  - Nothing was activated, and the selection rule is unchanged. The backtest evidence is stored next to each model (`cv_*`), for an activation decision by the project owner.
+- **Context for the classical models:** occupancy adds nothing anywhere (the best model changes by at most 0.0012 kW). Weather matters only on DFAB, and that gain is perfect-weather look-ahead (§11).
+- **Seeds:** the seed spread (at most 0.0036 kW, apart from DFAB LSTM day-ahead at 0.0107) is small against the gaps between deep and classical models on SolAce and UMAR, so those conclusions do not depend on the seed. It is as large as the gaps between deep models, so rankings among the deep models from one seed are not reliable.
+- **Limits:**
+  - Four folds within one year cannot show behaviour under a regime change like the test-year load shift (§4).
+  - Holm covers only the comparisons of one building, context and horizon; there is no correction across horizons, buildings or context sets. The best-deep vs best-classical p-value is unadjusted.
+  - The best model is chosen on the same data it is tested against, so p-values against it are optimistic, and "not significantly worse" does not make a model confidence set. The deep-vs-classical comparison also compares two selected winners.
+  - The tests weigh days equally (daily mean loss), while CV MAE pools rows; days with fewer rows weigh a little more in the tests.
+  - The Harvey-Leybourne-Newbold correction uses the Newey-West lag as its horizon, which is slightly conservative for daily losses (for example DFAB 15-min XGBoost: p 0.039 instead of 0.036 before Holm).
+  - The deep models were not backtested on the other two context sets (scope above).
