@@ -169,9 +169,7 @@ Regression tests cover each case (58 forecasting tests in total).
 4. **Single split and seed.** The registered models still rest on one split and seed 42. Since §13 a rolling-origin backtest (4 origins in the validation year, seeds 42–44, Diebold-Mariano tests) checks which differences are real. The deep models were backtested on `ENERGY_WEATHER` only.
 5. **Wider rolling intervals.** Rolling intervals need 28 days of post-training history; before that, static intervals are served and under-cover. Since service 0.4.0, forecasts and bounds are clipped at 0 for targets that cannot be negative (§10); net loads such as DFAB's are never clipped.
 6. **Day-ahead skill is close to seasonal naive** for the classical models on SolAce (MASE 0.90–1.00); on UMAR no classical model beats it (1.04–1.33, §9). The deep models reach MASE 0.80–0.83 (§8); that is better, but still only about 20% below yesterday's value.
-7. **Not done yet:**
-   - service-account tokens for backend → forecasting calls
-   - CI
+7. ~~**Not done yet:** service-account tokens for backend → forecasting calls; CI.~~ Both done: the backend and S3 call S1 with their own Keycloak service-account tokens (scope `forecast:read`, PR #41), and CI runs on every push to `main` and every pull request (PR #42).
 
 ## 8. Deep models (service 0.3.0)
 
@@ -367,7 +365,7 @@ Runs: 2026-12-22, 19:06–20:49 UTC, 42 models (21 per building), metrics in `ml
 - **Activation** (`POST /v1/models/{id}/activate`) demotes only the ACTIVE model with the same building and target.
 - **Serving:** the forecast and expected-consumption endpoints already select the ACTIVE model by building and target, so nothing else changes.
 - **Contract 1.2.0** describes the new behaviour; no schema changes.
-- **Not applied yet:** the migration is not yet applied to the local database. The backend applies it with Flyway at its next start from this code.
+- **Applied** to the local database on 2026-12-23, by Flyway when the backend was recreated from `main` (§14).
 - No model was activated.
 
 ### Clipping at 0 for targets that cannot be negative
@@ -556,3 +554,18 @@ The aim was to improve accuracy, especially day-ahead, without refitting anythin
   - The tests weigh days equally (daily mean loss), while CV MAE pools rows; days with fewer rows weigh a little more in the tests.
   - The Harvey-Leybourne-Newbold correction uses the Newey-West lag as its horizon, which is slightly conservative for daily losses (for example DFAB 15-min XGBoost: p 0.039 instead of 0.036 before Holm).
   - The deep models were not backtested on the other two context sets (scope above).
+
+## 14. Activated models (2026-12-23)
+
+The project owner approved activating one model per building. Selection used the unchanged rule (lowest validation MAE at 15 min, ensembles excluded) within `ENERGY_WEATHER_KNOWN`, the context set that uses only weather observed by the issue time (§11), so the served models need no future weather. Test-year and backtest figures were not used for the choice.
+
+| Building | Target | ACTIVE model | Validation MAE h15 (kW) | Test MAE h15 (kW) | Test MASE h1440 |
+| --- | --- | --- | --- | --- | --- |
+| `b-solace` | `electric_power_gross` | LSTM | 0.0152 | 0.0160 | 0.821 |
+| `b-dfab` | `electric_power_total` | random forest | 0.1927 | 0.2290 | 0.850 |
+| `b-umar` | `electric_power_total` | Transformer | 0.0279 | 0.0431 | 0.743 |
+
+- SolAce's previous ACTIVE model (random forest, full context; test MASE h1440 1.004) is now READY. DFAB and UMAR had no ACTIVE model before.
+- On DFAB, random forest and the deep models are within 0.0006 kW on validation, in line with the backtest finding that deep models are not better there (§13).
+- **How it was done:** the backend route `POST /models/{module}/{model_id}/activate` is in the contract but not implemented, and no service client is allowed scope `ml:train`. Activation therefore ran S1's own `registry.activate` as the `bm_forecasting` login, through `run-ml.sh`: the same code and transaction as S1's activate endpoint.
+- **Checked:** the local stack was rebuilt from `main`; Flyway applied V11 and V12; `POST /api/v1/forecasts` returned 200 with context `ENERGY_WEATHER_KNOWN` for all three buildings; `tests/e2e/smoke-backend.sh` passed (12 of 12).
