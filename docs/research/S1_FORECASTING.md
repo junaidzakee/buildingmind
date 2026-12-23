@@ -429,3 +429,53 @@ Downloading the series would therefore have changed nothing while appearing to f
   - DFAB 15 min on test: 0.2279–0.2500 measured only, against 0.2272–0.2484 on all rows.
   - So DFAB's 15.6% gap-filled test targets do not explain its validation-to-test gap (§9).
 - **Like for like:** the SolAce known-weather test MAEs are clipped at 0 (its models are flagged non-negative, §10), while the older SolAce energy-only and perfect-weather test MAEs were scored before clipping and not re-scored. Clipping can only lower MAE, and the effect on SolAce is tiny.
+
+## 12. Day-ahead improvement attempt: validation-selected ensemble (not adopted)
+
+### Method
+
+The aim was to improve accuracy, especially day-ahead, without refitting anything and choosing on the validation year only.
+
+- **Candidates:** the registered models of one building, target and context set, one per algorithm: the ACTIVE one, otherwise the oldest READY one.
+- **Selection, for each horizon:**
+  - rank the candidates by validation MAE;
+  - average the best *k*, for *k* from 1 to 5;
+  - keep the *k* with the lowest validation MAE. On a tie the smaller *k* wins, and *k* = 1 means "no ensemble".
+- **Registration and scoring:** the ensemble is registered as algorithm `ensemble`, with its members inside the artefact. It is served and evaluated like any other model and was scored **once** on the test year.
+- **Runs:** six ensembles, on `ENERGY_WEATHER` and `ENERGY_WEATHER_KNOWN` for the three buildings (2026-12-22, 22:49–22:54 UTC).
+- **Optimism:** the ranking and *k* both use the validation year, so the ensemble's validation MAE is slightly optimistic. The test year is the honest check.
+
+### Results (MAE in kW, test year; "single" = the best model on validation at that horizon)
+
+| Building | Context | Horizon | Single (validation → test) | *k* | Ensemble (validation → test) | Test change |
+| --- | --- | --- | --- | --- | --- | --- |
+| DFAB | perfect weather | 15 min | GRU 0.1438 → 0.1790 | 5 | 0.1420 → 0.1785 | −0.3% |
+| DFAB | perfect weather | day-ahead | Transformer 0.2907 → 0.2867 | 3 | 0.2906 → 0.2921 | **+1.9%** |
+| DFAB | known weather | 15 min | random forest 0.1927 → 0.2290 | 4 | 0.1882 → 0.2239 | −2.2% |
+| DFAB | known weather | day-ahead | CNN-LSTM 0.4347 → 0.4375 | 1 | = single | 0 |
+| SolAce | perfect weather | 15 min | CNN-LSTM 0.0147 → 0.0147 | 4 | 0.0146 → 0.0154 | **+4.6%** |
+| SolAce | perfect weather | day-ahead | CNN-LSTM 0.0447 → 0.0626 | 3 | 0.0445 → 0.0623 | −0.5% |
+| SolAce | known weather | 15 min | LSTM 0.0152 → 0.0160 | 3 | 0.0150 → 0.0159 | −0.6% |
+| SolAce | known weather | day-ahead | LSTM 0.0452 → 0.0630 | 3 | 0.0449 → 0.0626 | −0.8% |
+| UMAR | perfect weather | 15 min | Transformer 0.0275 → 0.0427 | 1 | = single | 0 |
+| UMAR | perfect weather | day-ahead | CNN-LSTM 0.0508 → 0.0655 | 1 | = single | 0 |
+| UMAR | known weather | 15 min | Transformer 0.0279 → 0.0431 | 1 | = single | 0 |
+| UMAR | known weather | day-ahead | CNN-LSTM 0.0510 → 0.0647 | 1 | = single | 0 |
+
+### Reading
+
+- **Day-ahead, the ensemble does not help.**
+  - The test changes are −0.8% to +1.9%, and on DFAB with perfect weather the ensemble is worse.
+  - On validation the ensemble gains at most 0.0003 kW day-ahead.
+  - For UMAR and for DFAB with known weather, validation already picks *k* = 1.
+- **At 15 min** the result is mixed:
+  - DFAB with known weather improves by 2.2%; at 60 min the test changes are −1.9% to +1.1%;
+  - SolAce with perfect weather is 4.6% worse on test (0.0154 against 0.0147), although validation preferred *k* = 4.
+- **None of these differences is tested for significance.**
+- **Decision:** the ensemble is **not adopted**. The selection rule and the registered single models stay as they are. The six ensemble models stay READY in the registry as a documented negative result, and none was activated.
+  - A READY ensemble is never served by a context-set lookup (`registry.find`), because its validation MAE is optimistic by construction and would otherwise win the lookup. It is served only by explicit `model_id` or once activated.
+  - Serving cost: an ensemble calls every member, so one with several deep members multiplies the helper calls per forecast, including the rolling-interval recompute. Weigh this before activating one.
+- **No honest day-ahead improvement was found on validation that held on test.** Day-ahead skill stays at:
+  - MASE 0.80–0.83 for the deep models on SolAce (§8);
+  - 0.72–0.74 on UMAR (§9);
+  - 0.81–0.91 on DFAB with known weather (§11).

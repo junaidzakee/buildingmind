@@ -16,7 +16,7 @@ import argparse
 import logging
 
 from bm_common import db
-from forecasting import ABLATION_CONTEXTS, HORIZONS, registry, training
+from forecasting import ABLATION_CONTEXTS, HORIZONS, ensemble, registry, training
 
 log = logging.getLogger("bm.forecasting.experiments")
 
@@ -66,10 +66,18 @@ def main() -> None:
     a.add_argument("--algorithms", nargs="+", default=["linear", "random_forest", "xgboost"])
     a.add_argument("--horizons", nargs="+", type=int, default=list(HORIZONS))
     a.add_argument("--contexts", nargs="+", default=list(ABLATION_CONTEXTS))
+    e = sub.add_parser("ensemble")
+    e.add_argument("--building", required=True)
+    e.add_argument("--target", default="electric_power_total")
+    e.add_argument("--context", default="ENERGY_WEATHER")
     f = sub.add_parser("flag-nonnegative")
     f.add_argument("--building", required=True)
     f.add_argument("--target", default="electric_power_total")
     args = parser.parse_args()
+    if args.cmd == "ensemble":
+        model = ensemble.build(args.building, args.target, args.context)
+        training.evaluate([model["model_id"]], "test")   # scored once on test, after selection on validation
+        return
     if args.cmd == "flag-nonnegative":
         flag_nonnegative(args.building, args.target)
         return

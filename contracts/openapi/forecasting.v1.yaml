@@ -21,7 +21,10 @@ info:
       and an assumption with field `clipping` says so (`residual_std` stays the unclipped
       validation residual spread). A target that can be negative (net load with PV, signed
       HVAC power) is never clipped.
-    1.3.0 adds the context set `ENERGY_WEATHER_KNOWN` (additive).
+    1.3.0 adds the context set `ENERGY_WEATHER_KNOWN` (additive). Models built by the
+    validation-selected ensemble CLI appear with `ModelSummary.algorithm` = `ensemble`; they are
+    served, activated and evaluated like any model, but cannot be trained through
+    POST /v1/models/train.
 servers:
   - url: http://forecasting:8101
 security:

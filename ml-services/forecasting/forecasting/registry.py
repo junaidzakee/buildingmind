@@ -102,11 +102,14 @@ def activate(conn: psycopg.Connection, model_id: str) -> dict[str, Any]:
 
 def find(conn: psycopg.Connection, building_id: str, target: str, context_set: str | None) -> dict[str, Any]:
     """The active model for the building, or with context_set given, the best READY/ACTIVE model
-    for that target and context set (lowest validation MAE at 15 min)."""
+    for that target and context set (lowest validation MAE at 15 min). A validation-selected
+    ensemble is served this way only once activated: its validation MAE is optimistic by
+    construction, so it would otherwise win the lookup without having been adopted."""
     rows = conn.execute(f"""SELECT {SUMMARY_COLUMNS}, artefact_uri, artefact_sha256 FROM ml.model
                             WHERE module = %s AND building_id = %s AND status IN ('READY', 'ACTIVE')
                               AND metrics ->> 'target' = %s
                               AND (%s::text IS NULL OR feature_set = %s)
+                              AND (algorithm <> 'ensemble' OR status = 'ACTIVE')
                             ORDER BY (status = 'ACTIVE') DESC, (metrics ->> 'val_h15_mae')::float NULLS LAST""",
                         (SERVICE, building_id, target, context_set, context_set)).fetchall()
     if context_set is None:
