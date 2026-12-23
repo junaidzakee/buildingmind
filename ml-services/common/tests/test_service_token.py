@@ -108,3 +108,10 @@ def test_service_token_is_none_without_a_configured_client(stub, monkeypatch):
     finally:
         monkeypatch.setattr(st, "_default", None)
         get_settings.cache_clear()
+
+
+def test_a_non_json_answer_is_reported_as_such(stub, monkeypatch):
+    client = st.ClientCredentials(stub.url, "bm-test", "s3cret")
+    monkeypatch.setattr(st.urllib.request, "urlopen", lambda *a, **k: __import__("io").BytesIO(b"<html>proxy</html>"))
+    with pytest.raises(st.TokenError, match="not JSON"):
+        client.token("forecast:read")

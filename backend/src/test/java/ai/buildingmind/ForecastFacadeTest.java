@@ -42,6 +42,8 @@ class ForecastFacadeTest extends IntegrationTestBase {
     static volatile int s1Status = 200;
     static volatile String s1Body = "";
     static volatile String rejectedToken;
+    static volatile int rejectedStatus = 401;
+    static volatile long tokenDelayMs;
 
     static {
         try {
@@ -51,6 +53,7 @@ class ForecastFacadeTest extends IntegrationTestBase {
         }
         STUB.createContext("/token", ForecastFacadeTest::token);
         STUB.createContext("/v1/forecasts", ForecastFacadeTest::forecasts);
+        STUB.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());   // a stalled handler blocks no other test
         STUB.start();
     }
 
@@ -60,6 +63,7 @@ class ForecastFacadeTest extends IntegrationTestBase {
         registry.add("spring.security.oauth2.client.provider.keycloak.token-uri", () -> base + "/token");
         registry.add("spring.security.oauth2.client.registration.forecasting.client-secret", () -> "s3cret");
         registry.add("bm.services.forecasting.url", () -> base);
+        registry.add("bm.services.token.read-timeout", () -> "1s");
     }
 
     @Autowired
@@ -73,6 +77,8 @@ class ForecastFacadeTest extends IntegrationTestBase {
         s1Status = 200;
         s1Body = "{\"building_id\":\"b-solace\",\"forecasts\":[]}";
         rejectedToken = null;
+        rejectedStatus = 401;
+        tokenDelayMs = 0;
         authorizedClients.removeAuthorizedClient("forecasting", "bm-backend-service-account");
     }
 
@@ -118,6 +124,33 @@ class ForecastFacadeTest extends IntegrationTestBase {
     }
 
     @Test
+    void aTokenWithoutTheScopeIsDroppedAndRenewed() throws Exception {
+        rejectedToken = "Bearer tok-" + (tokenCounter + 1);   // S1 answers 403 (scope added in Keycloak later)
+        rejectedStatus = 403;
+        mvc.perform(post("/api/v1/forecasts").with(viewer())
+                        .contentType(MediaType.APPLICATION_JSON).content(REQUEST))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("DEPENDENCY_UNAVAILABLE"));
+        mvc.perform(post("/api/v1/forecasts").with(viewer())
+                        .contentType(MediaType.APPLICATION_JSON).content(REQUEST))
+                .andExpect(status().isOk());
+        assertThat(TOKEN_REQUESTS).hasSize(2);
+        assertThat(S1_REQUESTS.getLast().get("authorization")).isNotEqualTo(rejectedToken);
+    }
+
+    @Test
+    void aStalledTokenEndpointTimesOut() throws Exception {
+        tokenDelayMs = 3000;   // read timeout is 1 s in this test
+        long start = System.nanoTime();
+        mvc.perform(post("/api/v1/forecasts").with(viewer())
+                        .contentType(MediaType.APPLICATION_JSON).content(REQUEST))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("DEPENDENCY_UNAVAILABLE"));
+        assertThat(java.time.Duration.ofNanos(System.nanoTime() - start)).isLessThan(java.time.Duration.ofMillis(2500));
+        assertThat(S1_REQUESTS).isEmpty();
+    }
+
+    @Test
     void requestProblemsFromS1KeepTheirCodeAndDetail() throws Exception {
         s1Status = 404;
         s1Body = "{\"type\":\"about:blank\",\"title\":\"Not Found\",\"status\":404,\"code\":\"NOT_FOUND\","
@@ -143,6 +176,16 @@ class ForecastFacadeTest extends IntegrationTestBase {
                         .contentType(MediaType.APPLICATION_JSON).content(REQUEST))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("MODEL_NOT_READY"));
+
+        s1Status = 422;
+        s1Body = "{\"status\":422,\"code\":\"CAPABILITY_MISSING\",\"detail\":\"Needs weather\","
+                + "\"missing\":[\"weather\",\"occupancy\"]}";
+        mvc.perform(post("/api/v1/forecasts").with(viewer())
+                        .contentType(MediaType.APPLICATION_JSON).content(REQUEST))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.code").value("CAPABILITY_MISSING"))
+                .andExpect(jsonPath("$.missing[0]").value("weather"))
+                .andExpect(jsonPath("$.missing[1]").value("occupancy"));
     }
 
     @Test
@@ -186,6 +229,13 @@ class ForecastFacadeTest extends IntegrationTestBase {
                 StandardCharsets.UTF_8);
         form.put("client", URLDecoder.decode(client, StandardCharsets.UTF_8));
         TOKEN_REQUESTS.add(form);
+        if (tokenDelayMs > 0) {
+            try {
+                Thread.sleep(tokenDelayMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         if (tokenStatus != 200) {
             send(ex, tokenStatus, "application/json", "{\"error\":\"unauthorized_client\"}");
             return;
@@ -199,6 +249,10 @@ class ForecastFacadeTest extends IntegrationTestBase {
         String auth = ex.getRequestHeaders().getFirst("Authorization");
         S1_REQUESTS.add(Map.of("authorization", String.valueOf(auth), "body", read(ex.getRequestBody()),
                 "traceparent", String.valueOf(ex.getRequestHeaders().getFirst("traceparent"))));
+        if (auth != null && auth.equals(rejectedToken) && rejectedStatus == 403) {
+            send(ex, 403, "application/problem+json", "{\"status\":403,\"code\":\"FORBIDDEN\",\"detail\":\"Token lacks scope(s): forecast:read\"}");
+            return;
+        }
         if (auth == null || !auth.startsWith("Bearer tok-") || auth.equals(rejectedToken)) {
             send(ex, 401, "application/problem+json", "{\"status\":401,\"code\":\"UNAUTHORIZED\",\"detail\":\"bad token\"}");
             return;

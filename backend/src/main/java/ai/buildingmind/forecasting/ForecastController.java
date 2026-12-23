@@ -22,6 +22,8 @@ import ai.buildingmind.shared.TraceIdFilter;
 @RestController
 class ForecastController {
 
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
+
     private final ForecastingClient s1;
 
     ForecastController(ForecastingClient s1) {
@@ -41,7 +43,7 @@ class ForecastController {
 
     private static String spanId() {
         byte[] b = new byte[8];
-        new java.security.SecureRandom().nextBytes(b);
+        RANDOM.nextBytes(b);
         return java.util.HexFormat.of().formatHex(b);
     }
 }
