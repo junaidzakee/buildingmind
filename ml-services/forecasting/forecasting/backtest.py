@@ -7,7 +7,8 @@ small differences between them could be luck: of one split, or of one random see
 module refits every algorithm from several forecast origins and with several seeds, and tests
 whether the differences are larger than that noise.
 
-Protocol (fixed before any backtest was run):
+Protocol (fixed before any backtest was run; the scope bullet was added 20 minutes after the
+ENERGY_WEATHER runs started and before any run finished):
 - Origins split the validation year into `folds` equal blocks (whole days). Fold k fits on all
   training-split rows plus the validation rows before origin k, and scores the block that
   follows. Labels never cross an origin (the same purge as between splits). Fold 0 is the
@@ -18,7 +19,7 @@ Protocol (fixed before any backtest was run):
   regression is deterministic and fitted once.
 - Loss: absolute error per row, averaged over seeds (the algorithm's expected error under
   seed randomness). CV MAE pools all folds.
-- Scope (fixed 2026-12-23 before any backtest finished, approved by the project owner to save
+- Scope (fixed 2026-12-22 21:23 UTC, before any backtest finished, approved by the project owner to save
   laptop time): the deep models (lstm, gru, cnn_lstm, transformer) are backtested on
   ENERGY_WEATHER only, on all three buildings; the classical models (linear, random forest,
   XGBoost) on all three specification context sets. Reason: in the phase A/B ablation the
@@ -29,8 +30,12 @@ Protocol (fixed before any backtest was run):
 - Significance: Diebold-Mariano test on daily mean loss differences against the algorithm with
   the lowest CV MAE, with Newey-West variance (lag = floor(days^(1/3))), the Harvey et al.
   small-sample correction and Student-t p-values (two-sided); Holm correction over the
-  comparisons of one building and horizon. One planned comparison more: the best deep model
-  against the best classical one.
+  comparisons of one building and horizon. One planned comparison more (unadjusted): the best
+  deep model against the best classical one. The HLN horizon is set to the Newey-West lag,
+  which is slightly conservative for daily losses. The tests are conditional on the seeds used
+  (seed-averaged losses), so seed-to-seed variance is not in the p-values; per-seed pooled MAE
+  is stored (`seed_mae`) to judge it. The best is chosen on the same data it is tested
+  against, so p-values against it are optimistic; days weigh equally in the test.
 
 Results go into the metrics of the matching registered models (prefix `cv_`; READY or ACTIVE
 models with the same building, target, algorithm and context set) and, with the daily loss
@@ -153,7 +158,8 @@ def run(building_id: str, target: str, context_set: str, algorithm_names: list[s
                 fs = built[steps]
                 X, y, _ = _rows(fs, tr_start, origin, h)
                 Xe, ye, ne = _rows(fs, origin, stop, h)
-                assert (Xe.index + pd.Timedelta(minutes=h)).max() < va_end, "backtest label reached the test year"
+                if (Xe.index + pd.Timedelta(minutes=h)).max() >= va_end:
+                    raise RuntimeError("backtest label reached the test year")
                 if name == algorithm_names[0]:
                     naive_loss.append((ye - ne).abs())
                 per_seed = []
@@ -183,6 +189,7 @@ def run(building_id: str, target: str, context_set: str, algorithm_names: list[s
         for a in algorithm_names:
             seeds_pooled = [float(pd.concat(v).mean()) for v in seed_mae[a].values()]
             m = {"mae": cv_mae[a], "mase": cv_mae[a] / float(naive.loc[pooled[a].index].mean()),
+                 "seed_mae": {str(s): float(pd.concat(v).mean()) for s, v in seed_mae[a].items()},
                  "mae_seed_sd": float(np.std(seeds_pooled, ddof=1)) if len(seeds_pooled) > 1 else 0.0,
                  "seeds": len(seeds_pooled), "fold_mae": fold_mae[a], "n": int(len(pooled[a])),
                  "rank": int(sorted(cv_mae.values()).index(cv_mae[a]) + 1)}
@@ -216,7 +223,7 @@ def _metrics_for(results: dict[str, Any], name: str) -> dict[str, Any]:
     for h, out in results["horizons"].items():
         p = f"cv_h{h}_"
         for k, v in out["models"][name].items():
-            if k != "fold_mae":
+            if k not in ("fold_mae", "seed_mae"):
                 m[p + k] = v
         for i, v in enumerate(out["models"][name]["fold_mae"]):
             m[f"{p}fold{i}_mae"] = v
@@ -237,7 +244,11 @@ def _store(results: dict[str, Any]) -> None:
         for name in results["algorithms"]:
             m = _metrics_for(results, name)
             m["cv_artefact"] = results["artefact"]
-            conn.execute("""UPDATE ml.model SET metrics = metrics || %s
+            m = {k: (None if isinstance(v, float) and not math.isfinite(v) else v) for k, v in m.items()}
+            # replace, never merge, earlier cv_ keys: a re-run must not leave stale results behind
+            conn.execute("""UPDATE ml.model
+                               SET metrics = (SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb)
+                                                FROM jsonb_each(metrics) e(k, v) WHERE k NOT LIKE 'cv\\_%%') || %s
                              WHERE module = %s AND building_id = %s AND algorithm = %s AND feature_set = %s
                                AND status IN ('READY', 'ACTIVE') AND metrics ->> 'target' = %s""",
                          (Jsonb(m), SERVICE, results["building_id"], name, results["context_set"], results["target"]))
