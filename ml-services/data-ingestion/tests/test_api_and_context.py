@@ -125,3 +125,12 @@ def test_context_loaders(repo, admin):
     assert price[0] == pytest.approx(0.16476) and price[1] == "CHF" and price[2] == "C3-standard"
     with pytest.raises(ValueError):
         context.load_tariffs_elcom("data/t.csv", ["b-unknown"])
+
+
+def test_service_starts_in_a_fresh_process():
+    """Regression (moved from S1's tests): logging setup crashed at import outside pytest."""
+    import subprocess
+    import sys
+    r = subprocess.run([sys.executable, "-c", "import ingestion.main"], capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "BM_AUTH_ENABLED": "false"})
+    assert r.returncode == 0, r.stderr[-500:]

@@ -207,10 +207,10 @@ def test_service_starts_in_a_fresh_process():
     """Regression: logging setup crashed at import outside pytest (no handlers configured)."""
     import subprocess
     import sys
-    for module in ("forecasting.main", "ingestion.main"):
-        r = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True, text=True,
-                           env={"PATH": "/usr/bin:/bin", "BM_AUTH_ENABLED": "false"})
-        assert r.returncode == 0, r.stderr[-500:]
+    # ingestion.main has the same check in data-ingestion's tests (each service is tested alone in CI).
+    r = subprocess.run([sys.executable, "-c", "import forecasting.main"], capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "BM_AUTH_ENABLED": "false"})
+    assert r.returncode == 0, r.stderr[-500:]
 
 
 # ---------------------------------------------------------------- review fixes (H1, H2, H3)

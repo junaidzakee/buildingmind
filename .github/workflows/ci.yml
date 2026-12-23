@@ -9,6 +9,9 @@
 #     pull_request:
 #     workflow_dispatch:
 # Do that only with the repository owner's OK (it then runs on GitHub for every PR).
+#
+# Python packages are installed within ml-services/constraints.txt (the local venv's versions),
+# so CI tests what runs locally.
 name: CI
 
 on:
@@ -18,8 +21,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Superseded pull-request runs are cancelled; runs on main always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   contracts:
@@ -75,7 +79,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: ml-services/*/pyproject.toml
+          cache-dependency-path: |
+            ml-services/constraints.txt
+            ml-services/common/pyproject.toml
+            ml-services/${{ matrix.service }}/pyproject.toml
       - name: Install (editable, as in the local venv; CPU-only PyTorch where pinned)
         run: |
           set -euo pipefail
@@ -85,9 +92,9 @@ jobs:
             pip install --index-url https://download.pytorch.org/whl/cpu "$torch_pin"
           fi
           if [ "$SERVICE" = common ]; then
-            pip install -e ./ml-services/common "pytest==9.2.0"
+            pip install -c ml-services/constraints.txt -e ./ml-services/common "pytest==9.2.0"
           else
-            pip install -e ./ml-services/common -e "./ml-services/$SERVICE[test]"
+            pip install -c ml-services/constraints.txt -e ./ml-services/common -e "./ml-services/$SERVICE[test]"
           fi
       - name: Tests (Testcontainers PostgreSQL, least-privilege logins, contract checks)
         working-directory: ml-services/${{ matrix.service }}
