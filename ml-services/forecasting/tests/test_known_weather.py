@@ -48,8 +48,9 @@ def test_known_weather_model_trains_and_reports_measured_only_mae(env):
 
 
 def test_measured_only_mae_leaves_out_gap_filled_targets(env, monkeypatch):
-    model = training.train({"building_id": "b-syn", "algorithm": "linear",
-                            "config": {"context_set": "ENERGY_WEATHER_KNOWN", "horizons": [15]}})
+    # random forest: the previous test's linear model may share this second's version string
+    model = training.train({"building_id": "b-syn", "algorithm": "random_forest",
+                            "config": {"context_set": "ENERGY_WEATHER_KNOWN", "horizons": [15], "n_estimators": 10}})
     real = training.target_quality
     errors = {}
 
