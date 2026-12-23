@@ -417,7 +417,8 @@ def test_s1_expected_consumption_used_when_available_else_stated(client, active,
         return Ok({"expected": {"timestamps": [t.isoformat() for t in idx], "values": [2.0] * len(idx)},
                    "provenance": {"model_version": "xgboost-test"}})
 
-    monkeypatch.setenv("BM_FORECASTING_TOKEN", "t0ken")
+    scopes_asked = []
+    monkeypatch.setattr(detect, "service_token", lambda *scopes: scopes_asked.append(scopes) or "t0ken")
     monkeypatch.setattr(detect.httpx, "post", fake_post)
     w = {"start": "2022-03-26T00:00:00Z", "end": "2022-03-26T08:00:00Z"}
     s1, frm, note = detect._s1_expected("b-unit", "electric_power_total", pd.Timestamp(w["start"]), pd.Timestamp(w["end"]),
@@ -425,10 +426,23 @@ def test_s1_expected_consumption_used_when_available_else_stated(client, active,
     assert note is None and frm == {"module": "forecasting", "model_version": "xgboost-test"}
     assert s1.loc["2022-03-26T01:00Z"] == 2.0 and np.isnan(s1.loc["2022-03-25T01:00Z"])
     assert calls[0][0].endswith("/v1/expected-consumption") and calls[0][1]["Authorization"] == "Bearer t0ken"
+    assert scopes_asked == [("forecast:read",)]
     monkeypatch.setattr(detect.httpx, "post", lambda *a, **k: (_ for _ in ()).throw(detect.httpx.ConnectError("x")))
     s1, frm, note = detect._s1_expected("b-unit", "electric_power_total", pd.Timestamp(w["start"]), pd.Timestamp(w["end"]),
                                         pd.date_range(w["start"], w["end"], freq="15min", inclusive="left"))
     assert s1 is None and frm is None and "own context baseline used" in note
+
+    # Keycloak refuses the token: S1 is not called, the fallback is stated.
+    def no_token(*scopes):
+        raise detect.TokenError("token endpoint answered HTTP 401 (unauthorized_client)")
+
+    calls.clear()
+    monkeypatch.setattr(detect, "service_token", no_token)
+    monkeypatch.setattr(detect.httpx, "post", fake_post)
+    s1, frm, note = detect._s1_expected("b-unit", "electric_power_total", pd.Timestamp(w["start"]), pd.Timestamp(w["end"]),
+                                        pd.date_range(w["start"], w["end"], freq="15min", inclusive="left"))
+    assert s1 is None and frm is None and calls == []
+    assert "no service token" in note and "own context baseline used" in note
 
 
 def test_long_window_runs_as_a_job(client, active, env):

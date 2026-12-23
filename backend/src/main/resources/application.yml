@@ -24,6 +24,21 @@ spring:
     problemdetails:
       # Off: shared.ProblemHandler formats every error (adds the stable code and trace_id).
       enabled: false
+  security:
+    oauth2:
+      client:
+        # The backend's own service account (Keycloak client bm-backend, client credentials),
+        # used for calls to the Python services; never the user's token.
+        registration:
+          forecasting:
+            provider: keycloak
+            client-id: ${BM_SERVICE_CLIENT_ID:bm-backend}
+            client-secret: ${BM_BACKEND_CLIENT_SECRET:}
+            authorization-grant-type: client_credentials
+            scope: forecast:read
+        provider:
+          keycloak:
+            token-uri: ${BM_TOKEN_URI:http://localhost:8081/realms/buildingmind/protocol/openid-connect/token}
   servlet:
     multipart:
       max-file-size: 200MB
@@ -56,6 +71,12 @@ bm:
     allowed-extensions: csv,parquet,json,yaml,yml,gz,zip
   telemetry:
     max-buckets: 20000
+  services:
+    forecasting:
+      url: ${BM_FORECASTING_URL:http://localhost:8101}
+      connect-timeout: 2s
+      # Deep models predict in a helper process; a cold start can take tens of seconds.
+      read-timeout: ${BM_FORECASTING_READ_TIMEOUT:120s}
 
 logging:
   pattern:

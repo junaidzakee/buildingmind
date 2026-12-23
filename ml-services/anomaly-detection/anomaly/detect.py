@@ -8,7 +8,10 @@ two days before the window are loaded as history only; events must start inside 
 
 Expected consumption: S1 `/v1/expected-consumption` when BM_FORECASTING_URL is set and S1
 covers every step of the building scope's window; otherwise this module's own context baseline.
-`explanation.expected_from` says which was used, and an S1 failure is stated as evidence.
+`explanation.expected_from` says which was used, and an S1 failure is stated as evidence. The call
+carries this service's own service-account token (scope `forecast:read`, client BM_CLIENT_ID via
+bm_common.service_token); without a configured client it is sent without a token, which S1
+accepts only with auth disabled.
 
 Events are stored once. A detection that overlaps or touches an OPEN or ACKNOWLEDGED event of the
 same building, zone and model is the same incident when it has the same type, or when both are
@@ -39,6 +42,7 @@ from anomaly import CONTRACT_VERSION, DETECTORS, SERVICE, STEP_MIN, events, trai
 from anomaly.data import LOOKBACK, building_info, layout, load_scopes
 from bm_common import db, outbox, registry, validation
 from bm_common.problems import ApiError
+from bm_common.service_token import TokenError, default_client, service_token
 
 log = logging.getLogger("bm.anomaly.detect")
 SYNC_DAYS, MAX_DAYS = 7, 400
@@ -107,13 +111,17 @@ def _s1_expected(building_id: str, target: str, start: pd.Timestamp, end: pd.Tim
     url = os.environ.get("BM_FORECASTING_URL")
     if not url or target not in S1_TARGETS or end - start > pd.Timedelta(days=31):
         return None, None, None
-    headers = {}
-    if os.environ.get("BM_FORECASTING_TOKEN"):
-        headers["Authorization"] = f"Bearer {os.environ['BM_FORECASTING_TOKEN']}"
+    try:
+        token = service_token("forecast:read")
+    except TokenError as exc:
+        return None, None, f"S1 expected consumption unavailable (no service token: {exc}); own context baseline used"
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
         r = httpx.post(f"{url.rstrip('/')}/v1/expected-consumption", headers=headers, timeout=20.0,
                        json={"building_id": building_id, "target": target, "window": {"start": _iso(start), "end": _iso(end)}})
         if r.status_code != 200:
+            if r.status_code == 401 and (client := default_client()) is not None:
+                client.invalidate()   # e.g. Keycloak keys rotated: the next call fetches a new token
             return None, None, f"S1 expected consumption unavailable (HTTP {r.status_code}); own context baseline used"
         body = r.json()
         series = pd.Series(body["expected"]["values"], index=pd.to_datetime(body["expected"]["timestamps"], utc=True),

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind common components
-  version: 1.0.1
+  version: 1.0.2
   description: |
     Shared schemas, parameters, responses, security schemes and path items used by
     every BuildingMind service contract. Referenced from the other files as
@@ -12,7 +12,13 @@ components:
   securitySchemes:
     serviceAuth:
       type: oauth2
-      description: Keycloak client-credentials tokens for service-to-service calls.
+      description: |
+        Keycloak client-credentials tokens for service-to-service calls. Each calling service
+        has its own confidential client and requests only the scopes the call needs; the
+        scopes are optional client scopes and appear in the token's space-separated `scope`
+        claim. Clients (infrastructure/scripts/create-service-clients.sh):
+        `bm-backend` (forecast:read) and `bm-anomaly-detection` (forecast:read).
+        1.0.2: description only.
       flows:
         clientCredentials:
           tokenUrl: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/token

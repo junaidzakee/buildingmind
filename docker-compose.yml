@@ -4,6 +4,7 @@
 #   ./infrastructure/scripts/init-env.sh          # creates .env with random local passwords
 #   docker compose up -d postgres keycloak
 #   ./infrastructure/scripts/create-dev-users.sh  # one Keycloak user per role
+#   ./infrastructure/scripts/create-service-clients.sh  # service accounts for service-to-service calls
 #
 # Backend in a container (optional; you can also run it with Maven):
 #   docker compose --profile app up -d --build backend
@@ -78,6 +79,10 @@ services:
       BM_JWT_ISSUER: http://localhost:8081/realms/buildingmind
       BM_JWT_JWK_SET_URI: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/certs
       BM_STORAGE_DATASETS_DIR: /var/lib/buildingmind/uploads
+      # Service account for calls to the Python services (create-service-clients.sh).
+      BM_TOKEN_URI: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/token
+      BM_BACKEND_CLIENT_SECRET: ${BM_BACKEND_CLIENT_SECRET:-}
+      BM_FORECASTING_URL: http://forecasting:8101
     volumes:
       - uploads:/var/lib/buildingmind/uploads
     ports:
@@ -212,9 +217,12 @@ services:
       BM_DB_PASSWORD: ${BM_ANOMALY_DB_PASSWORD:?run infrastructure/scripts/create-service-logins.sh}
       BM_JWT_ISSUER: http://localhost:8081/realms/buildingmind
       BM_JWT_JWKS_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/certs
-      # S1 expected consumption is used only when both are set (no service-account tokens exist yet):
-      # BM_FORECASTING_URL: http://forecasting:8101
-      # BM_FORECASTING_TOKEN: ...
+      # S1 expected consumption, called with this service's own token (create-service-clients.sh).
+      # Without the secret, S1 refuses the call and detection states its own-baseline fallback.
+      BM_FORECASTING_URL: http://forecasting:8101
+      BM_TOKEN_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/token
+      BM_CLIENT_ID: bm-anomaly-detection
+      BM_CLIENT_SECRET: ${BM_ANOMALY_CLIENT_SECRET:-}
     volumes: &anomaly-volumes
       - ./data/derived:/repo/data/derived
     depends_on:

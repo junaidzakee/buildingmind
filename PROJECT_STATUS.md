@@ -69,6 +69,7 @@ Last updated: 2026-12-23
   - S3 image build made robust to Docker Desktop network stalls (pip timeout 120 s, 10 retries, BuildKit download cache outside the image; same pinned packages, `pip freeze` identical). Both S3 containers verified file-for-file against the merged code; `/health` and `/ready` UP; DFAB scoring in the container reproduces the host results.
   - Post-merge regression on `main` (2026-12-09): forecasting 58/58, occupancy-comfort 52/52, anomaly-detection 62/62, ingestion 22/22, contracts 0 failures, backend 21/21 (incl. Spring Modulith boundary check), smoke 12/12. The smoke test's "job is QUEUED" check can race a running ingestion worker (see Open items).
 
+- **Service-account tokens** (Phase D1, `feat/service-account-tokens`; backend contract 1.1.0, common 1.0.2): `create-service-clients.sh` creates the 13 contract scopes as optional Keycloak client scopes and the confidential clients `bm-backend` and `bm-anomaly-detection` (client credentials only, allowed `forecast:read`; secrets in `.env`). The backend's `POST /api/v1/forecasts` facade calls S1 with the backend's own token (Spring Security OAuth2 client, cached, dropped after a 401 or 403); S1's 400, 404, 409 and 422 problems keep their code and detail; S1 or Keycloak failures are 503 `DEPENDENCY_UNAVAILABLE`. S3 calls S1 expected consumption with its own token (`bm_common.service_token`) and states a fallback when no token is issued; the static `BM_FORECASTING_TOKEN` is gone. Tests: backend 26 (5 new, against stub token and S1 servers), `bm_common` 4 new, S3 62, S1 99. Live check on the local stack (2026-12-23): real tokens carry `forecast:read` only when asked, a scope outside the client's list and a wrong secret are refused, S1 answers 200 / 403 (no scope) / 401 (no token), and the facade returns S1's forecast, 404 and 400 with the user's token never reaching S1.
 - **Build step 5 — S4 digital twin, milestone 1 of 6: per-zone RC thermal models** (PR #5, merged into `main` on 2026-12-09 as `5749095`); method and all numbers in [`docs/research/S4_DIGITAL_TWIN.md`](docs/research/S4_DIGITAL_TWIN.md):
   - Contract `digital-twin.v1.yaml` 1.1.0 (approved): `energy_basis` (`HVAC_THERMAL`, `HVAC_ELECTRIC`, `UNAVAILABLE`), nullable energy and peak, `energy_pct` null below a 0.1 kWh baseline, building `hvac_power_kw`; only additions and widening to number-or-null; contracts 10 files, 22 examples, 0 failures. Comfort will come from S2 `/v1/comfort/*` through its contract (no copied comfort logic).
   - `ml-services/digital-twin` (service 0.1.0): data loading on the 15-min grid with plausibility and quality filtering counted per split; 1R1C and 2R2C grey-box models per zone driven by outdoor temperature, sun and valve (mixed valves heat or cool by the 24-h outdoor running mean); output-error fit of 24-h runs with screened starts; causal 72-h warm-up for the mass state; baselines persistence, ARX and direct linear; selection on validation (mean RMSE of 1 h, 6 h and 24 h runs, plausible first, parsimony 2 %); test scored once per model (409 on a second try); `twin.twin_model` rows with training envelope; service envelope, model lifecycle API, job worker, CLI; `bm_twin` login. Twin endpoints, Docker and compose come in later milestones.
@@ -142,7 +143,7 @@ Read-only review using training and validation data only. No model, result, migr
 - The labelled context-aware gain comes from HVAC channels; no labelled data tests occupancy or weather context for detection.
 - DFAB has no gross meter (load is net of PV, so its waste is ambiguous net import); its `zone_setpoint` meaning is unconfirmed, and `setpoint_unmet` holds through most of the summer there. SolAce "empty" means both monitored rooms were empty.
 - Rolling features lag a spike by up to 45 min; hourly humidity and dew point are imputed between hours (small minute-of-hour effect).
-- S1 expected consumption is wired but unused until service-account tokens exist; the outbox announcement keeps an event's first values (GET returns current ones).
+- S1 expected consumption is now called with S3's own token, but no result has been produced or evaluated with it; the outbox announcement keeps an event's first values (GET returns current ones).
 - Single split and seed; Isolation Forest and One-Class SVM explanations are approximate (no SHAP).
 
 ### S2 limitations still open
@@ -153,7 +154,7 @@ Read-only review using training and validation data only. No model, result, migr
 - A sensor without data in the 8-day lookback is a silently imputed model input.
 - PMV relies on defaults for met, clothing and air speed where data lack them; adaptive model uses outdoor temperature as running mean.
 - SolAce "current" presence can be a gap-filled value; comfort-class model is trained by CLI only (TrainRequest requires a building).
-- Not built yet: deep occupancy models, service-account tokens, CI.
+- Not built yet: deep occupancy models, CI.
 
 ### S1 limitations still open
 
@@ -162,7 +163,7 @@ Read-only review using training and validation data only. No model, result, migr
 - The registered models rest on one split and one seed; the rolling-origin backtest (research doc §13) tests the differences, but the deep models only on `ENERGY_WEATHER`, and it cannot show behaviour under a regime change like the test-year load shift.
 - Rolling intervals need 28 days of post-training history (static before that).
 - Observed irradiance drives DFAB's net-load forecasts, so its weather results are the most optimistic (loosest) upper bound of the three buildings.
-- Not built yet: service-account tokens for backend calls, CI.
+- Not built yet: CI.
 
 ## Next (build order, ARCHITECTURE §13)
 

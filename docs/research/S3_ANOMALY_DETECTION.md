@@ -48,9 +48,9 @@ Data rules:
 **Context baseline.** One gradient-boosted regressor per meter. It is fitted on training rows only, from inputs the building does not control: weather (outdoor temperature, humidity, solar irradiance, dew point, where present), local time, occupancy or schedule, setpoints and equipment mode.
 - HVAC state (valves, temperatures) is **deliberately not** a baseline input. Otherwise the baseline would learn the faulty HVAC behaviour and explain HVAC waste away.
 - Its prediction is the event's `expected_kw`.
-- When `BM_FORECASTING_URL` (and a token) are set and S1 covers every step of the window, S1 `/v1/expected-consumption` replaces it for the building scope.
+- When `BM_FORECASTING_URL` is set and S1 covers every step of the window, S1 `/v1/expected-consumption` replaces it for the building scope. The call carries S3's own service-account token (Keycloak client `bm-anomaly-detection`, scope `forecast:read`).
 - `explanation.expected_from` always names the source. An S1 failure is stated as evidence in the event.
-- No service-account tokens exist yet, so the stack uses the own baseline.
+- Service-account tokens exist since Phase D1 (`feat/service-account-tokens`), and the compose stack sets `BM_FORECASTING_URL`. Every result in this document was produced with the own baseline, before that change; none was re-run with S1.
 
 **Scaling.** Robust scaling (median; IQR floored at half the standard deviation), clipped to ±50. The floor matters for sparse signals such as coil power, which is zero most of the time. Without it most non-zero rows hit the clip, scores tie, and the threshold detector never fires; a regression test covers this.
 
@@ -392,7 +392,7 @@ Two findings are documented, not changed: DFAB's setpoint semantics (2.4), and t
 7. **The ROBOD test period is the semester break,** with only 18 training days. Its test alarm rates exceed the nominal rate.
 8. **Feature contributions for Isolation Forest and One-Class SVM are approximate.** They use absolute scaled values, not SHAP.
 9. **One split and one seed.** Differences of about 0.02 AUC between the learned detectors are not shown to be significant.
-10. **S1 expected consumption is wired but not used in the stack,** because there are no service-account tokens. The own context baseline is used and named in every event.
+10. **S1 expected consumption has not been evaluated.** Since Phase D1 the stack calls S1 with S3's own token, but every result here used the own context baseline, and no labelled data compares the two sources. `explanation.expected_from` names the source in every event.
 11. **The outbox announcement of an event carries the values known when it was first found.** Later windows can extend it, raise its waste and severity; consumers read the current values with `GET /v1/anomalies/{id}`. The event contract has no update event.
 12. **Rules have no alarm budget** and their real-building false-positive rate is unknown (5.4).
 13. **The context-aware gain on the labelled data comes from HVAC channels** (4.1). No labelled data tests the value of occupancy or weather context for detection.

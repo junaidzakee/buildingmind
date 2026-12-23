@@ -1,13 +1,18 @@
 openapi: 3.1.0
 info:
   title: BuildingMind Backend public API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     The only API the frontend calls (AD-1). Served behind the reverse proxy at /api/v1.
     Users authenticate with Keycloak (OIDC). Each operation lists the minimum role in
     x-roles; roles are cumulative VIEWER < RESEARCHER < OPERATOR < ADMIN.
     Module results (forecasts, anomalies, scenarios, cycles) reuse the schemas of the
     module contracts, so the frontend sees the same shapes the modules produce.
+    Module facades call the module with the backend's own service-account token
+    (Keycloak client `bm-backend`, client credentials, only the scopes the call needs),
+    never with the user's token.
+    1.1.0 (additive): POST /forecasts is implemented and also returns 400, 404 and 409, passed
+    through from S1 with S1's code and detail.
 servers:
   - url: /api/v1
 security:
@@ -242,6 +247,11 @@ paths:
       operationId: requestForecast
       tags: [forecasting]
       x-roles: [VIEWER]
+      description: |
+        Calls S1 POST /v1/forecasts with the backend's service token (scope `forecast:read`).
+        S1's 400, 404, 409 and 422 problems are returned with S1's code and detail. S1 being
+        unreachable, failing, or refusing the backend's token, and Keycloak refusing to issue
+        one, are 503 DEPENDENCY_UNAVAILABLE.
       requestBody:
         required: true
         content:
@@ -253,6 +263,9 @@ paths:
           content:
             application/json:
               schema: { $ref: 'forecasting.v1.yaml#/components/schemas/ForecastResponse' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
         '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
         '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
 
