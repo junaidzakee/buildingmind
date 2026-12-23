@@ -73,7 +73,7 @@ class ClientCredentials:
                      "Accept": "application/json"})
         try:
             with urllib.request.urlopen(request, timeout=self.timeout_s) as response:  # noqa: S310 (configured URL)
-                body = json.loads(response.read())
+                raw = response.read()
         except urllib.error.HTTPError as exc:
             reason = ""
             try:
@@ -81,8 +81,12 @@ class ClientCredentials:
             except (ValueError, AttributeError):
                 pass
             raise TokenError(f"token endpoint answered HTTP {exc.code}{f' ({reason})' if reason else ''}") from None
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise TokenError(f"token endpoint unreachable ({type(exc).__name__})") from None
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            raise TokenError("token endpoint returned a response that is not JSON") from None
         access = body.get("access_token") if isinstance(body, dict) else None
         if not access:
             raise TokenError("token endpoint returned no access_token")

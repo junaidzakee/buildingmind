@@ -120,8 +120,8 @@ def _s1_expected(building_id: str, target: str, start: pd.Timestamp, end: pd.Tim
         r = httpx.post(f"{url.rstrip('/')}/v1/expected-consumption", headers=headers, timeout=20.0,
                        json={"building_id": building_id, "target": target, "window": {"start": _iso(start), "end": _iso(end)}})
         if r.status_code != 200:
-            if r.status_code == 401 and (client := default_client()) is not None:
-                client.invalidate()   # e.g. Keycloak keys rotated: the next call fetches a new token
+            if r.status_code in (401, 403) and (client := default_client()) is not None:
+                client.invalidate()   # keys rotated or scope added in Keycloak: the next call fetches a new token
             return None, None, f"S1 expected consumption unavailable (HTTP {r.status_code}); own context baseline used"
         body = r.json()
         series = pd.Series(body["expected"]["values"], index=pd.to_datetime(body["expected"]["timestamps"], utc=True),

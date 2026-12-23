@@ -7,7 +7,8 @@
 #     only the scopes it needs.
 # Client secrets come from .env; missing ones are generated and appended to .env (never
 # printed). Safe to re-run: existing scopes and clients are kept, the secret is re-set from
-# .env and the allowed scopes are added if missing.
+# .env and the allowed scopes are added if missing. A scope taken off a client's list here is
+# not removed from that client in Keycloak; remove it in the admin console.
 #
 # Usage: ./infrastructure/scripts/create-service-clients.sh   (Keycloak must be running)
 set -euo pipefail
@@ -59,6 +60,9 @@ done
 for entry in $CLIENTS; do
   IFS='|' read -r client var allowed <<<"$entry"
   secret="${!var}"
+  case "$secret" in
+    ""|change-me) echo "${var} in .env is empty or the .env.example placeholder; set a random value." >&2; exit 1 ;;
+  esac
   cid=$(kc get clients -r buildingmind -q "clientId=$client" --fields id --format csv --noquotes)
   if [ -z "$cid" ]; then
     kc create clients -r buildingmind -f - >/dev/null <<EOF
@@ -74,7 +78,7 @@ EOF
     echo "client $client exists"
   fi
   # Secret from .env, sent on stdin so it never appears in a command line.
-  printf '{"secret": "%s"}' "$secret" | kc update "clients/$cid" -r buildingmind -f -
+  printf '{"secret": "%s"}' "$secret" | kc update "clients/$cid" -r buildingmind --merge -f -
   for scope in ${allowed//,/ }; do
     kc update "clients/$cid/optional-client-scopes/$(scope_id "$scope")" -r buildingmind
   done

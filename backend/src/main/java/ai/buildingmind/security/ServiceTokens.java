@@ -1,13 +1,16 @@
 package ai.buildingmind.security;
 
 import java.util.List;
+import java.util.Set;
 
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientManager;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
+import org.springframework.security.oauth2.client.RemoveAuthorizedClientOAuth2AuthorizationFailureHandler;
 import org.springframework.security.oauth2.client.web.client.OAuth2ClientHttpRequestInterceptor;
+import org.springframework.security.oauth2.core.OAuth2ErrorCodes;
 import org.springframework.stereotype.Component;
 
 /**
@@ -36,8 +39,11 @@ public class ServiceTokens {
         var interceptor = new OAuth2ClientHttpRequestInterceptor(manager);
         interceptor.setClientRegistrationIdResolver(request -> registrationId);
         interceptor.setPrincipalResolver(request -> SERVICE_PRINCIPAL);
-        interceptor.setAuthorizationFailureHandler(
-                OAuth2ClientHttpRequestInterceptor.authorizationFailureHandler(clients));
+        // 401 maps to invalid_token, 403 to insufficient_scope. Spring's default handler drops the
+        // cached token only for the former; a scope added in Keycloak must take effect at once too.
+        interceptor.setAuthorizationFailureHandler(new RemoveAuthorizedClientOAuth2AuthorizationFailureHandler(
+                (registration, principal, attributes) -> clients.removeAuthorizedClient(registration, principal.getName()),
+                Set.of(OAuth2ErrorCodes.INVALID_TOKEN, OAuth2ErrorCodes.INVALID_GRANT, OAuth2ErrorCodes.INSUFFICIENT_SCOPE)));
         return interceptor;
     }
 }

@@ -72,6 +72,10 @@ bm:
   telemetry:
     max-buckets: 20000
   services:
+    token:
+      # Keycloak token endpoint (client credentials).
+      connect-timeout: 2s
+      read-timeout: ${BM_TOKEN_READ_TIMEOUT:10s}
     forecasting:
       url: ${BM_FORECASTING_URL:http://localhost:8101}
       connect-timeout: 2s

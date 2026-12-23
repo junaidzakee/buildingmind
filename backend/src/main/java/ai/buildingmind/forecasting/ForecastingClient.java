@@ -3,6 +3,7 @@ package ai.buildingmind.forecasting;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -106,7 +107,13 @@ class ForecastingClient {
                     errors.add(new ApiException.FieldError(e.path("field").asString(""), e.path("message").asString("")));
                 }
                 String detail = problem.path("detail").asString("Forecasting refused the request");
-                return new ApiException(code, detail, errors, Map.of());
+                Map<String, Object> extra = new HashMap<>();
+                if (problem.path("missing").isArray()) {   // Problem.missing (CAPABILITY_MISSING)
+                    List<String> missing = new ArrayList<>();
+                    problem.path("missing").forEach(m -> missing.add(m.asString("")));
+                    extra.put("missing", missing);
+                }
+                return new ApiException(code, detail, errors, extra);
             } catch (JacksonException e) {
                 return new ApiException(ErrorCode.fromStatus(status), "Forecasting refused the request (HTTP " + status + ")");
             }
