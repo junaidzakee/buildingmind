@@ -10,6 +10,7 @@ import pandas as pd
 from bm_common import db
 from bm_common.problems import ApiError
 from forecasting import CONTRACT_VERSION, SERVICE, STEP_MIN, features, intervals, registry
+from forecasting.training import clip
 from forecasting.data import LOOKAHEAD, LOOKBACK, building_info, load_frame
 
 INTERVAL_LEVEL = intervals.LEVEL
@@ -28,6 +29,13 @@ def _provenance(row: dict[str, Any]) -> dict[str, Any]:
     return {"module": SERVICE, "model_id": row["model_id"], "model_version": row["version"],
             "dataset_id": row["dataset_id"], "generated_at": datetime.now(timezone.utc).isoformat(),
             "contract_version": CONTRACT_VERSION}
+
+
+def _clipping_note(row: dict[str, Any]) -> list[dict[str, Any]]:
+    if (row.get("metrics") or {}).get("target_nonnegative") is not True:
+        return []
+    return [{"field": "clipping", "value": 0, "unit": "kW",
+             "reason": "the target cannot be negative, so predicted values (and interval bounds) are clipped at 0"}]
 
 
 def _interval(bundle: dict[str, Any], h: int, fs: features.FeatureSet, issue: pd.Timestamp) -> tuple[float, float, str]:
@@ -72,15 +80,16 @@ def forecast(req: dict[str, Any]) -> dict[str, Any]:
                             bundle.get("sequence_steps", 0))
         source, assumptions = fs.occupancy_source, fs.assumptions
         x = fs.X.loc[[issue], bundle["columns"][h]]
-        value = float(bundle["models"][h].predict(x)[0])
+        raw = float(bundle["models"][h].predict(x)[0])
+        value = float(clip(row, raw))
         p = {"horizon_min": h, "target_time": (issue + pd.Timedelta(minutes=h)).isoformat().replace("+00:00", "Z"),
              "value": round(value, 4), "lower": None, "upper": None}
         if want_intervals:
             lo, hi, method = _interval(bundle, h, fs, issue)
             methods.add(method)
-            p["lower"], p["upper"] = round(value + lo, 4), round(value + hi, 4)
+            p["lower"], p["upper"] = round(float(clip(row, raw + lo)), 4), round(float(clip(row, raw + hi)), 4)
         points.append(p)
-    notes = list(assumptions)
+    notes = list(assumptions) + _clipping_note(row)
     if "rolling" in methods:
         notes.append({"field": "interval", "value": "rolling", "unit": None,
                       "reason": f"5-95% quantiles of this model's residuals over the {intervals.ROLLING_DAYS} days "
@@ -118,13 +127,13 @@ def expected_consumption(req: dict[str, Any]) -> dict[str, Any]:
     fs = features.build(frame, target, STEP_MIN, bundle["spec"]["context_set"], info.timezone, info.holidays,
                         bundle.get("sequence_steps", 0))
     issues = fs.X.index[(fs.X.index >= start - pd.Timedelta(minutes=STEP_MIN)) & (fs.X.index < end - pd.Timedelta(minutes=STEP_MIN))]
-    pred = bundle["models"][STEP_MIN].predict(fs.X.loc[issues, bundle["columns"][STEP_MIN]])
+    pred = clip(row, bundle["models"][STEP_MIN].predict(fs.X.loc[issues, bundle["columns"][STEP_MIN]]))
     targets = issues + pd.Timedelta(minutes=STEP_MIN)
     return {
         "expected": {"point_type": target, "unit": "kW", "step_min": STEP_MIN,
                      "timestamps": [t.isoformat().replace("+00:00", "Z") for t in targets],
                      "values": [round(float(v), 4) for v in pred]},
         "residual_std": round(bundle["residual_std"][STEP_MIN], 6),
-        "assumptions": fs.assumptions,
+        "assumptions": list(fs.assumptions) + _clipping_note(row),
         "provenance": _provenance(row),
     }

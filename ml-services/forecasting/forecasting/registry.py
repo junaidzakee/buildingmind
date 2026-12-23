@@ -72,7 +72,7 @@ def summary(row: dict[str, Any]) -> dict[str, Any]:
     keys = ("model_id", "module", "building_id", "algorithm", "version", "status", "dataset_id", "feature_set",
             "metrics", "trained_at")
     out = {k: row[k] for k in keys}
-    out["metrics"] = {k: v for k, v in (row["metrics"] or {}).items() if isinstance(v, (int, float))}
+    out["metrics"] = {k: v for k, v in (row["metrics"] or {}).items() if isinstance(v, (int, float)) and not isinstance(v, bool)}  # flags stay internal
     out["trained_at"] = row["trained_at"].isoformat() if row["trained_at"] else None
     return out
 
@@ -86,11 +86,16 @@ def list_models(conn: psycopg.Connection, building_id: str | None, status: str |
 
 
 def activate(conn: psycopg.Connection, model_id: str) -> dict[str, Any]:
+    """Makes the model ACTIVE for its building and target, demoting the ACTIVE model for the same
+    building and target only (V12: one ACTIVE forecasting model per building and target)."""
     row = get(conn, model_id)
     if row["status"] not in ("READY", "ACTIVE"):
         raise ApiError("CONFLICT", f"Model '{model_id}' is {row['status']}; only READY models can be activated")
-    conn.execute("UPDATE ml.model SET status = 'READY' WHERE module = %s AND building_id = %s AND status = 'ACTIVE'",
-                 (SERVICE, row["building_id"]))
+    target = (row["metrics"] or {}).get("target")
+    if target is None:
+        raise ApiError("CONFLICT", f"Model '{model_id}' does not record its target and cannot be activated")
+    conn.execute("""UPDATE ml.model SET status = 'READY' WHERE module = %s AND building_id = %s AND status = 'ACTIVE'
+                     AND metrics ->> 'target' = %s""", (SERVICE, row["building_id"], target))
     conn.execute("UPDATE ml.model SET status = 'ACTIVE' WHERE id = %s", (model_id,))
     return summary(get(conn, model_id))
 

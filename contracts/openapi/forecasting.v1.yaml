@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S1 Forecasting
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Energy consumption forecasting at 15 min, 30 min, 1 h and 24 h ahead, with the
     context ablation from the specification. Consumers: backend, agentic-ai (Energy
@@ -11,6 +11,16 @@ info:
     `TrainRequest.algorithm` (common.v1.yaml) takes one of `ForecastingAlgorithm` here, and
     `TrainRequest.config` the hyper-parameters listed in `ForecastingAlgorithm`'s description.
     1.1.0 adds the deep models `lstm`, `gru`, `cnn_lstm` and `transformer` (additive).
+    1.2.0 (behaviour, no schema change):
+    - POST /v1/models/{model_id}/activate makes the model ACTIVE for its building and target,
+      demoting only the ACTIVE model with the same building and target. A building can serve
+      several targets at once (migration V12).
+    - For a target that cannot be negative (gross load, heating or cooling power by
+      definition; a total load that never went below zero in the training split), `value`,
+      `lower` and `upper` of forecasts and the values of expected consumption are clipped at 0,
+      and an assumption with field `clipping` says so (`residual_std` stays the unclipped
+      validation residual spread). A target that can be negative (net load with PV, signed
+      HVAC power) is never clipped.
 servers:
   - url: http://forecasting:8101
 security:
