@@ -108,6 +108,8 @@ Modules: **S1** forecasting · **S2** occupancy and comfort · **S3** anomaly de
 
 Consumers: **BE** (dashboards), **S5** Energy Agent, **S3** (expected consumption).
 
+Callers authenticate with their own client-credentials token (scope `forecast:read` for forecasts and expected consumption, `ml:train` for training, evaluation and activation): the backend as Keycloak client `bm-backend` (facade `POST /api/v1/forecasts`, backend contract 1.1.0), S3 as `bm-anomaly-detection`. The backend never forwards the user's token.
+
 ### `POST /v1/forecasts`
 
 Forecast a target at one or more horizons.

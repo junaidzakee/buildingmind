@@ -29,6 +29,11 @@ class ServiceSettings(BaseSettings):
     jwt_issuer: str = "http://localhost:8081/realms/buildingmind"
     jwt_jwks_url: str = "http://localhost:8081/realms/buildingmind/protocol/openid-connect/certs"
     jwt_audience: str | None = None
+    # This service's own Keycloak client, for calls to other services (bm_common.service_token).
+    # Unset means the service makes no authenticated calls.
+    token_url: str = "http://localhost:8081/realms/buildingmind/protocol/openid-connect/token"
+    client_id: str | None = None
+    client_secret: str | None = None
 
     @property
     def dsn(self) -> str:

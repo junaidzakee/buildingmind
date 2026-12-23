@@ -7,7 +7,7 @@ public final class Api {
     public static final String V1 = "/api/v1";
 
     /** Version of contracts/openapi/backend.v1.yaml this backend implements. */
-    public static final String CONTRACT_VERSION = "1.0.0";
+    public static final String CONTRACT_VERSION = "1.1.0";
 
     private Api() {
     }
