@@ -1,20 +1,17 @@
 # Continuous integration (Phase D2): contracts, backend and every Python service, each on a
 # clean Ubuntu runner with Docker (Testcontainers PostgreSQL 16.16, as locally).
 #
-# NOT ACTIVE: this workflow runs only when started by hand (Actions > CI > Run workflow).
-# To run it on every push to main and every pull request, replace the `on:` block below with
-#   on:
-#     push:
-#       branches: [main]
-#     pull_request:
-#     workflow_dispatch:
-# Do that only with the repository owner's OK (it then runs on GitHub for every PR).
+# Runs on every push to main, on every pull request, and by hand (Actions > CI > Run workflow).
+# Switched on with the repository owner's OK.
 #
 # Python packages are installed within ml-services/constraints.txt (the local venv's versions),
 # so CI tests what runs locally.
 name: CI
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:

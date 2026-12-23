@@ -25,7 +25,7 @@ React + TypeScript · Java 21 + Spring Boot 4.1 · Python 3.12 + FastAPI · scik
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs the contract check, the backend tests and every Python service's tests on GitHub's Ubuntu runners. It is **not active**: it runs only when started by hand (Actions → CI → Run workflow). The comment at the top of the file shows the trigger that runs it on every push and pull request.
+`.github/workflows/ci.yml` runs the contract check, the backend tests and every Python service's tests on GitHub's Ubuntu runners. It runs on every push to `main`, on every pull request, and by hand (Actions → CI → Run workflow).
 
 ## Run locally
 
