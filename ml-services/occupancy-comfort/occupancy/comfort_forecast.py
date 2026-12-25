@@ -147,6 +147,18 @@ def build(frames: dict[str, pd.DataFrame], zones: list[str], h: int, feature_set
                         np.concatenate(measured).astype(bool))
 
 
+def input_name(column: str) -> str:
+    """The input a column of build belongs to, for messages about missing values."""
+    base = column
+    for end in ("_now", "_mean_1h", "_change_1h", "_gap", "_heating", "_cooling"):
+        base = base.removesuffix(end)
+    if column.startswith("hvac_"):
+        return base.removeprefix("hvac_")
+    return next((full for start, full in (("temperature_", "zone_air_temperature"), ("humidity_", "indoor_humidity"),
+                                          ("outdoor_", "outdoor_temperature"), ("presence", "occupancy"), ("count", "occupancy_count"))
+                 if column.startswith(start)), column)
+
+
 def for_model(bundle: dict[str, Any], frames: dict[str, pd.DataFrame], h: int,
               presence_forecast: pd.Series | None = None) -> ForecastRows:
     return build(frames, bundle["zones"], h, bundle["feature_set"], bundle["timezone"], bundle["has_humidity"],

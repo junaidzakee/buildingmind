@@ -1,4 +1,4 @@
-"""Occupancy predictions, comfort evaluation, comfort constraints and zone comfort scores."""
+"""Occupancy predictions, comfort forecasts, comfort evaluation, comfort constraints and zone comfort scores."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ import pandas as pd
 
 from bm_common import db, registry
 from bm_common.problems import ApiError
-from occupancy import CONTRACT_VERSION, SERVICE, STEP_MIN, algorithms, comfort, comfort_model, constraints, features
-from occupancy.data import LOOKBACK, building_info, load_holidays, load_zones, zone_info
+from occupancy import CONTRACT_VERSION, SERVICE, STEP_MIN, algorithms, comfort, comfort_forecast, comfort_model
+from occupancy import comfort_range, constraints, features
+from occupancy.data import LOOKBACK, Signal, building_info, load_holidays, load_zones, zone_info
 
 MAX_SCORE_DAYS = 92
 
@@ -55,6 +56,20 @@ def _assumptions(gaps: dict[str, dict[str, set]], frame: pd.DataFrame, sensors: 
 def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
     """req is checked by main; issue_time is a UTC Timestamp. It names the newest step used: steps are
     labelled by their start, so the data run to 15 minutes after it (data_through)."""
+    response, stored, _ = _occupancy(req)
+    _store_predictions(stored)
+    return response
+
+
+def _store_predictions(rows: list[tuple]) -> None:
+    with db.connect() as conn:
+        with conn.cursor() as cur:
+            cur.executemany("""INSERT INTO occ.prediction (id, zone_id, model_id, issued_at, target_ts, count, presence_prob, source)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, 'PREDICTED')""", rows)
+
+
+def _occupancy(req: dict[str, Any], signals: list[Signal] | None = None) -> tuple[dict[str, Any], list[tuple], dict[str, pd.DataFrame]]:
+    """The response, the rows to store and the frames read. `signals` (comfort forecast) are read with them."""
     building_id, zone_ids, horizons = req["building_id"], req["zone_ids"], req["horizons_min"]
     issue = req["issue_time"].floor(f"{STEP_MIN}min")
     with db.connect() as conn:
@@ -74,7 +89,7 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
         unseen = [z for z in zone_ids if z not in bundle["zones"]]
         if unseen:  # a zone indicator the model never saw would be all zeros
             raise ApiError("MODEL_NOT_READY", f"model {row['model_id']} was not trained on zones {unseen}; retrain it")
-        frames = load_zones(conn, building_id, zone_ids, issue - LOOKBACK, issue + pd.Timedelta(minutes=STEP_MIN))
+        frames = load_zones(conn, building_id, zone_ids, issue - LOOKBACK, issue + pd.Timedelta(minutes=STEP_MIN), signals)
         holidays = load_holidays(conn, bundle["timezone"])
     has_count = bundle["has_count"]
     out: dict[str, dict[str, Any]] = {}
@@ -136,12 +151,103 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
             out[zone]["assumptions"].append({
                 "field": "count", "value": None, "unit": None, "reason": "no count at the issue time, so no count is "
                 f"predicted; affects horizons {', '.join(map(str, no_count[zone]))} min"})
-    with db.connect() as conn:
-        with conn.cursor() as cur:
-            cur.executemany("""INSERT INTO occ.prediction (id, zone_id, model_id, issued_at, target_ts, count, presence_prob, source)
-                               VALUES (%s, %s, %s, %s, %s, %s, %s, 'PREDICTED')""", stored)
     return {"data_through": _iso(issue + pd.Timedelta(minutes=STEP_MIN)),
-            "predictions": [out[z] for z in zone_ids], "provenance": _provenance(row)}
+            "predictions": [out[z] for z in zone_ids], "provenance": _provenance(row)}, stored, frames
+
+
+def forecast_comfort(req: dict[str, Any]) -> dict[str, Any]:
+    """Future comfort per zone. The data are read once, for both models and all horizons.
+
+    A forecast is not a what-if: it assumes the building goes on being operated as in the past, and must
+    not be used to say what a setpoint change would do (S4's task)."""
+    building_id, zone_ids, horizons = req["building_id"], req["zone_ids"], req["horizons_min"]
+    standard = req.get("standard") or "ISO7730_PMV"
+    issue = req["issue_time"].floor(f"{STEP_MIN}min")
+    with db.connect() as conn:
+        row = conn.execute(f"""SELECT {registry.COLUMNS} FROM ml.model WHERE module = %s AND building_id = %s
+                               AND status = 'ACTIVE' AND metrics ->> 'kind' = %s""", (SERVICE, building_id, comfort_forecast.KIND)).fetchone()
+        bundle = registry.load(row) if row else None
+    occupancy, stored, frames = _occupancy(req, bundle["signals"] if bundle else [])
+    if bundle:
+        untrained = [h for h in horizons if h not in bundle["models"]]
+        unseen = [z for z in zone_ids if z not in bundle["zones"]]
+        if untrained or unseen:
+            raise ApiError("MODEL_NOT_READY", f"comfort-forecast model {row['model_id']} was not trained for "
+                                              + (f"horizons {untrained}" if untrained else f"zones {unseen}"))
+    now = {z: {k: float(frames[z].at[issue, c]) if c in frames[z] else np.nan for k, c in
+               (("temperature", "zone_air_temperature"), ("humidity", "indoor_humidity"), ("outdoor", "outdoor_temperature"))} for z in zone_ids}
+    cold = [z for z in zone_ids if np.isnan(now[z]["temperature"])]
+    if cold:
+        raise ApiError("CAPABILITY_MISSING", f"no zone temperature at issue_time {_iso(issue)} for zones {cold}", missing=["zone_air_temperature"])
+    if standard == "ADAPTIVE_EN16798" and any(np.isnan(v["outdoor"]) for v in now.values()):
+        raise ApiError("CAPABILITY_MISSING", f"no outdoor temperature at issue_time {_iso(issue)}; {standard} needs it", missing=["outdoor_temperature"])
+    dataset_id = occupancy["provenance"]["dataset_id"]
+    with db.connect() as conn:
+        available = {r["point_type"] for r in conn.execute("SELECT DISTINCT point_type FROM core.point WHERE dataset_id = %s", (dataset_id,)).fetchall()}
+    method = bundle["served"] if bundle else "PERSISTENCE"
+    by_zone = {p["zone_id"]: p for p in occupancy["predictions"]}
+    points: dict[str, list[dict[str, Any]]] = {z: [] for z in zone_ids}
+    gaps: dict[str, dict[str, dict[str, set]]] = {z: {} for z in zone_ids}
+    given = {k: req[k] for k in ("air_velocity_mps", "metabolic_rate_met", "clothing_clo") if req.get(k) is not None}
+    for i, h in enumerate(horizons):
+        part = bundle["models"][h] if bundle else {}
+        ahead = {z: (now[z]["temperature"], now[z]["humidity"]) for z in zone_ids}
+        if method == "MODEL":
+            presence = pd.Series({(z, issue): by_zone[z]["forecast"][i]["presence_prob"] for z in zone_ids})
+            fr = comfort_forecast.for_model(bundle, frames, h, presence)
+            at = (fr.meta["issue"] == issue).to_numpy()
+            out = comfort_forecast.predict(part, fr, at)
+            ahead = {z: (float(t), float(r)) for z, t, r in zip(fr.meta["zone"][at], out["temperature"], out["humidity"])}
+            X = fr.X[at].reindex(columns=part["columns"])
+            for z, empty in zip(fr.meta["zone"][at], X.isna().to_numpy()):
+                for column in X.columns[empty]:
+                    g = gaps[z].setdefault(column, {"horizons": set(), "treatments": set()})
+                    g["horizons"].add(h)
+                    g["treatments"].add(algorithms.missing_treatment(part["temperature"]))
+        items = [{"ref": z, "air_temperature_degc": ahead[z][0], "relative_humidity_pct": None if np.isnan(ahead[z][1]) else ahead[z][1],
+                  "outdoor_temperature_degc": None if np.isnan(now[z]["outdoor"]) else now[z]["outdoor"], **given} for z in zone_ids]
+        comfortable = comfort_range.comfortable_temperatures(comfort.fill_defaults(items), standard)
+        for z, r, low, high in zip(zone_ids, comfort.evaluate(items, standard, available, dataset_id), *comfortable):
+            o = by_zone[z]["forecast"][i]
+            t, rh = ahead[z]
+            limits = constraints.for_prediction(z, o["count"], o["presence_prob"], f"predicted for {o['target_time']}")
+            people, why = comfort_range.expected_dissatisfied(o["count"], o["presence_prob"], r["ppd"])
+            if not np.isnan(now[z]["outdoor"]):
+                r["assumptions"].append({"field": "outdoor_temperature", "value": round(now[z]["outdoor"], 2), "unit": "degC",
+                                         "reason": "value at the issue time used for the target time; no weather forecast is used"})
+            errors = part["errors"][method] if part else {}
+            t_low, t_high = errors.get("temperature", (np.nan, np.nan))
+            rh_low, rh_high = errors.get("humidity", (np.nan, np.nan))
+            points[z].append({
+                **o, "forecast_method": method, "air_temperature_degc": round(t, 2),
+                "air_temperature_lower_degc": _number(t + t_low), "air_temperature_upper_degc": _number(t + t_high),
+                "relative_humidity_pct": _number(rh), "relative_humidity_lower_pct": _number(np.clip(rh + rh_low, 0, 100)),
+                "relative_humidity_upper_pct": _number(np.clip(rh + rh_high, 0, 100)),
+                **{k: r[k] for k in ("pmv", "ppd", "comfort_class", "comfort_score", "within_limits")}, "limits": limits,
+                "allowed_range": comfort_range.temperature_range(limits, t, (float(low), float(high))),
+                "expected_dissatisfied": people, "expected_dissatisfied_reason": why, "assumptions": r["assumptions"]})
+    _store_predictions(stored)
+    return {"data_through": occupancy["data_through"], "occupancy_provenance": occupancy["provenance"], "comfort_provenance": _provenance(row),
+            "forecasts": [{"zone_id": z, "forecast": points[z], "assumptions": by_zone[z]["assumptions"] + _missing_comfort_inputs(gaps[z]),
+                           "current": {"occupancy": by_zone[z]["current"], "air_temperature_degc": round(now[z]["temperature"], 2),
+                                       "relative_humidity_pct": _number(now[z]["humidity"]), "outdoor_temperature_degc": _number(now[z]["outdoor"])}}
+                          for z in zone_ids]}
+
+
+def _number(v: float) -> float | None:
+    return None if np.isnan(v) else round(float(v), 2)
+
+
+def _missing_comfort_inputs(gaps: dict[str, dict[str, set]]) -> list[dict[str, Any]]:
+    """One entry per input of the comfort-forecast model with a missing value."""
+    fields: dict[str, dict[str, set]] = {}
+    for column, g in gaps.items():
+        e = fields.setdefault(comfort_forecast.input_name(column), {"horizons": set(), "treatments": set()})
+        e["horizons"] |= g["horizons"]
+        e["treatments"] |= g["treatments"]
+    return [{"field": f"comfort_forecast.{name}", "value": None, "unit": None,
+             "reason": f"no value for part of this input; affects horizons {', '.join(map(str, sorted(e['horizons'])))} min; "
+                       + " or ".join(sorted(e["treatments"]))} for name, e in sorted(fields.items())]
 
 
 def evaluate_comfort(req: dict[str, Any]) -> dict[str, Any]:

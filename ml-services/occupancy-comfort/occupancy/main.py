@@ -40,6 +40,13 @@ def _object(body: Any) -> dict[str, Any]:
 
 @app.post("/v1/occupancy/predict", tags=["occupancy"], dependencies=[OCCUPANCY])
 def predict_occupancy(body: Any = Body(...)):
+    body, issue, errors = _forecast_request(body)
+    validation.raise_if(errors)
+    return predict.predict_occupancy({**body, "issue_time": issue})
+
+
+def _forecast_request(body: Any) -> tuple[dict[str, Any], Any, validation.Errors]:
+    """The fields that occupancy and comfort forecasts share, and the errors found in them."""
     body = _object(body)
     errors: validation.Errors = []
     if not isinstance(body.get("building_id"), str) or not body["building_id"]:
@@ -47,8 +54,20 @@ def predict_occupancy(body: Any = Body(...)):
     validation.str_list(body.get("zone_ids"), "zone_ids", errors, max_items=200)
     issue = validation.utc_time(body.get("issue_time"), "issue_time", errors)
     validation.int_list(body.get("horizons_min"), "horizons_min", HORIZONS, errors)
+    return body, issue, errors
+
+
+@app.post("/v1/comfort/forecast", tags=["comfort"], dependencies=[COMFORT])
+def forecast_comfort(body: Any = Body(...)):
+    body, issue, errors = _forecast_request(body)
+    standard = body.get("standard")
+    if standard is not None and (not isinstance(standard, str) or standard not in comfort.STANDARDS):
+        errors.append({"field": "standard", "message": f"one of {list(comfort.STANDARDS)}"})
+    for key in ("air_velocity_mps", "metabolic_rate_met", "clothing_clo"):
+        low, high, _ = ITEM_NUMBERS[key]
+        validation.number(body.get(key), key, errors, low=low, high=high, nullable=True)
     validation.raise_if(errors)
-    return predict.predict_occupancy({**body, "issue_time": issue})
+    return predict.forecast_comfort({**body, "issue_time": issue})
 
 
 @app.post("/v1/comfort/evaluate", tags=["comfort"], dependencies=[COMFORT])
