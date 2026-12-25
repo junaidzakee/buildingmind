@@ -185,7 +185,7 @@ So the database applied relative air speed but not the dynamic clothing correcti
 1. **ROBOD is small and short:** 13 training days, rooms 1–3 have only 5 validation days, and the test weeks are the semester break. There are no Singapore public holidays in the calendar; Deepavali, 2021-11-04, is in the validation data.
 2. **The active count model does not beat persistence on MAE** on ROBOD test. Phase 2 found one that does on validation, except at 15 and 30 min; it is not active and not scored on test (section 9). Static count intervals over-cover (92–96%) and are wide.
 3. **SolAce occupancy changed between years.** Presence probabilities are not recalibrated (tried in Phase 2, no gain on validation); F1 at 0.5 is below persistence at 60 min and day-ahead.
-4. **Defaults drive PMV when inputs are missing,** especially met, clothing and air speed. Most building data lack them, so served PMV relies on those defaults.
+4. **Defaults drive PMV when inputs are missing,** especially met, clothing and air speed. Most building data lack them, so served PMV relies on those defaults. Section 10 measures how much.
 5. **The adaptive model uses the outdoor temperature as the running mean** and applies only to spaces without mechanical cooling.
 6. **The comfort class is the PMV class.** The learned class did not meet the activation rule.
 7. **Current presence can be gap-filled.** On SolAce, "current" presence may be a gap-filled value (quality 1) but is labelled MEASURED_PRESENCE. Targets use measured values only.
@@ -510,3 +510,79 @@ It is worse at every horizon, so the service has no recalibration code. The prob
 - LSTM and GRU, holidays, temperature, and recalibration: no gain, as above.
 - Poisson counts: better than `mean` for XGBoost only, and never better on the mean than the same algorithm's median methods.
 - Any count model at 15 and 30 min: at best level with persistence.
+
+## 10. Sensitivity of comfort to assumed inputs
+
+No building dataset here measures air speed, clothing or activity, and SolAce has no humidity sensor. The service fills them with defaults: 0.1 m/s, clothing from the outdoor temperature, 1.2 met, 50% humidity. This section varies one of them at a time on measured temperatures, in occupied training and validation steps (ISO 7730). The service's defaults are unchanged.
+
+**The answer depends more on these assumptions than on any model in this document.** With the defaults, ROBOD looks too warm 76% of the time and SolAce too cool 75% of the time.
+
+### ROBOD (5,882 occupied steps, mean 27.4 °C, measured humidity)
+
+| Assumption | Mean PMV | PMV > +0.5 | PMV < −0.5 | Within ±0.5 |
+| --- | --- | --- | --- | --- |
+| **Defaults** (0.1 m/s, outdoor model, 1.2 met) | +0.64 | 76.4% | 1.7% | 21.9% |
+| Air speed 0.2 m/s | +0.45 | 51.0% | 3.4% | 45.6% |
+| Air speed 0.3 m/s | +0.31 | 31.6% | 6.0% | 62.4% |
+| Air speed 0.6 m/s | +0.02 | 11.5% | 10.3% | 78.2% |
+| Clothing 0.5 clo | +0.74 | 82.7% | 1.0% | 16.3% |
+| Clothing 0.6 clo | +0.98 | 91.9% | 0.3% | 7.7% |
+| Clothing 0.7 clo | +1.11 | 94.5% | 0.2% | 5.3% |
+| Activity 1.1 met | +0.55 | 64.1% | 2.5% | 33.4% |
+| Activity 1.0 met | +0.47 | 54.0% | 4.0% | 42.0% |
+
+The outdoor-temperature model gives 0.46 clo on average.
+
+### SolAce (18,369 occupied steps, mean 22.3 °C, humidity assumed)
+
+| Assumption | Mean PMV | PMV > +0.5 | PMV < −0.5 | Within ±0.5 |
+| --- | --- | --- | --- | --- |
+| **Defaults** (0.1 m/s, outdoor model, 1.2 met, 50%) | −0.83 | 1.0% | 75.0% | 24.0% |
+| Air speed 0.2 m/s | −1.08 | 0.8% | 86.4% | 12.8% |
+| Air speed 0.3 m/s | −1.27 | 0.7% | 92.0% | 7.4% |
+| Air speed 0.6 m/s | −1.68 | 0.5% | 96.8% | 2.8% |
+| Clothing 0.5 clo | −1.16 | 0.8% | 90.2% | 9.0% |
+| Clothing 0.6 clo | −0.72 | 1.5% | 74.0% | 24.5% |
+| Clothing 0.7 clo | −0.50 | 2.5% | 55.0% | 42.6% |
+| Activity 1.1 met | −1.01 | 0.9% | 83.9% | 15.2% |
+| Activity 1.0 met | −1.23 | 0.7% | 90.7% | 8.5% |
+| Humidity 30% | −0.95 | 0.7% | 82.6% | 16.7% |
+| Humidity 40% | −0.89 | 0.9% | 78.9% | 20.2% |
+| Humidity 60% | −0.77 | 1.2% | 71.1% | 27.6% |
+
+Humidity matters least. The outdoor-temperature model gives 0.59 clo on average. SolAce looks too cool mainly in summer (88.8% of occupied steps, against 48.0% in winter), when that model assumes light clothing in rooms at about 22 °C.
+
+### Can ceiling-fan use be seen?
+
+Yes. The database keeps each source column as its own point, so ceiling-fan energy can be told apart from the air-handling and fan-coil fans, although all are of type `fan_power`. **`data.py` averages points of one type**, so the difference is lost in `load_zones`.
+
+Taking a fan as running when its energy is above the 95th percentile of empty steps, ceiling fans ran in 35% of occupied steps: 65% in room 1, 58% in room 2, 68% in room 3, 6% in room 4 and 40% in room 5. This shows use, not air speed: no measurement links the two.
+
+### What people in similar buildings said
+
+ASHRAE Database II, training and validation buildings only. PMV uses each record's own measured air speed, clothing and activity. The intervals resample whole buildings.
+
+- **Singapore alone is too small:** 236 complete votes from 2 air-conditioned buildings, 94% of them from one. No conclusion.
+- **Air-conditioned buildings in tropical climates** (climate names starting with "tropical" or "wet equatorial") are enough: 5,478 complete votes from 49 buildings.
+
+| Air temperature | Votes (buildings) | Mean vote | Mean PMV | PMV − vote (95% interval) | Median air speed |
+| --- | --- | --- | --- | --- | --- |
+| 20–24 °C | 2,579 (46) | −0.59 | −0.82 | −0.24 (−0.42 to −0.02) | 0.12 m/s |
+| 24–26 °C | 2,169 (47) | −0.03 | −0.10 | −0.07 (−0.33 to 0.15) | 0.12 m/s |
+| 26–29.5 °C (like ROBOD) | 782 (23) | +0.46 | +0.65 | +0.20 (−0.19 to 0.48) | 0.16 m/s |
+
+In rooms as warm as ROBOD's, 44% of votes were above +0.5, while PMV said 64%, and 75% if 0.1 m/s is assumed instead of the measured speed. So such rooms do feel warm to many people, but 0.1 m/s probably overstates it. The interval includes zero, so the size of the overstatement is not established.
+
+### Recommendation for Phase 4
+
+For the author and guide to decide. Only the inputs named differ from today's defaults.
+
+| Case | ROBOD | SolAce |
+| --- | --- | --- |
+| **Main** | Air speed 0.2 m/s | Today's defaults |
+| Alternative 1, people feel warmer | Air speed 0.1 m/s (today's default) | Clothing 0.7 clo |
+| Alternative 2, people feel cooler | Air speed 0.3 m/s | Activity 1.1 met |
+
+- **ROBOD:** 0.2 m/s is the rounded median measured in warm tropical rooms (0.16 m/s), and ceiling fans ran in a third of occupied steps. It gives a mean PMV of +0.45 with 51% above +0.5, close to the votes in similar rooms (+0.46 and 44%).
+- **SolAce:** nothing here supports another main value. It has no fan data, and no comparable votes were checked.
+- **A Phase 4 saving should be reported for all three cases.** A saving that appears in only one of them depends on an assumption, not on control.
