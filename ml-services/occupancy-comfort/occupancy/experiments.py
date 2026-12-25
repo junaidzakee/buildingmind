@@ -5,6 +5,8 @@
     python -m occupancy.experiments comfort [--algorithms ...]
     python -m occupancy.experiments backtest --building b-solace --chosen A:F --classical A:F --deep A:F
     python -m occupancy.experiments days --building b-robod --models MODEL_ID [MODEL_ID ...]
+    python -m occupancy.experiments comfort-forecast --building b-solace --occupancy-model ID [--register A:F]
+    python -m occupancy.experiments comfort-backtest --building b-solace --occupancy-model ID --chosen A:F
     python -m occupancy.experiments {occupancy|comfort} --final-test MODEL_ID
 
 `occupancy` trains every (algorithm, feature set, count method) combination on the train split and
@@ -23,7 +25,7 @@ import logging
 
 from bm_common import db, registry
 from bm_common.problems import ApiError
-from occupancy import FEATURE_SETS, HOLIDAY_SETS, HORIZONS, SERVICE, TEMPERATURE_SETS, backtest, comfort_model, scoring_guard, training
+from occupancy import FEATURE_SETS, HOLIDAY_SETS, HORIZONS, SERVICE, TEMPERATURE_SETS, backtest, comfort_experiments, comfort_forecast, comfort_model, scoring_guard, training
 from occupancy.algorithms import ALGORITHMS, COUNT_METHODS, count_methods
 
 log = logging.getLogger("bm.occupancy.experiments")
@@ -92,6 +94,13 @@ def run_days(args) -> None:
                  *(r[k] for k in ("horizon", "a", "b", "difference", "low", "high", "days")))
 
 
+def _comfort_candidate(text: str) -> tuple[str, str]:
+    algorithm, _, fset = text.partition(":")
+    if algorithm not in comfort_forecast.ALGORITHMS or fset not in comfort_forecast.FEATURE_SETS:
+        raise argparse.ArgumentTypeError(f"expected algorithm:FEATURE_SET, got {text}")
+    return algorithm, fset
+
+
 def final_test(kind: str, model_id: str) -> None:
     """Scores one registered model on test; refused when it already has test results."""
     with db.connect() as conn:
@@ -135,7 +144,24 @@ def main() -> None:
     b.add_argument("--new-feature-sets", nargs="+", choices=FEATURE_SETS,
                    default=[f for f in FEATURE_SETS if f in {*HOLIDAY_SETS, *TEMPERATURE_SETS}])
     d.add_argument("--models", nargs="+", required=True, metavar="MODEL_ID")
+    g, r = sub.add_parser("comfort-forecast"), sub.add_parser("comfort-backtest")
+    for p in (g, r):
+        p.add_argument("--building", required=True)
+        p.add_argument("--occupancy-model", required=p is r, metavar="MODEL_ID", help="whose presence forecasts are the predicted input")
+    r.add_argument("--chosen", type=_comfort_candidate, required=True, metavar="ALGORITHM:FEATURE_SET")
+    g.add_argument("--register", type=_comfort_candidate, metavar="ALGORITHM:FEATURE_SET",
+                   help="train and register this one model (READY) instead of running the grid")
     args = a.parse_args()
+    if args.cmd == "comfort-backtest":
+        return comfort_experiments.report_backtest(comfort_experiments.run_backtest(args.building, args.occupancy_model, args.chosen))
+    if args.cmd == "comfort-forecast":
+        if args.register is None:
+            return comfort_experiments.report_grid(comfort_experiments.grid(args.building, args.occupancy_model))
+        algorithm, fset = args.register
+        config = {"feature_set": fset} | ({"occupancy_model_id": args.occupancy_model} if fset == comfort_forecast.PREDICTED else {})
+        model = comfort_forecast.train({"building_id": args.building, "algorithm": algorithm, "config": config})
+        return log.info("registered %s: mean PMV error %.5f, persistence %.5f", model["model_id"],
+                        model["metrics"]["val_model_mean_pmv_mae"], model["metrics"]["val_persistence_mean_pmv_mae"])
     if args.cmd in ("backtest", "days"):
         return run_backtest(args) if args.cmd == "backtest" else run_days(args)
     if args.final_test is not None:
