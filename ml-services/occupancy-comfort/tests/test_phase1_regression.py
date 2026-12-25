@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from occupancy import comfort, predict, training
+from occupancy import comfort, predict
 
 GOLDEN = Path(__file__).parent / "golden" / "phase1_baseline.json"
 ISSUE = "2022-02-14T03:00:00Z"   # Monday 11:00 local, rooms in use
@@ -85,12 +85,6 @@ def snapshot(admin, model_id: str) -> dict:
         score = predict.zone_score(zone, pd.Timestamp("2022-02-14T00:00:00Z"), pd.Timestamp("2022-02-16T00:00:00Z"))
         out[f"score_{zone}"] = {k: score[k] for k in SCORE_FIELDS}
     return out
-
-
-@pytest.fixture(scope="session")
-def linear_with_sensors(session_env):
-    """Linear on purpose: a convex fit gives the same coefficients on every platform (CI is Linux)."""
-    return training.train({"building_id": "b-room", "algorithm": "linear", "config": {"feature_set": "WITH_SENSORS"}})
 
 
 def same(now, then, path=""):
