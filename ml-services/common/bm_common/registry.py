@@ -88,16 +88,22 @@ def list_models(conn: psycopg.Connection, module: str, building_id: str | None, 
     return [summary(r) for r in rows]
 
 
-def activate(conn: psycopg.Connection, module: str, model_id: Any, same_kind: str | None = None) -> dict[str, Any]:
+def activate(conn: psycopg.Connection, module: str, model_id: Any, same_kind: str | None = None,
+             per_kind: bool = False) -> dict[str, Any]:
     """Makes the model ACTIVE and demotes the module's other ACTIVE model for the same building.
     For building-less models (building_id NULL) the demotion is limited to models whose
-    metrics->>'kind' equals same_kind."""
+    metrics->>'kind' equals same_kind. With per_kind that limit also holds for a building's models: only
+    for a module whose database rule is one ACTIVE model per building and kind (V13)."""
     row = get(conn, module, model_id)
     if row["status"] not in ("READY", "ACTIVE"):
         raise ApiError("CONFLICT", f"Model '{model_id}' is {row['status']}; only READY models can be activated")
     if row["building_id"] is None:
         conn.execute("""UPDATE ml.model SET status = 'READY' WHERE module = %s AND building_id IS NULL
                          AND status = 'ACTIVE' AND metrics ->> 'kind' IS NOT DISTINCT FROM %s""", (module, same_kind))
+    elif per_kind:
+        conn.execute("""UPDATE ml.model SET status = 'READY' WHERE module = %s AND building_id = %s
+                         AND status = 'ACTIVE' AND metrics ->> 'kind' IS NOT DISTINCT FROM %s""",
+                     (module, row["building_id"], same_kind))
     else:
         conn.execute("UPDATE ml.model SET status = 'READY' WHERE module = %s AND building_id = %s AND status = 'ACTIVE'",
                      (module, row["building_id"]))

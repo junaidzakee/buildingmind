@@ -16,7 +16,7 @@ from bm_common.jobs import enqueue
 from bm_common.problems import ApiError
 from bm_common.service import create_app
 from occupancy import CONTRACT_VERSION, EVALUATE_JOB, HORIZONS, SERVICE, TRAIN_JOB, VERSION
-from occupancy import comfort, predict, training
+from occupancy import comfort, predict, scoring_guard, training
 
 app = create_app(SERVICE, VERSION, CONTRACT_VERSION, required_capabilities=["zone_air_temperature"],
                  optional_capabilities=["occupancy_measured", "occupancy_presence", "indoor_humidity", "co2",
@@ -40,6 +40,13 @@ def _object(body: Any) -> dict[str, Any]:
 
 @app.post("/v1/occupancy/predict", tags=["occupancy"], dependencies=[OCCUPANCY])
 def predict_occupancy(body: Any = Body(...)):
+    body, issue, errors = _forecast_request(body)
+    validation.raise_if(errors)
+    return predict.predict_occupancy({**body, "issue_time": issue})
+
+
+def _forecast_request(body: Any) -> tuple[dict[str, Any], Any, validation.Errors]:
+    """The fields that occupancy and comfort forecasts share, and the errors found in them."""
     body = _object(body)
     errors: validation.Errors = []
     if not isinstance(body.get("building_id"), str) or not body["building_id"]:
@@ -47,8 +54,20 @@ def predict_occupancy(body: Any = Body(...)):
     validation.str_list(body.get("zone_ids"), "zone_ids", errors, max_items=200)
     issue = validation.utc_time(body.get("issue_time"), "issue_time", errors)
     validation.int_list(body.get("horizons_min"), "horizons_min", HORIZONS, errors)
+    return body, issue, errors
+
+
+@app.post("/v1/comfort/forecast", tags=["comfort"], dependencies=[COMFORT])
+def forecast_comfort(body: Any = Body(...)):
+    body, issue, errors = _forecast_request(body)
+    standard = body.get("standard")
+    if standard is not None and (not isinstance(standard, str) or standard not in comfort.STANDARDS):
+        errors.append({"field": "standard", "message": f"one of {list(comfort.STANDARDS)}"})
+    for key in ("air_velocity_mps", "metabolic_rate_met", "clothing_clo"):
+        low, high, _ = ITEM_NUMBERS[key]
+        validation.number(body.get(key), key, errors, low=low, high=high, nullable=True)
     validation.raise_if(errors)
-    return predict.predict_occupancy({**body, "issue_time": issue})
+    return predict.forecast_comfort({**body, "issue_time": issue})
 
 
 @app.post("/v1/comfort/evaluate", tags=["comfort"], dependencies=[COMFORT])
@@ -123,17 +142,18 @@ def train_model(body: Any = Body(...)):
 def activate(model_id: str):
     with db.connect() as conn:
         row = registry.get(conn, SERVICE, model_id)
-        return registry.activate(conn, SERVICE, model_id, same_kind=(row["metrics"] or {}).get("kind"))
+        return registry.activate(conn, SERVICE, model_id, same_kind=(row["metrics"] or {}).get("kind"), per_kind=True)
 
 
 @app.post("/v1/evaluate", tags=["models"], status_code=202, dependencies=[TRAIN])
 def evaluate(body: Any = Body(...)):
     body = _object(body)
-    ids, split = body.get("model_ids"), body.get("split", "test")
-    training.check_evaluate(ids, split)
+    ids, split = body.get("model_ids"), body.get("split", scoring_guard.DEFAULT_SPLIT)
+    name = training.check_evaluate(ids, split)
     with db.connect() as conn:
         for model_id in ids:
             registry.get(conn, SERVICE, model_id)
+        scoring_guard.check(conn, ids, name)
         job_id = enqueue(conn, EVALUATE_JOB, {"model_ids": ids, "split": split}, SERVICE)
     return JSONResponse({"job_id": job_id, "status": "QUEUED"}, status_code=202, headers={"Location": f"/v1/jobs/{job_id}"})
 

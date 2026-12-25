@@ -209,6 +209,54 @@ Counts are returned only when the dataset has `occupancy_measured`; otherwise on
 
 **Feature sets** (`config.feature_set` in training): `CALENDAR_LAGS` (default), `WITH_SENSORS`, `CALENDAR_HOLIDAYS` (public holidays and, with a full year of training data, the season), `WITH_TEMPERATURE` (indoor and outdoor temperature up to the issue time) and `CALENDAR_HOLIDAYS_TEMPERATURE`. No weather forecast is used. A set that would add nothing for the building is refused with `422 CAPABILITY_MISSING`.
 
+**Evaluation.** `POST /v1/evaluate` scores on validation when `split` is absent. A model is scored on `test` once; a second request is refused with `409 CONFLICT`.
+
+### `POST /v1/comfort/forecast`
+
+Future comfort per zone at 15, 30, 60 and 1440 minutes. Permission `comfort:evaluate`. The request is that of `occupancy/predict`, plus optional `standard`, `air_velocity_mps`, `metabolic_rate_met` and `clothing_clo`. One entry of `forecasts[].forecast[]` (without `limits` and `assumptions`; the full example is in the contract file):
+
+```json
+{
+  "horizon_min": 60,
+  "lead_time_min": 45,
+  "target_time": "2021-09-29T05:00:00Z",
+  "presence_prob": 0.9665,
+  "count": 12.49,
+  "count_lower": 9.3,
+  "count_upper": 14.76,
+  "count_method": "MODEL",
+  "forecast_method": "MODEL",
+  "air_temperature_degc": 25.55,
+  "air_temperature_lower_degc": 25.22,
+  "air_temperature_upper_degc": 25.89,
+  "relative_humidity_pct": 80.35,
+  "relative_humidity_lower_pct": 78.13,
+  "relative_humidity_upper_pct": 82.55,
+  "pmv": 0.013,
+  "ppd": 5.0,
+  "comfort_class": "ACCEPTABLE",
+  "comfort_score": 0.9958,
+  "within_limits": true,
+  "allowed_range": {
+    "t_min_degc": 24.15,
+    "t_max_degc": 26.86,
+    "position": "INSIDE",
+    "room_to_raise_k": 1.31,
+    "room_to_lower_k": 1.4,
+    "reason": "lower end from the comfort limit, upper end from the comfort limit"
+  },
+  "expected_dissatisfied": 0.62,
+  "expected_dissatisfied_reason": null
+}
+```
+
+- **A forecast is not a what-if.** It assumes the building goes on being operated as before. It must not be used to say what happens if a setpoint changes; that is S4's task.
+- **`allowed_range`** holds the temperatures where PMV stays within ±0.5 and the zone's band is respected. It follows from the comfort formula. It does not say how the building will respond, or how much energy is saved. When the two do not overlap, its values are null and `reason` says why.
+- **`room_to_raise_k` and `room_to_lower_k`** are both given. S2 does not decide which applies.
+- **Occupancy** values equal those of `occupancy/predict` for the same request. A likely occupied zone (`presence_prob` ≥ 0.5) keeps the occupied limits even if its predicted count is 0; `expected_dissatisfied` is then null, with the reason.
+- **`forecast_method`** is `PERSISTENCE` (temperature and humidity stay as they are) without an active comfort-forecast model, or when the model did not beat persistence on validation. Without an active model the error range is null.
+- **All zones or none:** `409 MODEL_NOT_READY` without an active occupancy model; `422 CAPABILITY_MISSING` when a zone has no temperature at `issue_time`.
+
 ### `POST /v1/comfort/evaluate`
 
 Pure calculation plus learned comfort class. Accepts many zone conditions in one call (S4 sends whole trajectories).
@@ -253,7 +301,7 @@ Pure calculation plus learned comfort class. Accepts many zone conditions in one
       ]
     }
   ],
-  "provenance": { "module": "occupancy-comfort", "contract_version": "1.2.0" }
+  "provenance": { "module": "occupancy-comfort", "contract_version": "1.3.0" }
 }
 ```
 `comfort_class`: `COLD` · `COOL` · `ACCEPTABLE` · `WARM` · `HOT`.

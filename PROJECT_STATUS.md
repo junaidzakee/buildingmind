@@ -73,6 +73,15 @@ Last updated: 2026-12-25
   - Counts (ROBOD): a linear two-stage median model beats persistence on mean validation MAE (0.804 against 0.897 people; weak evidence, 23 days), but not at 15 and 30 min.
   - READY, waiting for a decision: ROBOD `050545f5`, SolAce `701dc31e`.
   - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 180, anomaly-detection 69, digital-twin 2556 (3 skipped), contracts 0 failures.
+- **S2 phase 3 — thermal comfort** (branch `feat/s2-phase3-comfort`, not merged; service 0.4.0, contract 1.3.0, additions only). All results are on validation data (research doc sections 10 and 11). **Nothing scored on test, nothing activated**; stored models, `comfort/evaluate`, `comfort/constraints` and the zone score give the same values as before.
+  - `POST /v1/comfort/forecast`: per zone and horizon, predicted occupancy, temperature and humidity with an error range, PMV and PPD, the limits, the allowed temperature range, the room to raise and to lower, and the people affected. Without an active comfort-forecast model it serves "conditions stay the same", labelled `PERSISTENCE`. It is a forecast, not a what-if.
+  - The forecast beats persistence on mean PMV error on both buildings (SolAce 0.0934 against 0.1097; ROBOD 0.0547 against 0.0600, weak evidence, and not at one day). In the SolAce backtest it is significant up to 60 min, not at one day. HVAC state helps slightly on SolAce (about 2%); occupancy as an input does not help.
+  - PMV depends more on assumed air speed, clothing and activity than on any model (section 10, with a proposed main case for Phase 4).
+  - Fixed: a zone that is likely occupied but has a predicted count of 0 no longer gets the empty-zone limits. A model can be scored on test only once, through every route; `/v1/evaluate` now scores on validation unless test is asked for.
+  - Migration `V13`: one active S2 model per building **and kind**, so an occupancy and a comfort-forecast model can both be active. Other modules keep one per building.
+  - READY, waiting for a decision: ROBOD `33af2550`, SolAce `bbaea95e`.
+  - To deploy: apply V13 and rebuild S2 and the ML worker together.
+  - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 263, anomaly-detection 69, digital-twin 2556 (3 skipped), backend 28, contracts 0 failures.
 
 - **Build step 4c — S3 anomaly and waste detection** (PR #3, merged into `main` on 2026-12-09 as `8ecc31b`); method and all numbers in [`docs/research/S3_ANOMALY_DETECTION.md`](docs/research/S3_ANOMALY_DETECTION.md):
   - `ml-services/anomaly-detection`: five detectors (statistical threshold, Isolation Forest, One-Class SVM, PyTorch autoencoder and LSTM autoencoder), each with context-aware or energy-only features; context baseline (expected load from weather, time, occupancy or schedule; HVAC state deliberately excluded); waste, HVAC and sensor rules (empty-room load, simultaneous heating and cooling, setpoint unmet with a saturated valve, season mismatch, implausible and frozen readings); events with type, severity, waste estimate and explanation; storage without duplicates, outbox event, status workflow; all contract endpoints, train/evaluate/detect jobs, Docker image (CPU PyTorch) and compose services; optional S1 expected consumption with stated fallback. S1 and S2 unchanged.
@@ -170,7 +179,9 @@ Read-only review using training and validation data only. No model, result, migr
 - ROBOD is small (13 training days) and its test weeks are the semester break; Singapore's 2021 holidays are in `data/raw/calendar/` but not loaded into the local database.
 - The active count model does not beat persistence on MAE; the phase 2 one does on validation, except at 15 and 30 min. Static count intervals over-cover (92–96%) and are wide.
 - SolAce presence probabilities are not recalibrated for the busier test year (tried in phase 2, no gain on validation); the validation-selected model is not the best on test day-ahead; F1 at 0.5 is below persistence at 60 min and day-ahead.
-- PMV relies on defaults for met, clothing and air speed where data lack them; adaptive model uses outdoor temperature as running mean.
+- PMV relies on defaults for met, clothing and air speed where data lack them, and these decide whether ROBOD looks too warm (76% of occupied steps at 0.1 m/s, 32% at 0.3 m/s); adaptive model uses outdoor temperature as running mean.
+- The comfort forecast knows no future weather and says nothing about setpoint changes (S4's task). SolAce has no humidity sensor, so 50% is assumed. ROBOD evidence is weak (23 validation days).
+- Comfort-forecast models are trained by CLI only, and a model that uses predicted occupancy cannot be scored through `/v1/evaluate`. Neither chosen model does.
 - SolAce "current" presence can be a gap-filled value; comfort-class model is trained by CLI only (TrainRequest requires a building).
 
 ### S1 limitations still open

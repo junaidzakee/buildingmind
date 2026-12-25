@@ -23,7 +23,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from psycopg.types.json import Jsonb
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -33,7 +32,7 @@ from xgboost import XGBClassifier
 
 from bm_common import db, registry
 from bm_common.problems import ApiError
-from occupancy import SERVICE, comfort
+from occupancy import SERVICE, comfort, scoring_guard
 
 DATASET = "ashrae-db2"
 KIND = "comfort_class"
@@ -167,15 +166,15 @@ def train(algorithm: str, job_id: str | None = None) -> dict[str, Any]:
     return registry.summary(row)
 
 
-def evaluate(model_id: str, split: str = "test") -> dict[str, Any]:
+def evaluate(model_id: str, split: str = scoring_guard.DEFAULT_SPLIT) -> dict[str, Any]:
     with db.connect() as conn:
+        scoring_guard.check(conn, [model_id], split)
         row = registry.get(conn, SERVICE, model_id)
         bundle = registry.load(row)
         df = load_survey(conn, (split,))
     out = _score(bundle["model"], df, split)
     with db.connect() as conn:
-        conn.execute("UPDATE ml.model SET metrics = metrics || %s WHERE id = %s",
-                     (Jsonb({k: (None if v != v else v) for k, v in out.items()}), model_id))
+        scoring_guard.store(conn, model_id, split, {k: (None if v != v else v) for k, v in out.items()})
     return out
 
 

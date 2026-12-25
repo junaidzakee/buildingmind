@@ -128,6 +128,11 @@ def _regressor(algorithm: str, objective: str, X: pd.DataFrame, y: np.ndarray, i
     return XGBRegressor(n_estimators=trees, **params).fit(X, y, verbose=False), {"count_n_estimators": trees}
 
 
+def fit_change(algorithm: str, X: pd.DataFrame, y: np.ndarray, issue: pd.Series, h: int, seed: int = 42) -> Any:
+    """A regressor of a change (squared error) with the service's default settings."""
+    return _regressor(algorithm, "mean", X, y, issue, h, {}, seed)[0]
+
+
 def count_methods(algorithm: str) -> tuple[str, ...]:
     """The count methods an algorithm supports, its default first."""
     return ("median_change",) if algorithm in deep.KINDS else COUNT_METHODS

@@ -1,12 +1,15 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S2 Occupancy and Comfort
-  version: 1.2.0
+  version: 1.3.0
   description: |
     Zone occupancy prediction, PMV/PPD comfort evaluation, comfort scores and
     occupancy-dependent comfort constraints. Consumers: backend, agentic-ai
     (Occupancy Agent), digital-twin, optimization.
     See docs/architecture/API_CONTRACTS.md section 5.
+
+    POST /v1/evaluate scores on validation when no split is given. A model is scored on test
+    once; a second request is refused with 409 CONFLICT.
 servers:
   - url: http://occupancy-comfort:8102
 security:
@@ -79,8 +82,119 @@ paths:
                           - { horizon_min: 30, lead_time_min: 15, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, count_method: MODEL, presence_prob: 0.93 }
                         assumptions:
                           - { field: occupancy_yesterday, value: null, unit: null, reason: 'no value one day before the target time; affects horizons 30 min; filled with the training median' }
-                    provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.2.0 }
+                    provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.3.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+
+  /v1/comfort/forecast:
+    post:
+      operationId: forecastComfort
+      tags: [comfort]
+      summary: Future comfort per zone, with the allowed temperature range
+      description: |
+        For each zone and horizon: predicted occupancy, predicted temperature and humidity, the PMV that follows from them, the zone's limits, the temperatures that keep people comfortable, and the room to move in both directions.
+
+        A forecast is not a what-if. It assumes the building goes on being operated as in the past, and must not be used to say what happens if a setpoint changes. The allowed range follows from the comfort formula. It does not say how the building will respond to a setpoint change, or how much energy is saved. Both are the digital twin's task.
+
+        Occupancy values are those of /v1/occupancy/predict for the same request; issue_time and horizon_min have the same meaning there. PMV never depends on occupancy. Occupancy sets the limits and the number of people affected; it is a model input only where the served model was trained with it.
+
+        forecast_method is PERSISTENCE (temperature and humidity stay as they are) when the building has no active comfort-forecast model, or when its model did not beat persistence on validation.
+
+        All zones or none: 409 MODEL_NOT_READY without an active occupancy model, 422 CAPABILITY_MISSING when a zone has no temperature at the issue time.
+      security: [ { serviceAuth: [comfort:evaluate] } ]
+      parameters:
+        - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ComfortForecastRequest' }
+            examples:
+              robod:
+                value: { building_id: b-robod, zone_ids: [z-robod-room1], issue_time: '2021-09-29T04:00:00Z', horizons_min: [60] }
+      responses:
+        '200':
+          description: Comfort forecasts, one entry per requested zone in the same order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ComfortForecastResponse' }
+              examples:
+                robod:
+                  summary: A real answer for a ROBOD classroom in its validation period
+                  value:
+                    data_through: "2021-09-29T04:15:00Z"
+                    forecasts:
+                      - zone_id: "z-robod-room1"
+                        current:
+                          occupancy: {"count": 19.0, "presence": true, "source": "MEASURED_COUNT"}
+                          air_temperature_degc: 25.37
+                          relative_humidity_pct: 77.82
+                          outdoor_temperature_degc: 30.43
+                        forecast:
+                          - horizon_min: 60
+                            lead_time_min: 45
+                            target_time: "2021-09-29T05:00:00Z"
+                            presence_prob: 0.9665
+                            count: 12.49
+                            count_lower: 9.3
+                            count_upper: 14.76
+                            count_method: "MODEL"
+                            forecast_method: "MODEL"
+                            air_temperature_degc: 25.55
+                            air_temperature_lower_degc: 25.22
+                            air_temperature_upper_degc: 25.89
+                            relative_humidity_pct: 80.35
+                            relative_humidity_lower_pct: 78.13
+                            relative_humidity_upper_pct: 82.55
+                            pmv: 0.013
+                            ppd: 5.0
+                            comfort_class: "ACCEPTABLE"
+                            comfort_score: 0.9958
+                            within_limits: true
+                            limits:
+                              zone_id: "z-robod-room1"
+                              pmv_min: -0.5
+                              pmv_max: 0.5
+                              t_min_degc: 19.0
+                              t_max_degc: 27.0
+                              hard_t_min_degc: 18.0
+                              hard_t_max_degc: 28.0
+                              strictness: "OCCUPIED_LOW"
+                              basis: "occupancy_count=12.49 < 20 (predicted for 2021-09-29T05:00:00Z)"
+                            allowed_range:
+                              t_min_degc: 24.15
+                              t_max_degc: 26.86
+                              position: "INSIDE"
+                              room_to_raise_k: 1.31
+                              room_to_lower_k: 1.4
+                              reason: "lower end from the comfort limit, upper end from the comfort limit"
+                            expected_dissatisfied: 0.62
+                            expected_dissatisfied_reason: null
+                            assumptions:
+                              - {"field": "mean_radiant_temperature", "value": 25.55, "unit": "degC", "reason": "set equal to air temperature"}
+                              - {"field": "air_velocity", "value": 0.1, "unit": "m/s", "reason": "not provided; dataset robod has no air_velocity"}
+                              - {"field": "metabolic_rate", "value": 1.2, "unit": "met", "reason": "not provided; seated office work assumed"}
+                              - {"field": "clothing", "value": 0.46, "unit": "clo", "reason": "not provided; Schiavon and Lee (2013) model from outdoor temperature"}
+                              - {"field": "outdoor_temperature", "value": 30.43, "unit": "degC", "reason": "value at the issue time used for the target time; no weather forecast is used"}
+                        assumptions:
+                          - {"field": "comfort_forecast.cooling_valve_position", "value": null, "unit": null, "reason": "no value for part of this input; affects horizons 60 min; filled with the training median"}
+                          - {"field": "comfort_forecast.fan_power_1", "value": null, "unit": null, "reason": "no value for part of this input; affects horizons 60 min; filled with the training median"}
+                          - {"field": "comfort_forecast.supply_air_temperature_1", "value": null, "unit": null, "reason": "no value for part of this input; affects horizons 60 min; filled with the training median"}
+                    occupancy_provenance:
+                      module: "occupancy-comfort"
+                      contract_version: "1.3.0"
+                      model_id: "3d777237-297f-4dd8-87f4-9d62241c67fb"
+                      model_version: "random_forest-20261206183116"
+                      dataset_id: "robod"
+                    comfort_provenance:
+                      module: "occupancy-comfort"
+                      contract_version: "1.3.0"
+                      model_id: "33af2550-5236-4b39-bf2d-cde61f86d499"
+                      model_version: "random_forest-20261225192002-79ffb7c2"
+                      dataset_id: "robod"
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
         '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
         '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
 
@@ -139,7 +253,7 @@ paths:
                           - { field: air_velocity, value: 0.1, unit: m/s, reason: not provided; dataset nest-solace-prepared has no air_velocity }
                           - { field: metabolic_rate, value: 1.2, unit: met, reason: not provided; seated office work assumed }
                           - { field: clothing, value: 0.46, unit: clo, reason: not provided; Schiavon and Lee (2013) model from outdoor temperature }
-                    provenance: { module: occupancy-comfort, contract_version: 1.2.0 }
+                    provenance: { module: occupancy-comfort, contract_version: 1.3.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
 
   /v1/comfort/constraints:
@@ -147,7 +261,11 @@ paths:
       operationId: getComfortConstraints
       tags: [comfort]
       summary: Occupancy-dependent comfort limits for a zone
-      description: PMV target band plus temperature band; the hard band is the safety limit used by the guard.
+      description: >
+        PMV target band plus temperature band; the hard band is the safety limit used by the guard.
+        Without occupancy_count, the measured value at the requested time is used, else the last
+        forecast for it. A forecast zone counts as occupied if either its presence probability is at
+        least 0.5 or its count is above 0; basis says so when the two disagree.
       security: [ { serviceAuth: [comfort:evaluate] } ]
       parameters:
         - name: zone_id
@@ -369,6 +487,133 @@ components:
         hard_t_max_degc: { type: number }
         strictness: { type: string, enum: [UNOCCUPIED, OCCUPIED_LOW, OCCUPIED_HIGH] }
         basis: { type: string }
+
+    TemperatureRange:
+      type: object
+      required: [t_min_degc, t_max_degc, position, room_to_raise_k, room_to_lower_k, reason]
+      description: |
+        The air temperatures that keep people comfortable in one zone at one time: PMV stays within plus or minus 0.5 and the temperature band of the zone's limits is respected. An unoccupied zone gets its setback band. Unknown occupancy is treated as occupied.
+
+        This range follows from the comfort formula. It does not say how the building will respond to a setpoint change, or how much energy is saved. That is the digital twin's task.
+      properties:
+        t_min_degc: { type: [number, 'null'], description: Null when no temperature satisfies both conditions. }
+        t_max_degc: { type: [number, 'null'] }
+        position:
+          type: [string, 'null']
+          enum: [BELOW, INSIDE, ABOVE, null]
+          description: Where the given temperature lies relative to the range. Null without a range.
+        room_to_raise_k:
+          type: [number, 'null']
+          minimum: 0
+          description: How far the temperature may rise and end inside the range. 0 at or above its upper end. Null without a range.
+        room_to_lower_k:
+          type: [number, 'null']
+          minimum: 0
+          description: How far the temperature may fall and end inside the range. 0 at or below its lower end. Both directions are given; the caller decides which applies.
+        reason: { type: string, description: What sets each end, or why there is no range. }
+
+    ComfortForecastRequest:
+      type: object
+      required: [building_id, zone_ids, issue_time, horizons_min]
+      properties:
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        zone_ids:
+          type: array
+          minItems: 1
+          items: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        issue_time:
+          $ref: 'common.v1.yaml#/components/schemas/Timestamp'
+          description: As in OccupancyRequest, the start of the newest 15-minute step to use.
+        horizons_min:
+          type: array
+          minItems: 1
+          items: { type: integer, enum: [15, 30, 60, 1440] }
+        standard:
+          type: string
+          enum: [ISO7730_PMV, ASHRAE55_PMV, ADAPTIVE_EN16798]
+          default: ISO7730_PMV
+        air_velocity_mps: { type: [number, 'null'], minimum: 0, maximum: 5, description: Used for every zone. Absent means the default of /v1/comfort/evaluate, also for the next two. }
+        metabolic_rate_met: { type: [number, 'null'], minimum: 0.1, maximum: 10 }
+        clothing_clo: { type: [number, 'null'], minimum: 0, maximum: 4 }
+
+    ComfortForecastPoint:
+      type: object
+      required: [horizon_min, lead_time_min, target_time, presence_prob, count, count_method, forecast_method, air_temperature_degc,
+                 relative_humidity_pct, pmv, ppd, comfort_class, comfort_score, within_limits, limits, allowed_range, expected_dissatisfied, assumptions]
+      properties:
+        horizon_min: { type: integer }
+        lead_time_min: { type: integer, minimum: 0, description: Minutes from data_through to the start of the target step. }
+        target_time: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        presence_prob: { type: number, minimum: 0, maximum: 1 }
+        count: { type: [number, 'null'], minimum: 0 }
+        count_lower: { type: [number, 'null'], minimum: 0 }
+        count_upper: { type: [number, 'null'], minimum: 0 }
+        count_method: { type: [string, 'null'], enum: [MODEL, PERSISTENCE, null] }
+        forecast_method:
+          type: string
+          enum: [MODEL, PERSISTENCE]
+          description: How temperature and humidity were made. PERSISTENCE means they stay as they are.
+        air_temperature_degc: { type: number }
+        air_temperature_lower_degc: { type: [number, 'null'], description: "The error range holds 90% of the method's validation errors, also for humidity. Null when no comfort-forecast model is active, because no errors are then on record." }
+        air_temperature_upper_degc: { type: [number, 'null'] }
+        relative_humidity_pct: { type: [number, 'null'], minimum: 0, maximum: 100, description: Null where humidity is not measured. PMV then uses the default named in assumptions. }
+        relative_humidity_lower_pct: { type: [number, 'null'], minimum: 0, maximum: 100 }
+        relative_humidity_upper_pct: { type: [number, 'null'], minimum: 0, maximum: 100 }
+        pmv: { type: number }
+        ppd: { type: number, minimum: 0, maximum: 100 }
+        comfort_class: { $ref: '#/components/schemas/ComfortClass', description: From PMV. }
+        comfort_score: { type: number, minimum: 0, maximum: 1 }
+        within_limits: { type: boolean, description: As in ComfortResult. }
+        limits:
+          $ref: '#/components/schemas/ComfortConstraints'
+          description: The zone's limits for the predicted occupancy.
+        allowed_range: { $ref: '#/components/schemas/TemperatureRange' }
+        expected_dissatisfied:
+          type: [number, 'null']
+          minimum: 0
+          description: People expected to be dissatisfied, count x PPD / 100. Null when no count is known, or when the predicted count is 0 although presence is likely.
+        expected_dissatisfied_reason: { type: [string, 'null'], description: Why expected_dissatisfied is null. }
+        assumptions:
+          type: array
+          description: Every comfort input that was assumed for this point.
+          items: { $ref: 'common.v1.yaml#/components/schemas/Assumption' }
+
+    ZoneComfortForecast:
+      type: object
+      required: [zone_id, current, forecast, assumptions]
+      properties:
+        zone_id: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
+        current:
+          type: object
+          required: [occupancy, air_temperature_degc]
+          description: The newest step used.
+          properties:
+            occupancy: { $ref: '#/components/schemas/OccupancyNow' }
+            air_temperature_degc: { type: number }
+            relative_humidity_pct: { type: [number, 'null'], minimum: 0, maximum: 100 }
+            outdoor_temperature_degc: { type: [number, 'null'] }
+        forecast:
+          type: array
+          items: { $ref: '#/components/schemas/ComfortForecastPoint' }
+        assumptions:
+          type: array
+          description: Inputs of the two models that had no value for this zone, as in ZoneOccupancy.
+          items: { $ref: 'common.v1.yaml#/components/schemas/Assumption' }
+
+    ComfortForecastResponse:
+      type: object
+      required: [data_through, forecasts, occupancy_provenance, comfort_provenance]
+      properties:
+        data_through:
+          $ref: 'common.v1.yaml#/components/schemas/Timestamp'
+          description: End of the newest step used, as in OccupancyResponse.
+        forecasts:
+          type: array
+          items: { $ref: '#/components/schemas/ZoneComfortForecast' }
+        occupancy_provenance: { $ref: 'common.v1.yaml#/components/schemas/Provenance' }
+        comfort_provenance:
+          $ref: 'common.v1.yaml#/components/schemas/Provenance'
+          description: The comfort-forecast model. model_id is null when none is active.
 
     ZoneComfortScore:
       type: object

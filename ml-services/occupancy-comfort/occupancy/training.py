@@ -3,7 +3,7 @@
 Protocol (same as S1 after its review):
 - fit on train rows only;
 - validation scores the model (model selection) and calibrates the count interval;
-- test is read only by `evaluate`.
+- test is read only by `evaluate`, on request and once per model (scoring_guard).
 A row belongs to a split only if its issue time AND its target time lie inside it.
 
 Every score is reported next to three baselines on the same rows: persistence (occupancy now),
@@ -26,13 +26,13 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from psycopg.types.json import Jsonb
 
 from bm_common import db, registry, validation
 from bm_common.metrics import classification_report, mae, rmse
 from bm_common.problems import ApiError
-from occupancy import FEATURE_SETS, HORIZONS, SERVICE, algorithms, deep, features, uncertainty
+from occupancy import FEATURE_SETS, HORIZONS, SERVICE, algorithms, deep, features, scoring_guard, uncertainty
 from occupancy.data import LOOKBACK, building_info, load_holidays, load_zones, window
+from occupancy.scoring_guard import DEFAULT_SPLIT
 
 log = logging.getLogger("bm.occupancy")
 Progress = Callable[[float, str], None]
@@ -299,11 +299,13 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
     return registry.summary(row)
 
 
-def evaluate(model_ids: Any, split: Any = "test", progress: Progress | None = None) -> dict[str, Any]:
+def evaluate(model_ids: Any, split: Any = DEFAULT_SPLIT, progress: Progress | None = None) -> dict[str, Any]:
     """Scores models on a split and stores the metrics on the model (prefix '<split>_'). Count
     interval coverage only on test: on validation it is in-sample by construction (training stores a
     validation coverage in which each day is scored with the other days' residuals)."""
     name = check_evaluate(model_ids, split)
+    with db.connect() as conn:
+        scoring_guard.check(conn, model_ids, name)
     report = progress or (lambda f, m: None)
     results = []
     for i, model_id in enumerate(model_ids, 1):
@@ -322,7 +324,7 @@ def evaluate(model_ids: Any, split: Any = "test", progress: Progress | None = No
             fs = features.for_model(bundle, frames, h, holidays)
             out.update(scores(bundle, h, fs, rows(fs, start, end), name, with_coverage=name == "test"))
         with db.connect() as conn:
-            conn.execute("UPDATE ml.model SET metrics = metrics || %s WHERE id = %s", (Jsonb(out), model_id))
+            scoring_guard.store(conn, model_id, name, out)
         results.append({"model_id": model_id, "split": name, "metrics": out})
         report(i / len(model_ids), f"evaluated {model_id}")
     return {"results": results}
