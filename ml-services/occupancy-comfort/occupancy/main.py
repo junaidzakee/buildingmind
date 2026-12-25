@@ -123,7 +123,7 @@ def train_model(body: Any = Body(...)):
 def activate(model_id: str):
     with db.connect() as conn:
         row = registry.get(conn, SERVICE, model_id)
-        return registry.activate(conn, SERVICE, model_id, same_kind=(row["metrics"] or {}).get("kind"))
+        return registry.activate(conn, SERVICE, model_id, same_kind=(row["metrics"] or {}).get("kind"), per_kind=True)
 
 
 @app.post("/v1/evaluate", tags=["models"], status_code=202, dependencies=[TRAIN])
