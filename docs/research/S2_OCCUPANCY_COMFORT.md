@@ -208,3 +208,54 @@ An independent review of PR #2 found nine issues, all fixed with regression test
 9. **Baseline rows.** Gappy baselines were scored on fewer rows than the model. They are now compared on their own rows (section 2).
 
 **Found while retraining:** model files saved the profile baseline as pandas tables. With the training environment's pyarrow these could not be loaded in the service image, which has no pyarrow. The profile is now stored as plain Python data, and a test checks that a model file references only libraries the image installs.
+
+## 8. Evaluation protocol for Phases 2 to 5
+
+Fixed on 2026-12-25, before any Phase 2 to 5 model was trained or scored. A later change to these rules is added below with its date and reason; the text here is not rewritten.
+
+### Disclosure
+
+- The ROBOD and SolAce **test periods have already been scored** for the earlier models (section 3). They are not unseen data, and test results of later models must be read with that in mind.
+- All new choices (inputs, algorithm, hyperparameters, which model is served) use training and validation data only.
+- Each finally chosen model is scored on test **once**.
+
+### Hypotheses
+
+| | Hypothesis | Known today |
+| --- | --- | --- |
+| H1 | Presence models beat persistence on Brier score | Holds on SolAce at every reported horizon; on ROBOD at 60 min and 1 day, but not for every model at 15 min (section 3) |
+| H2 | A count model can beat persistence on MAE | **Fails** on ROBOD: no model does, at any reported horizon |
+| H3 | LSTM or GRU beats the best classical presence model on SolAce | Not tested |
+| H4 | Temperature and holidays improve presence prediction | Not tested |
+| H5 | Control using predicted occupancy uses less HVAC energy than control using current occupancy, **at equal comfort**, in simulation | Not tested |
+
+### Metrics
+
+| Part | Primary | Also reported |
+| --- | --- | --- |
+| Presence | Brier score | F1, ROC AUC |
+| Counts | MAE | RMSE, interval coverage and width |
+| Control | HVAC energy (kWh) and saving (%) | Occupied hours with \|PMV\| > 0.5, person-hours of discomfort, peak load, number of HVAC changes |
+
+### Choosing models
+
+- **Presence:** the existing rule, the lowest mean validation Brier score over the four horizons (15, 30, 60, 1440 min).
+- **Counts:** a count model is served only if it beats persistence on validation MAE. Otherwise persistence is served, and this document says so.
+
+The service does not apply the count rule yet: today it serves the active model's count.
+
+### Uncertainty
+
+- **SolAce:** as S1's rolling-origin backtest (`forecasting/backtest.py`): 4 rolling origins inside the validation year, seeds 42, 43 and 44, and Diebold-Mariano tests with Holm correction. The test year is never loaded. S2 implements this itself; it does not import S1 code.
+- **ROBOD:** too short for rolling origins. Uncertainty comes from blocks of whole days, never from single 15-minute rows, which depend on their neighbours. **This evidence is weak** (23 validation days, only 5 of them with all rooms), and every ROBOD conclusion says so.
+
+### Details that would otherwise be open
+
+- "Beats" always compares both sides on the same rows. For counts it means the mean validation MAE over the four horizons, per building, as for presence.
+- H3 compares the best deep model with the best classical one, both chosen on validation.
+- H4 uses only weather known at the issue time. A run with observed future weather may be reported as an upper bound, never as the result.
+- H5 counts as "equal comfort" only if the control using predicted occupancy has no more occupied hours with \|PMV\| > 0.5 and no more person-hours of discomfort than the control using current occupancy. A saving with worse comfort does not support H5.
+
+### Negative results
+
+Results that contradict a hypothesis, or show no difference, are reported in this document like any other. They are never dropped.
