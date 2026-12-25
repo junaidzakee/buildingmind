@@ -43,10 +43,15 @@ def strictness(count: float | None, presence: bool | None) -> tuple[str, str]:
     return "OCCUPIED_HIGH", "occupancy unknown; strictest band"
 
 
+def uncounted(count: float | None, presence_prob: float | None) -> bool:
+    """Someone is likely there although the predicted count is 0: the count is then not usable."""
+    return presence_prob is not None and presence_prob >= LIKELY and count is not None and count <= 0
+
+
 def predicted_strictness(count: float | None, presence_prob: float | None) -> tuple[str, str]:
     """The one rule for predicted occupancy. The count only chooses between the low and high band."""
     likely = None if presence_prob is None else presence_prob >= LIKELY
-    if likely and count is not None and count <= 0:
+    if uncounted(count, presence_prob):
         return "OCCUPIED_LOW", (f"presence_prob={presence_prob:g} >= {LIKELY:g} although occupancy_count={count:g}; "
                                 "a likely occupied zone keeps the occupied limits")
     return strictness(count, likely)

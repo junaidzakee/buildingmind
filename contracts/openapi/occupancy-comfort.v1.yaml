@@ -377,6 +377,30 @@ components:
         strictness: { type: string, enum: [UNOCCUPIED, OCCUPIED_LOW, OCCUPIED_HIGH] }
         basis: { type: string }
 
+    TemperatureRange:
+      type: object
+      required: [t_min_degc, t_max_degc, position, room_to_raise_k, room_to_lower_k, reason]
+      description: |
+        The air temperatures that keep people comfortable in one zone at one time: PMV stays within plus or minus 0.5 and the temperature band of the zone's limits is respected. An unoccupied zone gets its setback band. Unknown occupancy is treated as occupied.
+
+        This range follows from the comfort formula. It does not say how the building will respond to a setpoint change, or how much energy is saved. That is the digital twin's task.
+      properties:
+        t_min_degc: { type: [number, 'null'], description: Null when no temperature satisfies both conditions. }
+        t_max_degc: { type: [number, 'null'] }
+        position:
+          type: [string, 'null']
+          enum: [BELOW, INSIDE, ABOVE, null]
+          description: Where the given temperature lies relative to the range. Null without a range.
+        room_to_raise_k:
+          type: [number, 'null']
+          minimum: 0
+          description: How far the temperature may rise and end inside the range. 0 at or above its upper end. Null without a range.
+        room_to_lower_k:
+          type: [number, 'null']
+          minimum: 0
+          description: How far the temperature may fall and end inside the range. 0 at or below its lower end. Both directions are given; the caller decides which applies.
+        reason: { type: string, description: What sets each end, or why there is no range. }
+
     ZoneComfortScore:
       type: object
       required: [zone_id, comfort_score, violation_zone_h]
