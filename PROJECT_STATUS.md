@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 
 ## Done
 
@@ -73,7 +73,7 @@ Last updated: 2026-12-25
   - Counts (ROBOD): a linear two-stage median model beats persistence on mean validation MAE (0.804 against 0.897 people; weak evidence, 23 days), but not at 15 and 30 min.
   - READY, waiting for a decision: ROBOD `050545f5`, SolAce `701dc31e`.
   - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 180, anomaly-detection 69, digital-twin 2556 (3 skipped), contracts 0 failures.
-- **S2 phase 3 — thermal comfort** (branch `feat/s2-phase3-comfort`, not merged; service 0.4.0, contract 1.3.0, additions only). All results are on validation data (research doc sections 10 and 11). **Nothing scored on test, nothing activated**; stored models, `comfort/evaluate`, `comfort/constraints` and the zone score give the same values as before.
+- **S2 phase 3 — thermal comfort** (PR #47, merged into `main`; service 0.4.0, contract 1.3.0, additions only). All results are on validation data (research doc sections 10 and 11). **Nothing scored on test, nothing activated**; stored models, `comfort/evaluate`, `comfort/constraints` and the zone score give the same values as before.
   - `POST /v1/comfort/forecast`: per zone and horizon, predicted occupancy, temperature and humidity with an error range, PMV and PPD, the limits, the allowed temperature range, the room to raise and to lower, and the people affected. Without an active comfort-forecast model it serves "conditions stay the same", labelled `PERSISTENCE`. It is a forecast, not a what-if.
   - The forecast beats persistence on mean PMV error on both buildings (SolAce 0.0934 against 0.1097; ROBOD 0.0547 against 0.0600, weak evidence, and not at one day). In the SolAce backtest it is significant up to 60 min, not at one day. HVAC state helps slightly on SolAce (about 2%); occupancy as an input does not help.
   - PMV depends more on assumed air speed, clothing and activity than on any model (section 10, with a proposed main case for Phase 4).
