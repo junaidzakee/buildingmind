@@ -24,6 +24,14 @@ from occupancy import SENSOR_TYPES, STEP_MIN
 
 DAY = 24 * 60 // STEP_MIN
 WEEK = 7 * DAY
+# Occupancy history inputs by cause: suffix of the assumption field -> column endings and wording.
+HISTORY_GAPS = {
+    "recent": {"lag_0": "gaps in the last 45 min", "lag_1": "gaps in the last 45 min",
+               "lag_2": "gaps in the last 45 min", "lag_3": "gaps in the last 45 min",
+               "roll_1h": "gaps in the last 45 min", "roll_24h": "under 6 h of values in the last 24 h"},
+    "yesterday": {"same_time_yesterday": "no value one day before the target time"},
+    "last_week": {"same_time_last_week": "no value one week before the target time"},
+}
 
 
 @dataclass
@@ -78,6 +86,37 @@ def available_sensors(frames: dict[str, pd.DataFrame], candidates: list[str] | N
         raise ApiError("CAPABILITY_MISSING", "no occupancy-related indoor sensors for the WITH_SENSORS feature set",
                        missing=list(SENSOR_TYPES))
     return sensors
+
+
+def missing_inputs(missing: set[str], frame: pd.DataFrame, sensors: list[str], lookback_days: int) -> dict[str, str]:
+    """Why a zone's model inputs have no value: assumption field -> reason, one entry per cause.
+    `missing` holds the names of the columns of `build` that are NaN for the zone; `frame` is the
+    zone's frame up to and including the issue time. Presence is derived from the count where one
+    exists, so a count gap is only named separately when presence is known without it."""
+    no_data = f"no data in the {lookback_days}-day lookback"
+    left, out = set(missing), {}
+
+    def empty(point_type: str) -> bool:
+        return point_type not in frame or frame[point_type].isna().all()
+
+    for s in sensors:
+        now, change = f"{s}_now" in left, f"{s}_change_1h" in left
+        if now or change:
+            out[s] = (no_data if empty(s) else "no value at the issue time" if now
+                      else "no value 1 h before the issue time")
+        left -= {f"{s}_now", f"{s}_change_1h"}
+    if any(c.startswith("count_") for c in left) and empty("occupancy_count"):
+        out["occupancy_count"] = no_data
+        left = {c for c in left if not c.startswith("count_")}
+    for series, name in (("presence", "occupancy"), ("count", "occupancy_count")):
+        for cause, endings in HISTORY_GAPS.items():
+            found = [e for e in endings if f"{series}_{e}" in left
+                     and not (series == "count" and f"presence_{e}" in missing)]
+            if found:
+                out[f"{name}_{cause}"] = " and ".join(dict.fromkeys(endings[e] for e in found))
+            left -= {f"{series}_{e}" for e in endings}
+    out.update({c: "no value" for c in sorted(left)})   # any other input: named as it is, never hidden
+    return out
 
 
 def build(frames: dict[str, pd.DataFrame], zones: list[str], horizon_min: int, feature_set: str, timezone: str,

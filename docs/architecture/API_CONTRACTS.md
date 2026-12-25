@@ -189,6 +189,9 @@ Consumers: **BE**, **S5** Occupancy Agent, **S4** (comfort per scenario step), *
       "current": { "count": 35, "presence": true, "source": "MEASURED_COUNT" },
       "forecast": [
         { "horizon_min": 30, "target_time": "2021-10-05T09:30:00Z", "count": 12, "count_lower": 6, "count_upper": 19, "presence_prob": 0.93 }
+      ],
+      "assumptions": [
+        { "field": "occupancy_yesterday", "value": null, "unit": null, "reason": "no value one day before the target time; affects horizons 30 min; filled with the training median" }
       ]
     }
   ],
@@ -196,6 +199,8 @@ Consumers: **BE**, **S5** Occupancy Agent, **S4** (comfort per scenario step), *
 }
 ```
 Counts are returned only when the dataset has `occupancy_measured`; otherwise only `presence_prob`.
+
+`assumptions` lists, per zone, the model inputs that had no value (a dead sensor, a gap in the history), with the horizons they affect and how the model treats them. It is empty when nothing was missing.
 
 ### `POST /v1/comfort/evaluate`
 

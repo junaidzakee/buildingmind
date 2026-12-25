@@ -63,6 +63,8 @@ paths:
                         current: { count: 35, presence: true, source: MEASURED_COUNT }
                         forecast:
                           - { horizon_min: 30, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, presence_prob: 0.93 }
+                        assumptions:
+                          - { field: occupancy_yesterday, value: null, unit: null, reason: 'no value one day before the target time; affects horizons 30 min; filled with the training median' }
                     provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.0.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
         '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
@@ -236,6 +238,12 @@ components:
         forecast:
           type: array
           items: { $ref: '#/components/schemas/OccupancyForecastPoint' }
+        assumptions:
+          type: array
+          description: >
+            Model inputs that had no value for this zone, one entry per cause: what is missing, which
+            horizons it affects and how the model treats it. Empty when every input was present.
+          items: { $ref: 'common.v1.yaml#/components/schemas/Assumption' }
 
     OccupancyResponse:
       type: object
