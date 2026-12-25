@@ -3,11 +3,14 @@
     python -m occupancy.experiments occupancy --building b-robod [--algorithms ...] [--feature-sets ...]
         [--count-methods ...]
     python -m occupancy.experiments comfort [--algorithms ...]
+    python -m occupancy.experiments backtest --building b-solace --chosen A:F --classical A:F --deep A:F
+    python -m occupancy.experiments days --building b-robod --models MODEL_ID [MODEL_ID ...]
     python -m occupancy.experiments {occupancy|comfort} --final-test MODEL_ID
 
-`occupancy` trains every (algorithm, feature set, count method) combination on the train split and scores it on
-validation. `comfort` trains the learned comfort class on ASHRAE DB II training buildings and
-scores it on validation buildings. Neither reads the test period or the test buildings.
+`occupancy` trains every (algorithm, feature set, count method) combination on the train split and
+scores it on validation. `backtest` and `days` ask whether differences between models are larger
+than noise (backtest.py; A:F is algorithm:FEATURE_SET). `comfort` trains the learned comfort class on ASHRAE DB II training buildings and
+scores it on validation buildings. None of them reads the test period or the test buildings.
 Models are chosen on validation only; each finally chosen model is then scored on test once
 (docs/research/S2_OCCUPANCY_COMFORT.md, section 8), which needs `--final-test` and that model's
 id. This script does not activate.
@@ -20,7 +23,7 @@ import logging
 
 from bm_common import db, registry
 from bm_common.problems import ApiError
-from occupancy import FEATURE_SETS, HORIZONS, SERVICE, comfort_model, training
+from occupancy import FEATURE_SETS, HOLIDAY_SETS, HORIZONS, SERVICE, TEMPERATURE_SETS, backtest, comfort_model, training
 from occupancy.algorithms import ALGORITHMS, COUNT_METHODS, count_methods
 
 log = logging.getLogger("bm.occupancy.experiments")
@@ -64,6 +67,31 @@ def comfort(args) -> None:
                  _r(m.get("val_pmv_macro_f1")), model["model_id"])
 
 
+def _candidate(text: str) -> tuple[str, str]:
+    algorithm, _, fset = text.partition(":")
+    if algorithm not in ALGORITHMS or fset not in FEATURE_SETS:
+        raise argparse.ArgumentTypeError(f"expected algorithm:FEATURE_SET, got {text}")
+    return algorithm, fset
+
+
+def run_backtest(args) -> None:
+    out = backtest.run(args.building, backtest.plan(args.chosen, args.classical, args.deep, tuple(args.new_feature_sets)))
+    log.info("origins %s", out["origins"])
+    for h, part in out["horizons"].items():
+        for model, s in part["models"].items():
+            log.info("h=%s %s Brier %.5f (seed sd %.5f)", h, model, s["brier"], s.get("seed_sd", 0.0))
+    for c in out["comparisons"]:
+        log.info("%s h=%s %s against %s: %+.5f, DM %.2f, p %.4g, Holm %.4g, %s days",
+                 *(c[k] for k in ("question", "horizon", "a", "b", "difference", "dm", "p", "p_holm", "days")))
+    log.info("%s s, stored in %s", out["seconds"], out["artefact"])
+
+
+def run_days(args) -> None:
+    for r in backtest.compare_days(args.building, args.models):
+        log.info("h=%s %s against %s: %+.4f [%+.4f, %+.4f], %s days",
+                 *(r[k] for k in ("horizon", "a", "b", "difference", "low", "high", "days")))
+
+
 def final_test(kind: str, model_id: str) -> None:
     """Scores one registered model on test; refused when it already has test results."""
     with db.connect() as conn:
@@ -98,7 +126,17 @@ def main() -> None:
     o.add_argument("--count-methods", nargs="+", choices=COUNT_METHODS)
     o.add_argument("--horizons", nargs="+", type=int)
     c.add_argument("--algorithms", nargs="+")
+    b, d = sub.add_parser("backtest"), sub.add_parser("days")
+    for p in (b, d):
+        p.add_argument("--building", required=True)
+    for option in ("--chosen", "--classical", "--deep"):
+        b.add_argument(option, type=_candidate, required=True, metavar="ALGORITHM:FEATURE_SET")
+    b.add_argument("--new-feature-sets", nargs="+", choices=FEATURE_SETS,
+                   default=[f for f in FEATURE_SETS if f in {*HOLIDAY_SETS, *TEMPERATURE_SETS}])
+    d.add_argument("--models", nargs="+", required=True, metavar="MODEL_ID")
     args = a.parse_args()
+    if args.cmd in ("backtest", "days"):
+        return run_backtest(args) if args.cmd == "backtest" else run_days(args)
     if args.final_test is not None:
         if [k for k, v in vars(args).items() if k not in ("cmd", "final_test") and v is not None]:
             a.error("--final-test takes one model id and no other option")
