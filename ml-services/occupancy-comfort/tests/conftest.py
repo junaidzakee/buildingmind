@@ -5,6 +5,9 @@ bm_occupancy login. Seeded once per session:
   devices, air temperature and humidity; z-c with temperature only; outdoor temperature; a
   building-level synthetic schedule (quality 2) that must never be used. 50 days, weekdays
   occupied about 09-17 local time with day-to-day variation.
+- b-room also has HVAC points for the comfort forecast: a setpoint, and two fan_power points per room.
+- b-loft (Europe/Zurich, like SolAce): one zone, presence only, no humidity, one valve for heating and
+  cooling, heating and cooling power of the building; 140 days, its own split.
 - b-schedule: only a synthetic schedule (no measured occupancy).
 - 'ashrae-db2' survey: 900 records from 45 buildings, sensation = PMV-like response + noise.
 """
@@ -31,6 +34,53 @@ with warnings.catch_warnings():
 SPLIT = {"train": {"start": "2022-01-02T16:00:00Z", "end": "2022-02-01T16:00:00Z"},
          "validation": {"start": "2022-02-01T16:00:00Z", "end": "2022-02-11T16:00:00Z"},
          "test": {"start": "2022-02-11T16:00:00Z", "end": "2022-02-21T16:00:00Z"}}
+
+
+LOFT_SPLIT = {"train": {"start": "2021-01-01T00:00:00Z", "end": "2021-05-01T00:00:00Z"},
+              "validation": {"start": "2021-05-01T00:00:00Z", "end": "2021-05-16T00:00:00Z"},
+              "test": {"start": "2021-05-16T00:00:00Z", "end": "2021-05-20T00:00:00Z"}}
+
+
+def seed_hvac(admin, copy_rows) -> None:
+    """Its own random numbers: the data seeded before it stay the same."""
+    rng = np.random.default_rng(11)
+
+    def point(building, zone, ptype, ds, source):
+        return admin.execute("""INSERT INTO core.point (building_id, zone_id, dataset_id, point_type, unit, kind, source_column)
+                                VALUES (%s, %s, %s, %s, 'x', 'sensor', %s) RETURNING id""",
+                             (building, zone, ds, ptype, source)).fetchone()[0]
+
+    idx = np.arange(np.datetime64("2021-12-25T16:00"), np.datetime64("2022-02-23T16:00"), np.timedelta64(15, "m"))
+    for zone in ("z-a", "z-b"):
+        for ptype, source, values in (("zone_setpoint", "sp", 24 + rng.integers(0, 2, len(idx))),
+                                      ("fan_power", "ceiling", rng.uniform(0, 0.1, len(idx))),
+                                      ("fan_power", "plant", rng.uniform(5, 6, len(idx)))):
+            pid = point("b-room", zone, ptype, "roomsyn", source)
+            copy_rows((pid, t, float(v), 0) for t, v in zip(idx.astype(str), values))
+
+    admin.execute("INSERT INTO core.dataset (id, name, status) VALUES ('loftsyn', 'loftsyn', 'READY')")
+    admin.execute("INSERT INTO core.dataset_mapping (dataset_id, adapter, mapping, checksum, valid) "
+                  "VALUES ('loftsyn', 'wide_csv', %s, repeat('0', 64), true)", (Jsonb({"split": LOFT_SPLIT}),))
+    admin.execute("INSERT INTO core.building (id, name, timezone) VALUES ('b-loft', 'Loft', 'Europe/Zurich')")
+    admin.execute("INSERT INTO core.zone (id, building_id, code) VALUES ('z-loft', 'b-loft', 'l')")
+    idx = np.arange(np.datetime64("2021-01-01T00:00"), np.datetime64("2021-05-20T00:00"), np.timedelta64(15, "m"))
+    n = len(idx)
+    hour = (np.arange(n) % 96) / 4
+    heating = (np.arange(n) // (96 * 10)) % 2 == 0   # ten days of heating, ten days of cooling
+    valve = np.repeat(rng.uniform(0, 1, n // 8 + 1), 8)[:n]
+    presence = ((hour >= 9) & (hour < 17) & (np.repeat(rng.random(n // 96 + 1), 96)[:n] > 0.2)).astype(float)
+    outdoor = 8 + 5 * np.sin(2 * np.pi * (hour - 9) / 24) + rng.normal(0, 0.3, n)
+    temp = np.empty(n)
+    temp[0] = 22
+    for i in range(1, n):
+        drive = 0.35 * valve[i - 1] * (1 if heating[i - 1] else -1) + 0.1 * presence[i - 1]
+        temp[i] = temp[i - 1] + 0.08 * (22 - temp[i - 1]) + drive + rng.normal(0, 0.03)
+    for zone, ptype, values in (("z-loft", "zone_air_temperature", temp), ("z-loft", "valve_position", valve),
+                                ("z-loft", "zone_setpoint", np.full(n, 22.0)), ("z-loft", "occupancy_presence", presence),
+                                (None, "outdoor_temperature", outdoor), (None, "heating_power", 2 * valve * heating),
+                                (None, "cooling_power", 2 * valve * ~heating)):
+        pid = point("b-loft", zone, ptype, "loftsyn", ptype)
+        copy_rows((pid, t, float(v), 0) for t, v in zip(idx.astype(str), values))
 
 
 def seed(admin) -> None:
@@ -77,10 +127,13 @@ def seed(admin) -> None:
     rows += [(pid, t, 99.0, 2) for t in idx.astype(str)]
     pid = point("b-schedule", None, "occupancy_synthetic", "schedsyn")
     rows += [(pid, t, 3.0, 2) for t in idx.astype(str)]
-    with admin.cursor() as cur:
-        with cur.copy("COPY ts.observation (point_id, ts, value, quality) FROM STDIN") as copy:
-            for r in rows:
+    def copy_rows(values) -> None:
+        with admin.cursor() as cur, cur.copy("COPY ts.observation (point_id, ts, value, quality) FROM STDIN") as copy:
+            for r in values:
                 copy.write_row((r[0], r[1] + "+00", r[2], r[3]))
+
+    copy_rows(rows)
+    seed_hvac(admin, copy_rows)
 
     survey = []
     for i in range(900):
@@ -138,6 +191,13 @@ def linear_with_sensors(session_env):
     """Linear on purpose: a convex fit gives the same coefficients on every platform (CI is Linux)."""
     from occupancy import training
     return training.train({"building_id": "b-room", "algorithm": "linear", "config": {"feature_set": "WITH_SENSORS"}})
+
+
+@pytest.fixture(scope="session")
+def loft_occupancy(session_env):
+    """The occupancy model whose forecasts serve as an input for b-loft."""
+    from occupancy import training
+    return training.train({"building_id": "b-loft", "algorithm": "linear"})
 
 
 @pytest.fixture()

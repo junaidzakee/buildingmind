@@ -11,7 +11,7 @@ import logging
 from bm_common import db, jobs, registry
 from bm_common.jobs import JobContext, PermanentJobError
 from bm_common.problems import ApiError
-from occupancy import EVALUATE_JOB, SERVICE, TRAIN_JOB, comfort_model, deep, scoring_guard, training
+from occupancy import EVALUATE_JOB, SERVICE, TRAIN_JOB, comfort_forecast, comfort_model, deep, scoring_guard, training
 
 
 def handle_train(ctx: JobContext) -> dict:
@@ -24,8 +24,8 @@ def handle_train(ctx: JobContext) -> dict:
 
 
 def handle_evaluate(ctx: JobContext) -> dict:
-    """Occupancy models are scored on the building's split; comfort-class models on the survey
-    buildings of the same split name."""
+    """Occupancy models are scored on the building's split; comfort-forecast models too;
+    comfort-class models on the survey buildings of the same split name."""
     try:
         split = training.check_evaluate(ctx.payload.get("model_ids"), ctx.payload.get("split", scoring_guard.DEFAULT_SPLIT))
         with db.connect() as conn:
@@ -36,6 +36,8 @@ def handle_evaluate(ctx: JobContext) -> dict:
                 kind = (registry.get(conn, SERVICE, model_id)["metrics"] or {}).get("kind")
             if kind == comfort_model.KIND:
                 results.append({"model_id": model_id, "split": split, "metrics": comfort_model.evaluate(model_id, split)})
+            elif kind == comfort_forecast.KIND:
+                results.append({"model_id": model_id, "split": split, "metrics": comfort_forecast.evaluate(model_id, split)})
             else:
                 occupancy_ids.append(model_id)
         if occupancy_ids:
