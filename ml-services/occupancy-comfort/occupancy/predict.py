@@ -186,8 +186,7 @@ def comfort_constraints(zone_id: str, count: float | None, at: pd.Timestamp | No
                                  AND issued_at <= %s ORDER BY issued_at DESC, target_ts LIMIT 1""",
                             (zone_id, t.to_pydatetime(), t.to_pydatetime())).fetchone()
     if pred is not None:
-        return constraints.constraints(zone_id, pred["count"], pred["presence_prob"] >= 0.5
-                                       if pred["presence_prob"] is not None else None, f"predicted for {_iso(t)}")
+        return constraints.for_prediction(zone_id, pred["count"], pred["presence_prob"], f"predicted for {_iso(t)}")
     return constraints.constraints(zone_id, None, None)
 
 

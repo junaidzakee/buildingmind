@@ -150,7 +150,11 @@ paths:
       operationId: getComfortConstraints
       tags: [comfort]
       summary: Occupancy-dependent comfort limits for a zone
-      description: PMV target band plus temperature band; the hard band is the safety limit used by the guard.
+      description: >
+        PMV target band plus temperature band; the hard band is the safety limit used by the guard.
+        Without occupancy_count, the measured value at the requested time is used, else the last
+        forecast for it. A forecast zone counts as occupied if either its presence probability is at
+        least 0.5 or its count is above 0; basis says so when the two disagree.
       security: [ { serviceAuth: [comfort:evaluate] } ]
       parameters:
         - name: zone_id
