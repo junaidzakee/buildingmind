@@ -197,3 +197,21 @@ def test_mapping_validation_catches_file_and_registry_problems(repo, admin):
     assert "column 'nope' not found" in messages and "unknown point type 'made_up'" in messages
     assert "no mapped point provides it" in messages
     assert v.unit_problems and v.unit_problems[0]["column"] == "power"
+
+
+def test_dataset_of_a_crashed_ingestion_can_be_ingested_again(repo, admin):
+    """The worker died on the last attempt: job RUNNING, dataset INGESTING, and both would stay so."""
+    write_nest_csv(repo)
+    register(admin, wide_mapping())
+    admin.execute("UPDATE core.dataset SET status = 'INGESTING' WHERE id = 'nest-test'")
+    admin.execute("""INSERT INTO ops.job (id, job_type, payload, status, attempts, max_attempts, locked_by, started_at, heartbeat_at)
+                     VALUES (gen_random_uuid(), %s, '{"dataset_id": "nest-test"}', 'RUNNING', 3, 3, 'dead:1',
+                             now() - interval '1 hour', now() - interval '1 hour')""", (INGESTION_JOB,))
+    run = lambda: jobs.run_worker({INGESTION_JOB: worker.handle}, once=True, on_final_failure=worker.on_final_failure)  # noqa: E731
+    assert run() == 0
+    assert admin.execute("SELECT status FROM ops.job").fetchone()[0] == "FAILED"
+    assert admin.execute("SELECT status FROM core.dataset WHERE id = 'nest-test'").fetchone()[0] == "FAILED"
+    admin.execute("INSERT INTO ops.job (id, job_type, payload) VALUES (gen_random_uuid(), %s, '{\"dataset_id\": \"nest-test\"}')",
+                  (INGESTION_JOB,))
+    assert run() == 1
+    assert admin.execute("SELECT status FROM core.dataset WHERE id = 'nest-test'").fetchone()[0] == "READY"

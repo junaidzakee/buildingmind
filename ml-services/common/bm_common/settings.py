@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,6 +35,18 @@ class ServiceSettings(BaseSettings):
     token_url: str = "http://localhost:8081/realms/buildingmind/protocol/openid-connect/token"
     client_id: str | None = None
     client_secret: str | None = None
+
+    # Job worker (bm_common.jobs): how often a running job shows it is alive, and after how long
+    # without a sign of life its worker is presumed dead and the job recovered.
+    job_heartbeat_seconds: float = Field(default=30, gt=0)
+    job_stale_after_seconds: float = Field(default=900, gt=0)
+
+    @model_validator(mode="after")
+    def _one_late_heartbeat_is_not_a_crash(self) -> ServiceSettings:
+        if self.job_stale_after_seconds < 3 * self.job_heartbeat_seconds:
+            raise ValueError("job_stale_after_seconds must be at least 3 times job_heartbeat_seconds, "
+                             "or healthy jobs would be restarted")
+        return self
 
     @property
     def dsn(self) -> str:
