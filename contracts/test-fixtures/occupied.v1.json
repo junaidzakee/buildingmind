@@ -1,0 +1,11 @@
+{
+  "description": "Shared cases for the definition of 'occupied' in contracts/README.md. Each case is one 15-minute step of one zone. null means no usable value; occupied null means unknown. occupancy_presence is the resampled series: the share of the step with someone present where a dataset resamples with mean.",
+  "cases": [
+    { "name": "count 0", "occupancy_count": 0, "occupancy_presence": null, "occupied": false },
+    { "name": "count 1", "occupancy_count": 1, "occupancy_presence": null, "occupied": true },
+    { "name": "presence 0.33", "occupancy_count": null, "occupancy_presence": 0.33, "occupied": true },
+    { "name": "count 0 with presence 1", "occupancy_count": 0, "occupancy_presence": 1, "occupied": false },
+    { "name": "count missing with presence 1", "occupancy_count": null, "occupancy_presence": 1, "occupied": true },
+    { "name": "both missing", "occupancy_count": null, "occupancy_presence": null, "occupied": null }
+  ]
+}

@@ -100,6 +100,8 @@ Modules: **S1** forecasting · **S2** occupancy and comfort · **S3** anomaly de
 | `autonomy_mode` | `OFF` · `RECOMMEND` · `AUTO_WITHIN_LIMITS` |
 | `policy` | `RULE_BASED` · `OPTIMISATION` · `AGENTIC` |
 
+**Occupied** means anyone was present at any time during the 15-minute step. A count at that step decides (count > 0); without one, presence decides (presence > 0, so 5 of 15 minutes is occupied); without either, occupancy is unknown, which is not the same as empty. Synthetic occupancy is never measured occupancy. The definition, each module's current behaviour (S3 has a known difference; S1 uses the share of the step, not a flag) and the shared test cases are in [`contracts/README.md`](../../contracts/README.md#what-occupied-means).
+
 **Headers on every call:** `Authorization: Bearer <jwt>`, `traceparent`, `Idempotency-Key` (on creating `POST`s), `Accept: application/json`. Responses include `contract_version` in the body and `X-Contract-Version`.
 
 ---
