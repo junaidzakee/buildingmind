@@ -57,7 +57,7 @@ Last updated: 2026-12-25
   - Review of PR #2: nine findings fixed with regression tests (presence = anyone present, consistent everywhere; sensor list fixed at training; issue time stored; unseen zones refused; count model skipped when counts are too few; zone score reports `assessed_h`; baselines compared on their own rows). Model files no longer need pyarrow. All occupancy models retrained (research doc section 7).
   - Tests: 52 S2 tests (real PostgreSQL, least-privilege `bm_occupancy` login, contract checks, ISO 7730 reference values, malformed-input, leakage, tamper and fresh-process regressions); forecasting 58/58, ingestion 22/22, backend 21/21, smoke 12/12, contracts 0 failures.
 
-- **S2 phase 1 — correct and align** (`feat/s2-phase1-correct-align`, local, not merged; service 0.2.0, contract 1.1.0, additions only). No model retrained; predictions and PMV unchanged (a regression test pins them to values recorded before the first change).
+- **S2 phase 1 — correct and align** (PR #44, merged into `main`; service 0.2.0, contract 1.1.0, additions only). No model retrained; predictions and PMV unchanged (a regression test pins them to values recorded before the first change).
   - Occupancy predictions now report every model input that had no value (`assumptions`), where the data end (`data_through`) and the real lead time (`lead_time_min`: the "15-minute" forecast has a lead of 0). Comfort results add `occupied_violation` and `occupancy_basis`.
   - The contract's comfort example was wrong (PMV 0.42; the service gives −0.756); corrected, and a test now runs that example through the service.
   - "Occupied" is defined once (`contracts/README.md`) with shared test cases (`contracts/test-fixtures/occupied.v1.json`) run by S2 and S3. S3 differs in one case, which today's data do not contain; its behaviour is unchanged.
@@ -66,7 +66,7 @@ Last updated: 2026-12-25
   - Python images install within `ml-services/constraints.txt`, as CI does; all four built, no version differences, `/health` 200.
   - Evaluation protocol for S2 phases 2–5 fixed before any new result (research doc section 8).
   - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 101, anomaly-detection 69, digital-twin 2556 (3 skipped), contracts 0 failures.
-- **S2 phase 2 — occupancy prediction** (`feat/s2-phase2-occupancy`, on top of phase 1, local, not merged; service 0.3.0, contract 1.2.0, additions only). All results are on validation data (research doc section 9). **Nothing scored on test, nothing activated**; stored models predict exactly as before.
+- **S2 phase 2 — occupancy prediction** (PR #45, merged into `main`; service 0.3.0, contract 1.2.0, additions only). All results are on validation data (research doc section 9). **Nothing scored on test, nothing activated**; stored models predict exactly as before.
   - New inputs (public holidays, season, temperature up to the issue time), LSTM and GRU (PyTorch in a helper process; the image grows from 1.62 to 2.70 GB), count methods chosen by `config.count_method`, and the rule that serves persistence when the count model does not beat it (`count_method` in the response).
   - Experiments no longer touch the test period; a test guards this.
   - Presence: random forest with `CALENDAR_LAGS` stays best on both buildings. Deep models, holidays, temperature and recalibration bring no gain (SolAce rolling-origin backtest).
