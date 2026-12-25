@@ -160,3 +160,12 @@ def test_unknown_count_options_are_refused(config, field):
     with pytest.raises(ApiError) as e:
         training.spec(request(**config))
     assert [x["field"] for x in e.value.errors] == [field]
+
+
+def test_a_two_stage_count_model_does_not_depend_on_the_presence_algorithm(env):
+    """Both stages use count_algorithm, so the model chosen in an experiment is the one that is registered."""
+    alone = training.train(request(count_method="two_stage"))["metrics"]
+    mixed = training.train({**request(count_method="two_stage", count_algorithm="linear"), "algorithm": "xgboost"})["metrics"]
+    for h in (15, 60):
+        assert mixed[f"val_h{h}_count_mae"] == alone[f"val_h{h}_count_mae"]
+        assert mixed[f"val_h{h}_presence_brier"] != alone[f"val_h{h}_presence_brier"]

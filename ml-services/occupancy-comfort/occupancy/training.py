@@ -267,9 +267,14 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
             log.warning("h=%s: count model skipped (%s train, %s validation count rows)", h, tr_c.sum(), va_c.sum())
             fit_info["count_skipped"] = 1
         elif info.has_count:
+            same = s["count_algorithm"] == s["algorithm"]
+            first = presence   # two_stage: both stages use count_algorithm
+            if s["count_method"] == "two_stage" and not same:
+                first, _ = algorithms.fit_presence(s["count_algorithm"], fs.X[tr_p], fs.presence[tr_p].to_numpy(),
+                                                   issue[tr_p].reset_index(drop=True), h, {})
             count, count_info = algorithms.fit_count(
                 s["count_algorithm"], fs.X[tr_c], fs.count[tr_c].to_numpy(), issue[tr_c].reset_index(drop=True), h,
-                s["hyper"] if s["count_algorithm"] == s["algorithm"] else {}, method=s["count_method"], presence=presence)
+                s["hyper"] if same else {}, method=s["count_method"], presence=first)
             resid = fs.count[va_c].to_numpy() - algorithms.count_pred(count, fs.X[va_c])
             part.update(count=count, count_q=_quantiles(resid[~np.isnan(resid)]))
             count_errors[h], coverage = _count_errors(part, fs, va_c, info.timezone)
