@@ -1,6 +1,6 @@
 # S2 — Occupancy and thermal comfort: method and evaluation
 
-Status: service `occupancy-comfort` 0.3.0, contract 1.2.0. Version 0.3.0 adds holiday and temperature inputs, LSTM and GRU, count methods and the count serving rule; results are in section 9. Version 0.2.0 changed what responses say about themselves (filled inputs, end of the data and real lead time, occupied-hour violations), not any prediction or PMV value. The numbers in sections 3 to 5 come from models stored in `ml.model`, retrained and evaluated on 2026-12-07 after the PR #2 review fixes (section 7).
+Status: service `occupancy-comfort` 0.4.0, contract 1.3.0. Version 0.4.0 adds the comfort forecast (`/v1/comfort/forecast`), the allowed temperature range, and occupied limits for zones that are likely occupied but have a predicted count of 0; results are in section 11. Version 0.3.0 added holiday and temperature inputs, LSTM and GRU, count methods and the count serving rule; results are in section 9. Version 0.2.0 changed what responses say about themselves (filled inputs, end of the data and real lead time, occupied-hour violations), not any prediction or PMV value. The numbers in sections 3 to 5 come from models stored in `ml.model`, retrained and evaluated on 2026-12-07 after the PR #2 review fixes (section 7).
 
 ## 1. Scope
 
@@ -586,3 +586,129 @@ For the author and guide to decide. Only the inputs named differ from today's de
 - **ROBOD:** 0.2 m/s is the rounded median measured in warm tropical rooms (0.16 m/s), and ceiling fans ran in a third of occupied steps. It gives a mean PMV of +0.45 with 51% above +0.5, close to the votes in similar rooms (+0.46 and 44%).
 - **SolAce:** nothing here supports another main value. It has no fan data, and no comparable votes were checked.
 - **A Phase 4 saving should be reported for all three cases.** A saving that appears in only one of them depends on an assumption, not on control.
+
+## 11. Phase 3 results
+
+**All numbers here are validation results (2026-12-26). Nothing was scored on test and no model was activated.** The rules were fixed first (section 8). Defaults were used throughout; nothing was tuned. The runs, with every number, are in the artefact folder under `occupancy-comfort/comfort-forecast/`.
+
+Every cell with two numbers is **PMV error / temperature error in K**, both mean absolute, on occupied steps.
+
+### Answers
+
+| | Answer | Evidence |
+| --- | --- | --- |
+| H6 A forecast of future PMV beats "conditions stay the same" | **SolAce: supported up to 60 min, not shown at one day.** ROBOD: supported on the mean, weak evidence, not at one day | SolAce backtest: PMV error −0.0055, −0.0109, −0.0214 at 15, 30, 60 min (Holm p < 1e-14); one day −0.0246, Holm p 0.38. ROBOD: mean −0.0053 [−0.0090, −0.0004], one day +0.0039 [−0.0077, +0.0193] |
+| H7 HVAC state improves it | **SolAce: supported up to 60 min, small effect.** ROBOD: not shown | SolAce backtest: −0.0008, −0.0012, −0.0024 at 15, 30, 60 min (Holm p < 1e-3), one day −0.0024 (0.64); about 2% of the mean error. ROBOD: mean −0.0007 [−0.0017, +0.0003] |
+| H8 Predicted occupancy improves it | **SolAce: not supported.** ROBOD: not testable | SolAce backtest: worse at every horizon, +0.0004 (Holm p 0.001) at 15 min, no significant difference at the others. ROBOD: too little training data; the true future occupancy gives no gain either |
+
+### Chosen models (READY, not active)
+
+| Building | Model | Algorithm and inputs | Mean PMV error | Persistence | Served by |
+| --- | --- | --- | --- | --- | --- |
+| ROBOD | `33af2550-5236-4b39-bf2d-cde61f86d499` | random forest, `HISTORY_HVAC` | 0.0547 | 0.0600 | model |
+| SolAce | `bbaea95e-9fc2-4eb4-b461-b82170c75f40` | XGBoost, `HISTORY_HVAC` | 0.0934 | 0.1097 | model |
+
+The model is served as a whole, by the rule fixed in section 8. On ROBOD this means it is also served at one day, where persistence was slightly better (0.1190 against 0.1151).
+
+### ROBOD, validation
+
+3,064 occupied rows at 15 to 60 min and 2,395 at one day, over 23 days or fewer.
+
+| Input group | Algorithm | 15 min | 30 min | 60 min | 1 day | Mean PMV error | Mean K error |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Persistence** | | 0.0236 / 0.064 | 0.0392 / 0.105 | 0.0624 / 0.166 | 0.1151 / 0.327 | 0.0600 | 0.165 |
+| HISTORY | ridge | 0.0229 / 0.064 | 0.0389 / 0.108 | 0.0601 / 0.167 | 0.1268 / 0.357 | 0.0621 | 0.174 |
+| HISTORY | random forest | 0.0196 / 0.055 | 0.0318 / 0.089 | 0.0498 / 0.139 | 0.1206 / 0.339 | 0.0555 | 0.156 |
+| HISTORY | XGBoost | 0.0200 / 0.056 | 0.0328 / 0.091 | 0.0499 / 0.139 | 0.1190 / 0.333 | 0.0554 | 0.155 |
+| + HVAC | ridge | 0.0225 / 0.063 | 0.0381 / 0.106 | 0.0589 / 0.163 | 0.1266 / 0.360 | 0.0615 | 0.173 |
+| + HVAC | **random forest** | 0.0197 / 0.055 | 0.0317 / 0.089 | 0.0486 / 0.136 | 0.1190 / 0.335 | **0.0547** | 0.154 |
+| + HVAC | XGBoost | 0.0199 / 0.056 | 0.0325 / 0.091 | 0.0497 / 0.138 | 0.1182 / 0.332 | 0.0551 | 0.154 |
+| + occupancy now | ridge | 0.0225 / 0.063 | 0.0382 / 0.106 | 0.0587 / 0.163 | 0.1272 / 0.362 | 0.0617 | 0.173 |
+| + occupancy now | random forest | 0.0197 / 0.055 | 0.0317 / 0.088 | 0.0489 / 0.137 | 0.1190 / 0.335 | 0.0548 | 0.154 |
+| + occupancy now | XGBoost | 0.0201 / 0.056 | 0.0330 / 0.092 | 0.0505 / 0.141 | 0.1182 / 0.333 | 0.0554 | 0.155 |
+| *upper bound: true future occupancy* | ridge | 0.0225 / 0.063 | 0.0382 / 0.106 | 0.0587 / 0.163 | 0.1270 / 0.361 | 0.0616 | 0.173 |
+| *upper bound: true future occupancy* | random forest | 0.0197 / 0.055 | 0.0317 / 0.088 | 0.0489 / 0.137 | 0.1192 / 0.336 | 0.0549 | 0.154 |
+| *upper bound: true future occupancy* | XGBoost | 0.0201 / 0.056 | 0.0327 / 0.091 | 0.0523 / 0.146 | 0.1182 / 0.332 | 0.0558 | 0.156 |
+
+The group with predicted occupancy was skipped: ROBOD's training period is shorter than the 28 days it needs.
+
+### SolAce, validation
+
+About 7,600 occupied rows per horizon. No humidity is measured, so PMV uses 50% on both sides and these errors contain no humidity error.
+
+| Input group | Algorithm | 15 min | 30 min | 60 min | 1 day | Mean PMV error | Mean K error |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Persistence** | | 0.0383 / 0.108 | 0.0620 / 0.182 | 0.0983 / 0.306 | 0.2402 / 0.776 | 0.1097 | 0.343 |
+| HISTORY | ridge | 0.0379 / 0.101 | 0.0619 / 0.168 | 0.0978 / 0.267 | 0.2244 / 0.720 | 0.1055 | 0.314 |
+| HISTORY | random forest | 0.0331 / 0.086 | 0.0529 / 0.142 | 0.0812 / 0.223 | 0.2335 / 0.766 | 0.1002 | 0.304 |
+| HISTORY | XGBoost | 0.0338 / 0.089 | 0.0525 / 0.142 | 0.0792 / 0.220 | 0.2189 / 0.719 | 0.0961 | 0.292 |
+| + HVAC | ridge | 0.0369 / 0.098 | 0.0602 / 0.162 | 0.0947 / 0.256 | 0.2257 / 0.721 | 0.1044 | 0.309 |
+| + HVAC | random forest | 0.0329 / 0.085 | 0.0528 / 0.141 | 0.0807 / 0.222 | 0.2229 / 0.724 | 0.0973 | 0.293 |
+| + HVAC | **XGBoost** | 0.0329 / 0.086 | 0.0509 / 0.139 | 0.0764 / 0.213 | 0.2134 / 0.700 | **0.0934** | 0.284 |
+| + occupancy now | ridge | 0.0374 / 0.099 | 0.0613 / 0.165 | 0.0969 / 0.261 | 0.2262 / 0.723 | 0.1054 | 0.312 |
+| + occupancy now | random forest | 0.0329 / 0.086 | 0.0529 / 0.142 | 0.0809 / 0.223 | 0.2239 / 0.728 | 0.0977 | 0.294 |
+| + occupancy now | XGBoost | 0.0330 / 0.088 | 0.0512 / 0.140 | 0.0766 / 0.213 | 0.2136 / 0.699 | 0.0936 | 0.285 |
+| + predicted occupancy | ridge | 0.0369 / 0.098 | 0.0598 / 0.163 | 0.0935 / 0.258 | 0.2277 / 0.734 | 0.1045 | 0.313 |
+| + predicted occupancy | random forest | 0.0331 / 0.086 | 0.0531 / 0.142 | 0.0809 / 0.223 | 0.2242 / 0.729 | 0.0978 | 0.295 |
+| + predicted occupancy | XGBoost | 0.0333 / 0.088 | 0.0514 / 0.142 | 0.0770 / 0.216 | 0.2132 / 0.698 | 0.0937 | 0.286 |
+| *upper bound: true future occupancy* | ridge | 0.0370 / 0.098 | 0.0603 / 0.163 | 0.0950 / 0.257 | 0.2278 / 0.731 | 0.1050 | 0.312 |
+| *upper bound: true future occupancy* | random forest | 0.0329 / 0.086 | 0.0531 / 0.142 | 0.0807 / 0.223 | 0.2236 / 0.728 | 0.0976 | 0.294 |
+| *upper bound: true future occupancy* | XGBoost | 0.0333 / 0.089 | 0.0515 / 0.145 | 0.0765 / 0.217 | 0.2135 / 0.698 | 0.0937 | 0.287 |
+
+### SolAce backtest
+
+Four origins inside the validation year (2021-07-01, 09-30, 12-30, 2022-03-31), three seeds, XGBoost, 7,532 to 7,675 occupied rows. PMV error / temperature error in K:
+
+| | 15 min | 30 min | 60 min | 1 day |
+| --- | --- | --- | --- | --- |
+| Persistence | 0.0383 / 0.108 | 0.0620 / 0.182 | 0.0983 / 0.306 | 0.2405 / 0.777 |
+| HISTORY | 0.0336 / 0.088 | 0.0523 / 0.142 | 0.0793 / 0.219 | 0.2182 / 0.718 |
+| + HVAC (chosen) | 0.0328 / 0.086 | 0.0511 / 0.139 | 0.0769 / 0.213 | 0.2158 / 0.710 |
+| + occupancy now | 0.0329 / 0.087 | 0.0514 / 0.140 | 0.0768 / 0.213 | 0.2148 / 0.707 |
+| + predicted occupancy | 0.0332 / 0.088 | 0.0515 / 0.142 | 0.0771 / 0.215 | 0.2159 / 0.710 |
+
+The spread between seeds is 0.0014 or less. Diebold-Mariano tests on daily means, Holm correction over all 12:
+
+| Question | Horizon | Difference in PMV error | Of daily means | DM | p | Holm p | Days |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| H6 chosen − persistence | 15 | −0.0055 | −0.0057 | −9.66 | 3.9e-19 | 4.3e-18 | 268 |
+| | 30 | −0.0109 | −0.0110 | −8.82 | 1.5e-16 | 1.5e-15 | 268 |
+| | 60 | −0.0214 | −0.0237 | −9.86 | 9.6e-20 | 1.1e-18 | 268 |
+| | 1440 | −0.0246 | −0.0145 | −1.79 | 0.075 | 0.38 | 264 |
+| H7 HVAC − history | 15 | −0.0008 | −0.0008 | −6.31 | 1.2e-09 | 1e-08 | 268 |
+| | 30 | −0.0012 | −0.0012 | −5.88 | 1.2e-08 | 9.9e-08 | 268 |
+| | 60 | −0.0024 | −0.0021 | −4.50 | 1e-05 | 7.2e-05 | 268 |
+| | 1440 | −0.0024 | −0.0022 | −1.41 | 0.16 | 0.64 | 264 |
+| H8 predicted − occupancy now | 15 | +0.0004 | +0.0003 | 3.78 | 0.0002 | 0.0012 | 268 |
+| | 30 | +0.0002 | +0.0001 | 1.35 | 0.18 | 0.64 | 268 |
+| | 60 | +0.0003 | +0.0001 | 0.35 | 0.73 | 1 | 268 |
+| | 1440 | +0.0011 | +0.0006 | 0.62 | 0.53 | 1 | 264 |
+
+### Other measures of the chosen models
+
+| | 15 min | 30 min | 60 min | 1 day |
+| --- | --- | --- | --- | --- |
+| ROBOD: right about \|PMV\| > 0.5, model / persistence | 97.7% / 96.7% | 96.4% / 94.8% | 94.1% / 91.5% | 91.2% / 90.9% |
+| SolAce: the same | 97.5% / 97.3% | 96.0% / 95.2% | 93.7% / 92.3% | 85.1% / 83.2% |
+| ROBOD: humidity error in % RH, model / persistence | 0.29 / 0.42 | 0.48 / 0.75 | 0.81 / 1.36 | 1.74 / 1.80 |
+
+"Right about the limit" looks high for both methods because both buildings sit on one side of the limit most of the time with today's defaults (section 10).
+
+### The endpoint
+
+`POST /v1/comfort/forecast` joins the two forecasts with the limits of the zone and the allowed temperature range. On this laptop, five ROBOD zones at four horizons take about 1.2 s (median of 11 requests; 1.4 s the slowest), of which about 0.5 s is the occupancy forecast. Data are read once per request.
+
+### What did not work
+
+- **Occupancy as an input:** no gain with random forest or XGBoost, whether measured, predicted or known in advance. Knowing the true future occupancy changes the mean PMV error by 0.0004 at most against occupancy now, and never beats `HISTORY_HVAC` on the chosen algorithms. Ridge gains a little from it on SolAce, but stays far behind.
+- **One day ahead:** on ROBOD no model beats persistence. On SolAce the error is lower, but the difference is not significant.
+- **Ridge on ROBOD:** worse than persistence on the mean, because of the one-day horizon.
+- **Predicted occupancy on ROBOD:** could not be tested, too little training data.
+
+### Limits of these results
+
+- **ROBOD is weak evidence:** 13 training days, 23 validation days at most, one semester.
+- **The backtest repeats the choice made on the same validation year**, so its H6 result for the chosen model is somewhat optimistic. H7 and H8 compare fixed pairs.
+- **The errors hold for the assumed clothing, air speed and activity.** These assumptions change PMV more than the forecast error does (section 10).
+- **Weather is not forecast.** The outdoor temperature of the issue time stands in for that of the target time, in clothing too.
+- **A forecast is not a what-if.** The allowed range says which temperatures are comfortable, not what a setpoint change would do.
