@@ -1,6 +1,6 @@
 # S2 — Occupancy and thermal comfort: method and evaluation
 
-Status: service `occupancy-comfort` 0.1.0. The numbers come from models stored in `ml.model`, retrained and evaluated on 2026-12-07 after the PR #2 review fixes (section 7).
+Status: service `occupancy-comfort` 0.2.0, contract 1.1.0. Version 0.2.0 changes what responses say about themselves (filled inputs, end of the data and real lead time, occupied-hour violations), not any prediction or PMV value. The numbers come from models stored in `ml.model`, retrained and evaluated on 2026-12-07 after the PR #2 review fixes (section 7).
 
 ## 1. Scope
 
@@ -190,8 +190,7 @@ So the database applied relative air speed but not the dynamic clothing correcti
 7. **Current presence can be gap-filled.** On SolAce, "current" presence may be a gap-filled value (quality 1) but is labelled MEASURED_PRESENCE. Targets use measured values only.
 8. **Single split and seed;** no cross-validation.
 9. **The comfort-class model is trained by CLI** (`occupancy.experiments comfort`). The job API's `TrainRequest` requires a `building_id`, which survey data lack.
-10. **Not done yet:** deep occupancy models; service-account tokens for backend → S2 calls; CI.
-11. **A missing sensor is imputed silently.** A sensor with no data over the 8-day lookback is a missing model input. It is imputed (linear, random forest) or handled natively (XGBoost), and is not reported in the response.
+10. **Not done yet:** deep occupancy models; service-account tokens for backend → S2 calls.
 
 ## 7. Review fixes (PR #2)
 

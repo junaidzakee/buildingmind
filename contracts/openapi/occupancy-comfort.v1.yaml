@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S2 Occupancy and Comfort
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Zone occupancy prediction, PMV/PPD comfort evaluation, comfort scores and
     occupancy-dependent comfort constraints. Consumers: backend, agentic-ai
@@ -69,7 +69,7 @@ paths:
                           - { horizon_min: 30, lead_time_min: 15, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, presence_prob: 0.93 }
                         assumptions:
                           - { field: occupancy_yesterday, value: null, unit: null, reason: 'no value one day before the target time; affects horizons 30 min; filled with the training median' }
-                    provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.0.0 }
+                    provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.1.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
         '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
         '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
@@ -129,7 +129,7 @@ paths:
                           - { field: air_velocity, value: 0.1, unit: m/s, reason: not provided; dataset nest-solace-prepared has no air_velocity }
                           - { field: metabolic_rate, value: 1.2, unit: met, reason: not provided; seated office work assumed }
                           - { field: clothing, value: 0.46, unit: clo, reason: not provided; Schiavon and Lee (2013) model from outdoor temperature }
-                    provenance: { module: occupancy-comfort, contract_version: 1.0.0 }
+                    provenance: { module: occupancy-comfort, contract_version: 1.1.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
 
   /v1/comfort/constraints:

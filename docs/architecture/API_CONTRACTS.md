@@ -251,7 +251,7 @@ Pure calculation plus learned comfort class. Accepts many zone conditions in one
       ]
     }
   ],
-  "provenance": { "module": "occupancy-comfort", "contract_version": "1.0.0" }
+  "provenance": { "module": "occupancy-comfort", "contract_version": "1.1.0" }
 }
 ```
 `comfort_class`: `COLD` · `COOL` · `ACCEPTABLE` · `WARM` · `HOT`.

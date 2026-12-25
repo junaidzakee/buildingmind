@@ -5,7 +5,7 @@ energy only, + weather, + weather + occupancy.
 """
 
 SERVICE = "forecasting"
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 CONTRACT_VERSION = "1.3.0"
 TRAIN_JOB = "forecasting.train"
 EVALUATE_JOB = "forecasting.evaluate"
