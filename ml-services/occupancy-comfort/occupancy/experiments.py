@@ -23,7 +23,7 @@ import logging
 
 from bm_common import db, registry
 from bm_common.problems import ApiError
-from occupancy import FEATURE_SETS, HOLIDAY_SETS, HORIZONS, SERVICE, TEMPERATURE_SETS, backtest, comfort_model, training
+from occupancy import FEATURE_SETS, HOLIDAY_SETS, HORIZONS, SERVICE, TEMPERATURE_SETS, backtest, comfort_model, scoring_guard, training
 from occupancy.algorithms import ALGORITHMS, COUNT_METHODS, count_methods
 
 log = logging.getLogger("bm.occupancy.experiments")
@@ -95,11 +95,12 @@ def run_days(args) -> None:
 def final_test(kind: str, model_id: str) -> None:
     """Scores one registered model on test; refused when it already has test results."""
     with db.connect() as conn:
-        metrics = registry.get(conn, SERVICE, model_id)["metrics"] or {}
-    if metrics.get("kind") != kind:
-        raise SystemExit(f"model {model_id} is not a model of kind '{kind}'")
-    if any(k.startswith("test_") for k in metrics):
-        raise SystemExit(f"model {model_id} was already scored on test; a model is scored on test once")
+        if (registry.get(conn, SERVICE, model_id)["metrics"] or {}).get("kind") != kind:
+            raise SystemExit(f"model {model_id} is not a model of kind '{kind}'")
+        try:
+            scoring_guard.check(conn, [model_id], "test")
+        except ApiError as exc:
+            raise SystemExit(exc.detail) from None
     log.warning("scoring model %s on the TEST data", model_id)
     if kind == comfort_model.KIND:
         comfort_model.evaluate(model_id, "test")

@@ -11,7 +11,7 @@ import logging
 from bm_common import db, jobs, registry
 from bm_common.jobs import JobContext, PermanentJobError
 from bm_common.problems import ApiError
-from occupancy import EVALUATE_JOB, SERVICE, TRAIN_JOB, comfort_model, deep, training
+from occupancy import EVALUATE_JOB, SERVICE, TRAIN_JOB, comfort_model, deep, scoring_guard, training
 
 
 def handle_train(ctx: JobContext) -> dict:
@@ -27,7 +27,9 @@ def handle_evaluate(ctx: JobContext) -> dict:
     """Occupancy models are scored on the building's split; comfort-class models on the survey
     buildings of the same split name."""
     try:
-        split = training.check_evaluate(ctx.payload.get("model_ids"), ctx.payload.get("split", "test"))
+        split = training.check_evaluate(ctx.payload.get("model_ids"), ctx.payload.get("split", scoring_guard.DEFAULT_SPLIT))
+        with db.connect() as conn:
+            scoring_guard.check(conn, ctx.payload["model_ids"], split)   # before any of them is scored
         occupancy_ids, results = [], []
         for model_id in ctx.payload["model_ids"]:
             with db.connect() as conn:

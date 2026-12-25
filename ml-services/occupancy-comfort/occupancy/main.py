@@ -16,7 +16,7 @@ from bm_common.jobs import enqueue
 from bm_common.problems import ApiError
 from bm_common.service import create_app
 from occupancy import CONTRACT_VERSION, EVALUATE_JOB, HORIZONS, SERVICE, TRAIN_JOB, VERSION
-from occupancy import comfort, predict, training
+from occupancy import comfort, predict, scoring_guard, training
 
 app = create_app(SERVICE, VERSION, CONTRACT_VERSION, required_capabilities=["zone_air_temperature"],
                  optional_capabilities=["occupancy_measured", "occupancy_presence", "indoor_humidity", "co2",
@@ -129,11 +129,12 @@ def activate(model_id: str):
 @app.post("/v1/evaluate", tags=["models"], status_code=202, dependencies=[TRAIN])
 def evaluate(body: Any = Body(...)):
     body = _object(body)
-    ids, split = body.get("model_ids"), body.get("split", "test")
-    training.check_evaluate(ids, split)
+    ids, split = body.get("model_ids"), body.get("split", scoring_guard.DEFAULT_SPLIT)
+    name = training.check_evaluate(ids, split)
     with db.connect() as conn:
         for model_id in ids:
             registry.get(conn, SERVICE, model_id)
+        scoring_guard.check(conn, ids, name)
         job_id = enqueue(conn, EVALUATE_JOB, {"model_ids": ids, "split": split}, SERVICE)
     return JSONResponse({"job_id": job_id, "status": "QUEUED"}, status_code=202, headers={"Location": f"/v1/jobs/{job_id}"})
 

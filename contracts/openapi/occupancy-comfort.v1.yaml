@@ -7,6 +7,9 @@ info:
     occupancy-dependent comfort constraints. Consumers: backend, agentic-ai
     (Occupancy Agent), digital-twin, optimization.
     See docs/architecture/API_CONTRACTS.md section 5.
+
+    POST /v1/evaluate scores on validation when no split is given. A model is scored on test
+    once; a second request is refused with 409 CONFLICT.
 servers:
   - url: http://occupancy-comfort:8102
 security:
