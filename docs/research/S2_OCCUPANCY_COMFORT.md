@@ -550,7 +550,7 @@ The outdoor-temperature model gives 0.46 clo on average.
 | Humidity 40% | −0.89 | 0.9% | 78.9% | 20.2% |
 | Humidity 60% | −0.77 | 1.2% | 71.1% | 27.6% |
 
-Humidity matters least. The outdoor-temperature model gives 0.59 clo on average. SolAce looks too cool mainly in summer (88.8% of occupied steps, against 48.0% in winter), when that model assumes light clothing in rooms at about 22 °C.
+Humidity matters least. The outdoor-temperature model gives 0.59 clo on average. SolAce looks too cool mainly in summer (88.8% of occupied steps, against 48.0% in winter), when that model assumes light clothing in rooms at about 23 °C.
 
 ### Can ceiling-fan use be seen?
 
@@ -560,7 +560,7 @@ Taking a fan as running when its energy is above the 95th percentile of empty st
 
 ### What people in similar buildings said
 
-ASHRAE Database II, training and validation buildings only. PMV uses each record's own measured air speed, clothing and activity. The intervals resample whole buildings.
+ASHRAE Database II, training and validation buildings only. PMV uses each record's own measured air speed, clothing and activity. The intervals resample whole buildings. A record exactly at a band edge counts in both bands.
 
 - **Singapore alone is too small:** 236 complete votes from 2 air-conditioned buildings, 94% of them from one. No conclusion.
 - **Air-conditioned buildings in tropical climates** (climate names starting with "tropical" or "wet equatorial") are enough: 5,478 complete votes from 49 buildings.
