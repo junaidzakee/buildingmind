@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import pandas as pd
 import pytest
 
 from tests.test_occupancy_comfort import assert_contract, trained  # noqa: F401 - session fixture
@@ -77,3 +78,23 @@ def test_xgboost_says_it_handles_the_gap_itself(trained, env):  # noqa: F811
         entry, = assumptions(ask(zones=["z-a"], horizons=[60]))["z-a"]
     assert entry["reason"] == ("no data in the 8-day lookback; affects horizons 60 min; "
                                "handled by the model as a missing value")
+
+
+# ---------------------------------------------------------------- true lead time (step 4)
+@pytest.mark.parametrize("issue,data_through", [
+    ("2022-02-14T03:00:00Z", "2022-02-14T03:15:00Z"),
+    ("2022-02-14T03:07:30Z", "2022-02-14T03:15:00Z"),   # not on a 15-min boundary: floored first
+])
+def test_lead_time_counts_from_the_end_of_the_data(linear_with_sensors, env, issue, data_through):  # noqa: F811
+    """The step labelled 03:00 covers 03:00-03:15, so the data run to 03:15 and the next step
+    (horizon 15) starts exactly there: no lead at all."""
+    with active(env, linear_with_sensors["model_id"]):
+        response = ask(issue)
+    assert_contract(response, RESPONSE)
+    assert response["data_through"] == data_through
+    for zone in response["predictions"]:
+        assert [(p["horizon_min"], p["lead_time_min"]) for p in zone["forecast"]] == [
+            (15, 0), (30, 15), (60, 45), (1440, 1425)]
+        for p in zone["forecast"]:   # the lead is the time from the last data to the start of the target step
+            lead = pd.Timestamp(p["target_time"]) - pd.Timestamp(response["data_through"])
+            assert lead == pd.Timedelta(minutes=p["lead_time_min"])

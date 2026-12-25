@@ -183,12 +183,13 @@ Consumers: **BE**, **S5** Occupancy Agent, **S4** (comfort per scenario step), *
 ```
 ```json
 {
+  "data_through": "2021-10-05T09:15:00Z",
   "predictions": [
     {
       "zone_id": "z-room1",
       "current": { "count": 35, "presence": true, "source": "MEASURED_COUNT" },
       "forecast": [
-        { "horizon_min": 30, "target_time": "2021-10-05T09:30:00Z", "count": 12, "count_lower": 6, "count_upper": 19, "presence_prob": 0.93 }
+        { "horizon_min": 30, "lead_time_min": 15, "target_time": "2021-10-05T09:30:00Z", "count": 12, "count_lower": 6, "count_upper": 19, "presence_prob": 0.93 }
       ],
       "assumptions": [
         { "field": "occupancy_yesterday", "value": null, "unit": null, "reason": "no value one day before the target time; affects horizons 30 min; filled with the training median" }
@@ -199,6 +200,8 @@ Consumers: **BE**, **S5** Occupancy Agent, **S4** (comfort per scenario step), *
 }
 ```
 Counts are returned only when the dataset has `occupancy_measured`; otherwise only `presence_prob`.
+
+**Time.** A 15-minute step is labelled by its start: the step 09:00 covers 09:00 to 09:15 and is complete only at 09:15. Live callers should therefore pass the start of the **last completed step** as `issue_time` (at 09:15, pass 09:00). `horizon_min` counts from the start of that step; `data_through` is where the data end (`issue_time` floored to the step, plus 15 minutes) and `lead_time_min` is the real time ahead (`horizon_min` − 15), so the "15-minute" forecast has a lead of 0.
 
 `assumptions` lists, per zone, the model inputs that had no value (a dead sensor, a gap in the history), with the horizons they affect and how the model treats them. It is empty when nothing was missing.
 

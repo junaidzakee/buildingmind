@@ -33,7 +33,10 @@ paths:
       operationId: predictOccupancy
       tags: [occupancy]
       summary: Current and predicted occupancy per zone
-      description: Counts are returned only when the dataset has the occupancy_measured capability; otherwise presence probability only. Synthetic occupancy is never returned as a prediction.
+      description: |
+        Counts are returned only when the dataset has the occupancy_measured capability; otherwise presence probability only. Synthetic occupancy is never returned as a prediction.
+
+        Time: a 15-minute step is labelled by its start, so the step 09:00 covers 09:00 to 09:15 and is complete only at 09:15. issue_time names the newest step the prediction uses. **Live callers should pass the start of the last completed step** (at 09:15, pass 09:00); passing the current time would use a step that is still being measured. horizon_min counts from the start of that step; data_through and lead_time_min give the end of the data used and the real time ahead.
       security: [ { serviceAuth: [occupancy:read] } ]
       parameters:
         - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
@@ -58,11 +61,12 @@ paths:
               examples:
                 robod:
                   value:
+                    data_through: '2021-10-05T09:15:00Z'
                     predictions:
                       - zone_id: z-room1
                         current: { count: 35, presence: true, source: MEASURED_COUNT }
                         forecast:
-                          - { horizon_min: 30, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, presence_prob: 0.93 }
+                          - { horizon_min: 30, lead_time_min: 15, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, presence_prob: 0.93 }
                         assumptions:
                           - { field: occupancy_yesterday, value: null, unit: null, reason: 'no value one day before the target time; affects horizons 30 min; filled with the training median' }
                     provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.0.0 }
@@ -204,7 +208,9 @@ components:
           type: array
           minItems: 1
           items: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
-        issue_time: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        issue_time:
+          $ref: 'common.v1.yaml#/components/schemas/Timestamp'
+          description: Start of the newest 15-minute step to use; floored to the step. Live callers pass the start of the last completed step.
         horizons_min:
           type: array
           minItems: 1
@@ -222,7 +228,11 @@ components:
       type: object
       required: [horizon_min, target_time, presence_prob]
       properties:
-        horizon_min: { type: integer }
+        horizon_min: { type: integer, description: Minutes from the start of the newest step used (issue_time) to the start of the target step. }
+        lead_time_min:
+          type: integer
+          minimum: 0
+          description: Minutes from the end of the data used (data_through) to the start of the target step, horizon_min - 15. 0 means the target step starts as the data end.
         target_time: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
         count: { type: [number, 'null'], minimum: 0 }
         count_lower: { type: [number, 'null'], minimum: 0 }
@@ -252,6 +262,9 @@ components:
         predictions:
           type: array
           items: { $ref: '#/components/schemas/ZoneOccupancy' }
+        data_through:
+          $ref: 'common.v1.yaml#/components/schemas/Timestamp'
+          description: End of the newest step used, the floored issue_time plus 15 minutes. The prediction uses no data after it.
         provenance: { $ref: 'common.v1.yaml#/components/schemas/Provenance' }
 
     ComfortItem:

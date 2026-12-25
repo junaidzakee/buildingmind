@@ -53,7 +53,8 @@ def _assumptions(gaps: dict[str, dict[str, set]], frame: pd.DataFrame, sensors: 
 
 
 def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
-    """req is checked by main; issue_time is a UTC Timestamp."""
+    """req is checked by main; issue_time is a UTC Timestamp. It names the newest step used: steps are
+    labelled by their start, so the data run to 15 minutes after it (data_through)."""
     building_id, zone_ids, horizons = req["building_id"], req["zone_ids"], req["horizons_min"]
     issue = req["issue_time"].floor(f"{STEP_MIN}min")
     with db.connect() as conn:
@@ -111,8 +112,8 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
         cnt = algorithms.count_pred(part["count"], X) if part.get("count") is not None else None
         target = issue + pd.Timedelta(minutes=h)
         for j, zone in enumerate(fs.meta["zone"][at]):
-            p = {"horizon_min": h, "target_time": _iso(target), "presence_prob": round(float(prob[j]), 4),
-                 "count": None, "count_lower": None, "count_upper": None}
+            p = {"horizon_min": h, "lead_time_min": h - STEP_MIN, "target_time": _iso(target),
+                 "presence_prob": round(float(prob[j]), 4), "count": None, "count_lower": None, "count_upper": None}
             if cnt is not None:
                 lo, hi = part["count_q"]
                 p.update(count=round(float(cnt[j]), 2), count_lower=round(max(0.0, float(cnt[j] + lo)), 2),
@@ -126,7 +127,8 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
         with conn.cursor() as cur:
             cur.executemany("""INSERT INTO occ.prediction (id, zone_id, model_id, issued_at, target_ts, count, presence_prob, source)
                                VALUES (%s, %s, %s, %s, %s, %s, %s, 'PREDICTED')""", stored)
-    return {"predictions": [out[z] for z in zone_ids], "provenance": _provenance(row)}
+    return {"data_through": _iso(issue + pd.Timedelta(minutes=STEP_MIN)),
+            "predictions": [out[z] for z in zone_ids], "provenance": _provenance(row)}
 
 
 def evaluate_comfort(req: dict[str, Any]) -> dict[str, Any]:
