@@ -12,7 +12,7 @@ import pandas as pd
 from bm_common import db, registry
 from bm_common.problems import ApiError
 from occupancy import CONTRACT_VERSION, SERVICE, STEP_MIN, algorithms, comfort, comfort_model, constraints, features
-from occupancy.data import LOOKBACK, building_info, load_zones, zone_info
+from occupancy.data import LOOKBACK, building_info, load_holidays, load_zones, zone_info
 
 MAX_SCORE_DAYS = 92
 
@@ -75,7 +75,7 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
         if unseen:  # a zone indicator the model never saw would be all zeros
             raise ApiError("MODEL_NOT_READY", f"model {row['model_id']} was not trained on zones {unseen}; retrain it")
         frames = load_zones(conn, building_id, zone_ids, issue - LOOKBACK, issue + pd.Timedelta(minutes=STEP_MIN))
-    spec = bundle["spec"]
+        holidays = load_holidays(conn, bundle["timezone"])
     has_count = bundle["has_count"]
     out: dict[str, dict[str, Any]] = {}
     for zone in zone_ids:
@@ -94,7 +94,7 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
     stored = []
     gaps: dict[str, dict[str, dict[str, set]]] = {z: {} for z in zone_ids}
     for h in horizons:
-        fs = features.build(frames, bundle["zones"], h, spec["feature_set"], bundle["timezone"], has_count, bundle["sensors"])
+        fs = features.for_model(bundle, frames, h, holidays)
         at = (fs.meta["issue"] == issue).to_numpy()
         if sorted(fs.meta["zone"][at]) != sorted(zone_ids):  # every accepted zone has a feature row
             raise RuntimeError(f"feature rows at {_iso(issue)} do not match zones {zone_ids}")

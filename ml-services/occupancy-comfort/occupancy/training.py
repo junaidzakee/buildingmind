@@ -32,7 +32,7 @@ from bm_common import db, registry, validation
 from bm_common.metrics import classification_report, mae, rmse
 from bm_common.problems import ApiError
 from occupancy import FEATURE_SETS, HORIZONS, SERVICE, algorithms, features
-from occupancy.data import LOOKBACK, building_info, load_zones, window
+from occupancy.data import LOOKBACK, building_info, load_holidays, load_zones, window
 
 log = logging.getLogger("bm.occupancy")
 Progress = Callable[[float, str], None]
@@ -176,14 +176,19 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
         tr_start, tr_end = window(info.split, "train")
         va_start, va_end = window(info.split, "validation")
         frames = load_zones(conn, s["building_id"], info.zones, tr_start - LOOKBACK, va_end)
+        holidays = load_holidays(conn, info.timezone)
     report(0.1, f"loaded {len(frames)} zones")
     train_frames = {z: f[f.index < tr_end] for z, f in frames.items()}
     sensors = features.available_sensors(train_frames, info.sensors, s["feature_set"])
+    inputs, left_out = features.calendar_inputs(
+        s["feature_set"], {z: f[f.index >= tr_start] for z, f in train_frames.items()}, holidays, info.timezone)
     bundle: dict[str, Any] = {"spec": s, "zones": info.zones, "timezone": info.timezone, "has_count": info.has_count,
-                              "sensors": sensors, "models": {}, "profile": {}}
+                              "sensors": sensors, "inputs": inputs, "models": {}, "profile": {}}
     metrics: dict[str, Any] = {"kind": "occupancy", "has_count": info.has_count, "zones": len(info.zones)}
+    if left_out:
+        metrics["left_out"] = left_out
     for i, h in enumerate(s["horizons"], 1):
-        fs = features.build(frames, info.zones, h, s["feature_set"], info.timezone, info.has_count, sensors)
+        fs = features.for_model(bundle, frames, h, holidays)
         tr, va = rows(fs, tr_start, tr_end), rows(fs, va_start, va_end)
         tr_p, va_p = tr & fs.presence.notna().to_numpy(), va & fs.presence.notna().to_numpy()
         if tr_p.sum() < MIN_TRAIN_ROWS or va_p.sum() < MIN_VALIDATION_ROWS:
@@ -236,10 +241,10 @@ def evaluate(model_ids: Any, split: Any = "test", progress: Progress | None = No
             info = building_info(conn, s["building_id"])
             start, end = window(info.split, name)
             frames = load_zones(conn, s["building_id"], bundle["zones"], start - LOOKBACK, end)
+            holidays = load_holidays(conn, bundle["timezone"])
         out: dict[str, Any] = {}
         for h in bundle["models"]:
-            fs = features.build(frames, bundle["zones"], h, s["feature_set"], bundle["timezone"], bundle["has_count"],
-                                bundle["sensors"])
+            fs = features.for_model(bundle, frames, h, holidays)
             out.update(scores(bundle, h, fs, rows(fs, start, end), name, with_coverage=name == "test"))
         with db.connect() as conn:
             conn.execute("UPDATE ml.model SET metrics = metrics || %s WHERE id = %s", (Jsonb(out), model_id))

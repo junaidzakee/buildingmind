@@ -10,13 +10,14 @@ values (quality 1) may still serve as inputs.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 import pandas as pd
 import psycopg
 
 from bm_common.problems import ApiError
+from bm_common.regions import holiday_region
 from occupancy import SENSOR_TYPES, STEP_MIN
 
 OCCUPANCY_TYPES = ("occupancy_count", "occupancy_presence")
@@ -55,6 +56,12 @@ def building_info(conn: psycopg.Connection, building_id: str, need_split: bool =
     sensors = [s for s in SENSOR_TYPES if any(r["point_type"] == s for r in rows)]
     return BuildingInfo(building_id, b["timezone"], occ[0]["dataset_id"], split, zones,
                         any(r["point_type"] == "occupancy_count" for r in occ), sensors)
+
+
+def load_holidays(conn: psycopg.Connection, timezone: str) -> set[date]:
+    """The public holidays of the building's own region; empty when it has no known region."""
+    return {r["day"] for r in conn.execute("SELECT day FROM ctx.holiday WHERE region = %s",
+                                           (holiday_region(timezone),)).fetchall()}
 
 
 def zone_info(conn: psycopg.Connection, zone_id: str) -> dict[str, Any]:
