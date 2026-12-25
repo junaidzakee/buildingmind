@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bm-occupancy-comfort"
-version = "0.2.0"
+version = "0.3.0"
 description = "BuildingMind S2: zone occupancy prediction and thermal comfort"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -14,6 +14,7 @@ dependencies = [
   "xgboost==3.4.1",
   "joblib==1.6.0",
   "pythermalcomfort==4.8.1",
+  "torch==2.15.0",
 ]
 
 [project.optional-dependencies]

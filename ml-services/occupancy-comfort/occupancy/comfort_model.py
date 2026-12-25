@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
@@ -47,7 +48,12 @@ def split_of(building: Any) -> str:
     return "train" if bucket < 6 else "validation" if bucket < 8 else "test"
 
 
-def load_survey(conn) -> pd.DataFrame:
+SPLITS = ("train", "validation", "test")
+
+
+def load_survey(conn, splits: tuple[str, ...] = SPLITS) -> pd.DataFrame:
+    """Survey records of the given splits. The split is a hash of the building id computed here, so
+    the query reads every record; those of other splits are dropped before anything uses them."""
     rows = conn.execute("""SELECT record FROM occ.comfort_survey WHERE dataset_id = %s
                              AND record ->> 'air_temperature_degc' IS NOT NULL
                              AND record ->> 'thermal_sensation' IS NOT NULL""", (DATASET,)).fetchall()
@@ -58,7 +64,7 @@ def load_survey(conn) -> pd.DataFrame:
     for c in (*FIELDS, "thermal_sensation", "pmv"):
         df[c] = pd.to_numeric(df.get(c), errors="coerce")
     df["split"] = df["source_building_id"].map(split_of)
-    return df
+    return df[df["split"].isin(splits)]
 
 
 def items_from(df: pd.DataFrame) -> list[dict[str, Any]]:
@@ -142,7 +148,7 @@ def train(algorithm: str, job_id: str | None = None) -> dict[str, Any]:
                        errors=[{"field": "algorithm", "message": f"one of {list(ALGORITHMS)}"}])
     started = time.time()
     with db.connect() as conn:
-        df = load_survey(conn)
+        df = load_survey(conn, ("train", "validation"))
     tr = df[df["split"] == "train"]
     X, _ = featurise(items_from(tr))
     model = _fit(algorithm, X, comfort.comfort_class(tr["thermal_sensation"].to_numpy()))
@@ -152,9 +158,10 @@ def train(algorithm: str, job_id: str | None = None) -> dict[str, Any]:
     metrics["train_seconds"] = round(time.time() - started, 1)
     bundle = {"kind": KIND, "algorithm": algorithm, "model": model, "columns": list(COLUMNS),
               "standard": "ISO7730_PMV"}
+    version = f"{algorithm}-{datetime.now(timezone.utc):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}"
     with db.connect() as conn:
         row = registry.save(conn, SERVICE, bundle, building_id=None, dataset_id=DATASET, algorithm=algorithm,
-                            name="comfort-class-ashrae-db2", version=f"{algorithm}-{datetime.now(timezone.utc):%Y%m%d%H%M%S}",
+                            name="comfort-class-ashrae-db2", version=version,
                             feature_set="COMFORT_INPUTS_PMV", metrics=metrics, config={"algorithm": algorithm},
                             split="validation", job_id=job_id)
     return registry.summary(row)
@@ -164,8 +171,8 @@ def evaluate(model_id: str, split: str = "test") -> dict[str, Any]:
     with db.connect() as conn:
         row = registry.get(conn, SERVICE, model_id)
         bundle = registry.load(row)
-        df = load_survey(conn)
-    out = _score(bundle["model"], df[df["split"] == split], split)
+        df = load_survey(conn, (split,))
+    out = _score(bundle["model"], df, split)
     with db.connect() as conn:
         conn.execute("UPDATE ml.model SET metrics = metrics || %s WHERE id = %s",
                      (Jsonb({k: (None if v != v else v) for k, v in out.items()}), model_id))

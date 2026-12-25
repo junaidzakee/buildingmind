@@ -11,7 +11,7 @@ import logging
 from bm_common import db, jobs, registry
 from bm_common.jobs import JobContext, PermanentJobError
 from bm_common.problems import ApiError
-from occupancy import EVALUATE_JOB, SERVICE, TRAIN_JOB, comfort_model, training
+from occupancy import EVALUATE_JOB, SERVICE, TRAIN_JOB, comfort_model, deep, training
 
 
 def handle_train(ctx: JobContext) -> dict:
@@ -19,6 +19,8 @@ def handle_train(ctx: JobContext) -> dict:
         return training.train(ctx.payload, job_id=ctx.job_id, progress=ctx.progress)
     except ApiError as exc:  # bad request or missing data: retrying will not help
         raise PermanentJobError(exc.detail, exc.code) from exc
+    except deep.HelperError as exc:  # the same request would fail again
+        raise PermanentJobError(str(exc), "INTERNAL") from exc
 
 
 def handle_evaluate(ctx: JobContext) -> dict:
@@ -39,6 +41,8 @@ def handle_evaluate(ctx: JobContext) -> dict:
         return {"results": results}
     except ApiError as exc:
         raise PermanentJobError(exc.detail, exc.code) from exc
+    except deep.HelperError as exc:  # the same request would fail again
+        raise PermanentJobError(str(exc), "INTERNAL") from exc
 
 
 HANDLERS = {TRAIN_JOB: handle_train, EVALUATE_JOB: handle_evaluate}

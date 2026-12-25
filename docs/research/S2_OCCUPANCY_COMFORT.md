@@ -1,6 +1,6 @@
 # S2 — Occupancy and thermal comfort: method and evaluation
 
-Status: service `occupancy-comfort` 0.2.0, contract 1.1.0. Version 0.2.0 changes what responses say about themselves (filled inputs, end of the data and real lead time, occupied-hour violations), not any prediction or PMV value. The numbers come from models stored in `ml.model`, retrained and evaluated on 2026-12-07 after the PR #2 review fixes (section 7).
+Status: service `occupancy-comfort` 0.3.0, contract 1.2.0. Version 0.3.0 adds holiday and temperature inputs, LSTM and GRU, count methods and the count serving rule; results are in section 9. Version 0.2.0 changed what responses say about themselves (filled inputs, end of the data and real lead time, occupied-hour violations), not any prediction or PMV value. The numbers in sections 3 to 5 come from models stored in `ml.model`, retrained and evaluated on 2026-12-07 after the PR #2 review fixes (section 7).
 
 ## 1. Scope
 
@@ -24,7 +24,8 @@ Synthetic occupancy (the NEST schedule, quality 2) is never read. Only measured 
   - the value at the target's time of day yesterday and last week
   - the calendar at the target time, in local time
   - `WITH_SENSORS` adds CO2, Wi-Fi devices, plug and lighting power now, and their change over the last hour
-- **Algorithms:** logistic or ridge regression, random forest, XGBoost. A presence classifier is always fitted, plus a count regressor where counts are measured.
+  - `CALENDAR_HOLIDAYS` adds public holidays and the season, `WITH_TEMPERATURE` indoor and outdoor temperature up to the issue time, `CALENDAR_HOLIDAYS_TEMPERATURE` both (Phase 2)
+- **Algorithms:** logistic or ridge regression, random forest, XGBoost, and since Phase 2 LSTM and GRU. A presence classifier is always fitted, plus a count regressor where counts are measured.
   - XGBoost early-stops on the last 15% of the training rows, with labels purged and a one-day embargo, then is refit on all training rows. This is the S1 review fix.
 - **Count interval:** 5–95% quantiles of validation residuals; the lower bound is clipped at zero.
 - **Protocol** (the same as S1 after its review):
@@ -182,15 +183,15 @@ So the database applied relative air speed but not the dynamic clothing correcti
 ## 6. Limitations (S2)
 
 1. **ROBOD is small and short:** 13 training days, rooms 1–3 have only 5 validation days, and the test weeks are the semester break. There are no Singapore public holidays in the calendar; Deepavali, 2021-11-04, is in the validation data.
-2. **Count models do not beat persistence on MAE** on ROBOD test. Static count intervals over-cover (92–96%) and are wide.
-3. **SolAce occupancy changed between years.** Presence probabilities are not recalibrated; F1 at 0.5 is below persistence at 60 min and day-ahead.
+2. **The active count model does not beat persistence on MAE** on ROBOD test. Phase 2 found one that does on validation, except at 15 and 30 min; it is not active and not scored on test (section 9). Static count intervals over-cover (92–96%) and are wide.
+3. **SolAce occupancy changed between years.** Presence probabilities are not recalibrated (tried in Phase 2, no gain on validation); F1 at 0.5 is below persistence at 60 min and day-ahead.
 4. **Defaults drive PMV when inputs are missing,** especially met, clothing and air speed. Most building data lack them, so served PMV relies on those defaults.
 5. **The adaptive model uses the outdoor temperature as the running mean** and applies only to spaces without mechanical cooling.
 6. **The comfort class is the PMV class.** The learned class did not meet the activation rule.
 7. **Current presence can be gap-filled.** On SolAce, "current" presence may be a gap-filled value (quality 1) but is labelled MEASURED_PRESENCE. Targets use measured values only.
-8. **Single split and seed;** no cross-validation.
+8. **Single split and seed** for the served models. SolAce's main comparisons were repeated over four origins and three seeds (section 9); ROBOD is too short for that.
 9. **The comfort-class model is trained by CLI** (`occupancy.experiments comfort`). The job API's `TrainRequest` requires a `building_id`, which survey data lack.
-10. **Not done yet:** deep occupancy models; service-account tokens for backend → S2 calls.
+10. **Not done yet:** service-account tokens for backend → S2 calls.
 
 ## 7. Review fixes (PR #2)
 
@@ -258,3 +259,210 @@ The service does not apply the count rule yet: today it serves the active model'
 ### Negative results
 
 Results that contradict a hypothesis, or show no difference, are reported in this document like any other. They are never dropped.
+
+### Addition of 2026-12-25: exploratory check before Phase 2
+
+Added before any Phase 2 model was trained. The rules above are unchanged.
+
+Before Phase 2, an exploratory check on ROBOD training and validation data compared count objectives (XGBoost, 300 trees, `CALENDAR_LAGS`, one seed, data resampled directly from the source files). Test data were not read. Validation MAE in people:
+
+| Horizon | Persistence | Mean, level (the current objective) | Poisson | Median, level | Median, change |
+| --- | --- | --- | --- | --- | --- |
+| 15 min | 0.374 | 0.568 | 0.527 | 0.435 | 0.398 |
+| 30 min | 0.607 | 0.786 | 0.724 | 0.661 | 0.622 |
+| 60 min | 0.970 | 1.021 | 0.914 | 0.926 | 0.878 |
+| 1 day | 1.638 | 1.462 | 1.371 | 1.347 | 1.361 |
+| Mean | 0.897 | 0.959 | 0.884 | 0.842 | 0.815 |
+
+These numbers suggested the design of the Phase 2 count models, so validation results for it are slightly optimistic.
+
+Since this date, `occupancy.experiments` scores validation only. Scoring on test needs `--final-test` with one model id, and is refused for a model that already has test results.
+
+### Addition of 2026-12-25: details fixed during Phase 2
+
+The rules above are unchanged. Everything here was fixed before the run it applies to.
+
+- **Backtest horizons:** 15 min, 60 min and 1 day, to save computing time. The 30-minute horizon has validation scores but no significance test.
+- **Backtest comparisons:** the best deep against the best classical model (H3); `CALENDAR_LAGS` against each new feature set, for the best classical algorithm (H4); the chosen model against persistence. Holm correction covers all 15 tests together.
+- **The count rule is now applied by the service:** a model that does not beat persistence is stored with persistence as the served count (`count_method` in the response).
+- **Recalibration of SolAce probabilities** was tried because the test year is known to be busier: zones were occupied 11.3% of the time in the validation year and 18.9% in the test year. **That knowledge comes from the test period** (scored before Phase 2), so this step was not motivated by training and validation data alone. Its rule: a logistic regression (intercept and slope on the logit) per horizon, both zones together, refitted at the start of each UTC day on the previous 56 days of out-of-fold predictions whose target step had ended. With under 28 days of history the probability is left as it is. It is judged on the backtest folds only, and adopted only if it lowers the Brier score at 2 or more of the 3 horizons and makes none clearly worse (Diebold-Mariano p < 0.05).
+
+## 9. Phase 2 results
+
+**All numbers here are validation results (2026-12-25). Nothing was scored on test and no model was activated.** Defaults were used throughout, nothing was tuned. The models are in `ml.model`; the backtest with every scored prediction is in the artefact folder under `occupancy-comfort/backtests/`.
+
+### Answers
+
+| | Answer | Evidence |
+| --- | --- | --- |
+| H1 Presence models beat persistence | **SolAce: supported.** ROBOD: supported on the mean, weak evidence, not shown at 15 min | SolAce backtest: Brier −0.015, −0.049 and −0.060 at 15 min, 60 min and 1 day, Holm p < 1e-39. ROBOD: −0.018 on the mean [−0.024, −0.009]; at 15 min −0.003 [−0.006, +0.002] |
+| H2 A count model beats persistence on MAE | **Supported on the mean, weak evidence. Not at 15 and 30 min** | ROBOD: −0.093 people [−0.145, −0.029] over 23 days, best of 27 configurations on the same days |
+| H3 LSTM or GRU beats the best classical model | **Not supported** | SolAce backtest: the GRU is worse, +0.0010 at 15 min (Holm p 1e-10), +0.0005 at 60 min (0.061) and at 1 day (0.11) |
+| H4 Temperature and holidays improve presence | **Not supported** on SolAce. ROBOD: temperature not supported (weak evidence), holidays not testable | SolAce backtest: every new input set is worse than `CALENDAR_LAGS` at every horizon |
+
+### Chosen models (READY, not active)
+
+| Building | Model | Presence | Count |
+| --- | --- | --- | --- |
+| SolAce | `701dc31e-2373-47f9-b3af-dc88391c833b` | random forest, `CALENDAR_LAGS` | none (no counts measured) |
+| ROBOD | `050545f5-e809-4131-84c7-71967d8de879` | random forest, `CALENDAR_LAGS` | linear `two_stage`, served by the model |
+
+Several SolAce models are within 0.0006 of the chosen one on this single split. The backtest separates it from the GRU only at 15 min; XGBoost was not backtested.
+
+### SolAce presence, validation Brier score
+
+| Algorithm | Inputs | 15 min | 30 min | 60 min | 1 day | Mean |
+| --- | --- | --- | --- | --- | --- | --- |
+| *Persistence* | | 0.0526 | 0.0803 | 0.0990 | 0.1166 | 0.0871 |
+| *Yesterday* | | 0.1165 | 0.1165 | 0.1165 | 0.1166 | 0.1165 |
+| *Profile* | | 0.0710 | 0.0710 | 0.0710 | 0.0709 | 0.0710 |
+| Random forest | `CALENDAR_LAGS` | 0.0382 | 0.0480 | 0.0511 | 0.0579 | 0.0488 |
+| Random forest | `CALENDAR_HOLIDAYS` | 0.0384 | 0.0483 | 0.0514 | 0.0584 | 0.0491 |
+| XGBoost | `CALENDAR_LAGS` | 0.0379 | 0.0486 | 0.0517 | 0.0584 | 0.0491 |
+| GRU | `CALENDAR_LAGS` | 0.0392 | 0.0486 | 0.0512 | 0.0578 | 0.0492 |
+| LSTM | `CALENDAR_LAGS` | 0.0391 | 0.0483 | 0.0517 | 0.0585 | 0.0494 |
+| GRU | `WITH_TEMPERATURE` | 0.0393 | 0.0495 | 0.0514 | 0.0580 | 0.0495 |
+| XGBoost | `WITH_TEMPERATURE` | 0.0389 | 0.0487 | 0.0524 | 0.0589 | 0.0497 |
+| Random forest | `WITH_TEMPERATURE` | 0.0388 | 0.0489 | 0.0520 | 0.0593 | 0.0498 |
+| LSTM | `WITH_TEMPERATURE` | 0.0394 | 0.0494 | 0.0522 | 0.0591 | 0.0500 |
+| Random forest | `CALENDAR_HOLIDAYS_TEMPERATURE` | 0.0390 | 0.0493 | 0.0524 | 0.0596 | 0.0501 |
+| GRU | `CALENDAR_HOLIDAYS` | 0.0397 | 0.0495 | 0.0533 | 0.0611 | 0.0509 |
+| LSTM | `CALENDAR_HOLIDAYS` | 0.0398 | 0.0499 | 0.0542 | 0.0606 | 0.0511 |
+| GRU | `CALENDAR_HOLIDAYS_TEMPERATURE` | 0.0398 | 0.0501 | 0.0534 | 0.0614 | 0.0512 |
+| XGBoost | `CALENDAR_HOLIDAYS` | 0.0388 | 0.0493 | 0.0527 | 0.0640 | 0.0512 |
+| XGBoost | `CALENDAR_HOLIDAYS_TEMPERATURE` | 0.0392 | 0.0494 | 0.0531 | 0.0634 | 0.0513 |
+| LSTM | `CALENDAR_HOLIDAYS_TEMPERATURE` | 0.0397 | 0.0497 | 0.0548 | 0.0617 | 0.0514 |
+| Linear | `CALENDAR_HOLIDAYS` | 0.0416 | 0.0537 | 0.0586 | 0.0647 | 0.0547 |
+| Linear | `CALENDAR_HOLIDAYS_TEMPERATURE` | 0.0416 | 0.0538 | 0.0587 | 0.0648 | 0.0547 |
+| Linear | `CALENDAR_LAGS` | 0.0416 | 0.0539 | 0.0588 | 0.0649 | 0.0548 |
+| Linear | `WITH_TEMPERATURE` | 0.0417 | 0.0539 | 0.0588 | 0.0650 | 0.0548 |
+
+### SolAce backtest
+
+Four rolling origins, seeds 42, 43 and 44; Brier score, both zones together. The spread between seeds is at most 0.0004 for the GRU and 0.0001 for the forests.
+
+| Model | 15 min | 60 min | 1 day |
+| --- | --- | --- | --- |
+| Random forest, `CALENDAR_LAGS` | 0.03750 | 0.05001 | 0.05702 |
+| GRU, `CALENDAR_LAGS` | 0.03845 | 0.05046 | 0.05751 |
+| Random forest, `CALENDAR_HOLIDAYS` | 0.03771 | 0.05051 | 0.05739 |
+| Random forest, `WITH_TEMPERATURE` | 0.03819 | 0.05110 | 0.05848 |
+| Random forest, `CALENDAR_HOLIDAYS_TEMPERATURE` | 0.03834 | 0.05160 | 0.05874 |
+| *Persistence* | 0.05259 | 0.09901 | 0.11702 |
+
+Difference from random forest with `CALENDAR_LAGS` (positive is worse), with Holm-corrected p over all 15 tests:
+
+| Compared model | 15 min | 60 min | 1 day |
+| --- | --- | --- | --- |
+| GRU (H3) | +0.00095 (1e-10) | +0.00045 (0.061) | +0.00049 (0.11) |
+| `CALENDAR_HOLIDAYS` (H4) | +0.00020 (0.028) | +0.00050 (0.042) | +0.00038 (0.52) |
+| `WITH_TEMPERATURE` (H4) | +0.00069 (2e-10) | +0.00109 (1e-7) | +0.00146 (0.0005) |
+| `CALENDAR_HOLIDAYS_TEMPERATURE` (H4) | +0.00084 (2e-11) | +0.00159 (4e-8) | +0.00173 (0.004) |
+| *Persistence* | +0.01509 (1e-40) | +0.04900 (1e-48) | +0.06000 (3e-44) |
+
+The models compared were chosen on the same validation year, so p-values are somewhat optimistic. The losses caused by the new inputs are small (0.5 to 3% of the Brier score) and significant, except holidays at 1 day.
+
+**Why the new inputs probably did not help.** Holidays are few: SolAce has 4 weekday holidays in the validation year, and the lags already show an empty zone. In the training data, temperature carries almost no information on presence once the hour of the day is known (correlation −0.04 to +0.07); office warming at 06:00 follows the HVAC timetable on empty and occupied days alike. More columns then only add noise.
+
+### ROBOD presence, validation Brier score
+
+| Algorithm | Inputs | 15 min | 30 min | 60 min | 1 day | Mean |
+| --- | --- | --- | --- | --- | --- | --- |
+| *Persistence* | | 0.0243 | 0.0451 | 0.0849 | 0.1120 | 0.0666 |
+| *Yesterday* | | 0.1120 | 0.1120 | 0.1120 | 0.1120 | 0.1120 |
+| *Profile* | | 0.0833 | 0.0831 | 0.0830 | 0.0959 | 0.0863 |
+| Random forest | `CALENDAR_LAGS` | 0.0215 | 0.0340 | 0.0502 | 0.0889 | 0.0486 |
+| Random forest | `WITH_SENSORS` | 0.0218 | 0.0340 | 0.0498 | 0.0893 | 0.0487 |
+| Random forest | `WITH_TEMPERATURE` | 0.0247 | 0.0388 | 0.0551 | 0.0912 | 0.0524 |
+| Linear | `CALENDAR_LAGS` | 0.0221 | 0.0369 | 0.0559 | 0.0977 | 0.0531 |
+| Linear | `WITH_SENSORS` | 0.0237 | 0.0399 | 0.0590 | 0.0975 | 0.0550 |
+| XGBoost | `WITH_SENSORS` | 0.0298 | 0.0432 | 0.0549 | 0.0942 | 0.0555 |
+| Linear | `WITH_TEMPERATURE` | 0.0227 | 0.0381 | 0.0575 | 0.1053 | 0.0559 |
+| XGBoost | `CALENDAR_LAGS` | 0.0314 | 0.0438 | 0.0573 | 0.0919 | 0.0561 |
+| GRU | `WITH_SENSORS` | 0.0274 | 0.0448 | 0.0587 | 0.0988 | 0.0574 |
+| LSTM | `CALENDAR_LAGS` | 0.0280 | 0.0464 | 0.0590 | 0.0965 | 0.0575 |
+| LSTM | `WITH_SENSORS` | 0.0303 | 0.0459 | 0.0604 | 0.0955 | 0.0580 |
+| GRU | `CALENDAR_LAGS` | 0.0270 | 0.0472 | 0.0617 | 0.0973 | 0.0583 |
+| GRU | `WITH_TEMPERATURE` | 0.0286 | 0.0462 | 0.0630 | 0.0969 | 0.0587 |
+| LSTM | `WITH_TEMPERATURE` | 0.0287 | 0.0499 | 0.0621 | 0.0956 | 0.0591 |
+| XGBoost | `WITH_TEMPERATURE` | 0.0387 | 0.0497 | 0.0579 | 0.0993 | 0.0614 |
+
+On ROBOD the deep models and XGBoost do not beat persistence at 15 min. Random forest with `CALENDAR_LAGS` against the others, mean over horizons, 95% interval from resampled whole days (negative favours it; weak evidence, 23 days):
+
+| Against | Difference |
+| --- | --- |
+| Persistence | −0.0179 [−0.0239, −0.0091] |
+| `WITH_SENSORS` | −0.0001 [−0.0020, +0.0023] |
+| `WITH_TEMPERATURE` | −0.0038 [−0.0074, −0.0015] |
+| Linear, `CALENDAR_LAGS` | −0.0045 [−0.0065, −0.0027] |
+| GRU, `WITH_SENSORS` | −0.0088 [−0.0198, −0.0020] |
+
+The holiday sets could not be tried on ROBOD: its 13 training days hold no public holiday.
+
+### ROBOD counts, validation MAE in people
+
+| Algorithm | Inputs, method | 15 min | 30 min | 60 min | 1 day | Mean | Served |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| *Persistence* | | 0.374 | 0.607 | 0.970 | 1.638 | 0.897 | |
+| *Yesterday* | | 1.638 | 1.638 | 1.638 | 1.638 | 1.638 | |
+| *Profile* | | 1.404 | 1.406 | 1.412 | 1.405 | 1.407 | |
+| Linear | `CALENDAR_LAGS`, `two_stage` | 0.375 | 0.611 | 0.909 | 1.321 | 0.804 | model |
+| XGBoost | `CALENDAR_LAGS`, `median_change` | 0.374 | 0.604 | 0.857 | 1.428 | 0.816 | model |
+| GRU | `WITH_SENSORS`, `median_change` | 0.374 | 0.624 | 0.908 | 1.371 | 0.819 | model |
+| Random forest | `CALENDAR_LAGS`, `median_change` | 0.398 | 0.606 | 0.920 | 1.369 | 0.823 | model |
+| XGBoost | `CALENDAR_LAGS`, `median` | 0.436 | 0.658 | 0.913 | 1.307 | 0.829 | model |
+| Linear | `CALENDAR_LAGS`, `median_change` | 0.374 | 0.607 | 0.957 | 1.400 | 0.834 | model |
+| Linear | `CALENDAR_LAGS`, `median` | 0.374 | 0.607 | 0.957 | 1.400 | 0.834 | model |
+| Random forest | `CALENDAR_LAGS`, `two_stage` | 0.442 | 0.656 | 0.951 | 1.348 | 0.849 | model |
+| Random forest | `CALENDAR_LAGS`, `median` | 0.448 | 0.664 | 0.986 | 1.361 | 0.865 | model |
+| XGBoost | `CALENDAR_LAGS`, `two_stage` | 0.457 | 0.677 | 0.923 | 1.410 | 0.867 | model |
+| LSTM | `WITH_SENSORS`, `median_change` | 0.374 | 0.635 | 0.926 | 1.550 | 0.871 | model |
+| XGBoost | `CALENDAR_LAGS`, `poisson` | 0.528 | 0.714 | 0.918 | 1.346 | 0.876 | model |
+| LSTM | `CALENDAR_LAGS`, `median_change` | 0.374 | 0.652 | 0.926 | 1.573 | 0.881 | model |
+| GRU | `CALENDAR_LAGS`, `median_change` | 0.374 | 0.649 | 0.954 | 1.549 | 0.882 | model |
+| LSTM | `WITH_TEMPERATURE`, `median_change` | 0.374 | 0.672 | 0.973 | 1.522 | 0.885 | model |
+| GRU | `WITH_TEMPERATURE`, `median_change` | 0.374 | 0.683 | 1.006 | 1.494 | 0.889 | model |
+| XGBoost | `WITH_SENSORS`, `mean` | 0.507 | 0.737 | 0.935 | 1.435 | 0.904 | persistence |
+| Random forest | `WITH_SENSORS`, `mean` | 0.504 | 0.717 | 0.973 | 1.422 | 0.904 | persistence |
+| XGBoost | `CALENDAR_LAGS`, `mean` | 0.533 | 0.731 | 0.949 | 1.424 | 0.909 | persistence |
+| Random forest | `CALENDAR_LAGS`, `mean` | 0.519 | 0.739 | 1.013 | 1.400 | 0.918 | persistence |
+| Random forest | `CALENDAR_LAGS`, `poisson` | 0.509 | 0.745 | 1.021 | 1.407 | 0.921 | persistence |
+| Random forest | `WITH_TEMPERATURE`, `mean` | 0.568 | 0.797 | 1.075 | 1.435 | 0.969 | persistence |
+| Linear | `WITH_SENSORS`, `mean` | 0.495 | 0.753 | 1.063 | 1.572 | 0.971 | persistence |
+| Linear | `CALENDAR_LAGS`, `mean` | 0.474 | 0.726 | 1.053 | 1.642 | 0.974 | persistence |
+| XGBoost | `WITH_TEMPERATURE`, `mean` | 0.575 | 0.828 | 1.058 | 1.498 | 0.990 | persistence |
+| Linear | `WITH_TEMPERATURE`, `mean` | 0.495 | 0.765 | 1.128 | 1.729 | 1.029 | persistence |
+| Linear | `CALENDAR_LAGS`, `poisson` | 0.727 | 0.878 | 1.123 | 1.527 | 1.064 | persistence |
+
+"Served" is the result of the serving rule. The objective was the problem: with the same inputs, every classical algorithm's `mean` method loses to persistence and its median methods win.
+
+The chosen model against persistence:
+
+| Horizon | Model MAE | Persistence MAE | Difference [95%, whole days] | RMSE, model / persistence | Coverage | Width |
+| --- | --- | --- | --- | --- | --- | --- |
+| 15 min | 0.375 | 0.374 | +0.002 [0.000, +0.004] | 0.91 / 0.91 | 90% | 1.5 |
+| 30 min | 0.611 | 0.607 | +0.004 [−0.002, +0.014] | 1.32 / 1.32 | 93% | 3.0 |
+| 60 min | 0.909 | 0.970 | −0.061 [−0.135, +0.028] | 1.67 / 1.91 | 90% | 3.9 |
+| 1 day | 1.321 | 1.638 | −0.317 [−0.500, −0.110] | 2.36 / 3.18 | 90% | 5.1 |
+
+- **Persistence is still better at 15 and 30 min**, by very little. The gain comes mostly from the 1-day horizon. The rule decides on the mean, so the model is served at all four horizons.
+- Coverage scores each day with the errors of the other days only.
+- The two stages of the count model use the linear algorithm, while presence uses the random forest. Near a probability of 0.5 the two can disagree, so a response may show a count of 0 with a presence probability just above 0.5 (0.4 to 2.4% of validation rows).
+
+### Recalibration: tried, not adopted
+
+Backtest folds of the chosen SolAce model (random forest, `CALENDAR_LAGS`), Brier score averaged over three seeds:
+
+| Horizon | As it is | Recalibrated | Difference | p |
+| --- | --- | --- | --- | --- |
+| 15 min | 0.03750 | 0.03756 | +0.00006 | 0.004 |
+| 60 min | 0.05001 | 0.05017 | +0.00016 | 0.0007 |
+| 1 day | 0.05702 | 0.05725 | +0.00023 | 0.22 |
+
+It is worse at every horizon, so the service has no recalibration code. The probabilities were already right on average in the validation year (mean prediction 0.110 to 0.114, occupied share 0.113), so there was nothing to correct. This does not show whether recalibration would help in a year that is busier than the training data.
+
+### What did not work
+
+- LSTM and GRU, holidays, temperature, and recalibration: no gain, as above.
+- Poisson counts: better than `mean` for XGBoost only, and never better on the mean than the same algorithm's median methods.
+- Any count model at 15 and 30 min: at best level with persistence.

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S2 Occupancy and Comfort
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Zone occupancy prediction, PMV/PPD comfort evaluation, comfort scores and
     occupancy-dependent comfort constraints. Consumers: backend, agentic-ai
@@ -37,6 +37,16 @@ paths:
         Counts are returned only when the dataset has the occupancy_measured capability; otherwise presence probability only. Synthetic occupancy is never returned as a prediction.
 
         Time: a 15-minute step is labelled by its start, so the step 09:00 covers 09:00 to 09:15 and is complete only at 09:15. issue_time names the newest step the prediction uses. **Live callers should pass the start of the last completed step** (at 09:15, pass 09:00); passing the current time would use a step that is still being measured. horizon_min counts from the start of that step; data_through and lead_time_min give the end of the data used and the real time ahead.
+
+        Inputs: a model is trained on one feature set (config.feature_set). All of them use only what is known at the issue time, plus the calendar of the target time.
+        - CALENDAR_LAGS (default): the zone's recent occupancy, the same time yesterday and last week, time of day, weekday.
+        - WITH_SENSORS: CALENDAR_LAGS plus CO2, Wi-Fi devices, plug and lighting power, where the building has them.
+        - CALENDAR_HOLIDAYS: CALENDAR_LAGS plus public holidays of the building's region and, if the training data span a full year, the season.
+        - WITH_TEMPERATURE: CALENDAR_LAGS plus indoor and outdoor temperature now, their change over 1 hour and mean over 24 hours. No weather forecast is used.
+        - CALENDAR_HOLIDAYS_TEMPERATURE: the holiday, season and temperature inputs together.
+        A set that would add nothing for the building is refused with 422 CAPABILITY_MISSING.
+
+        Algorithms: linear, random_forest, xgboost, lstm and gru. The networks (lstm, gru) also read the last 8 hours of occupancy step by step; their only count_method is median_change.
       security: [ { serviceAuth: [occupancy:read] } ]
       parameters:
         - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
@@ -66,10 +76,10 @@ paths:
                       - zone_id: z-room1
                         current: { count: 35, presence: true, source: MEASURED_COUNT }
                         forecast:
-                          - { horizon_min: 30, lead_time_min: 15, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, presence_prob: 0.93 }
+                          - { horizon_min: 30, lead_time_min: 15, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, count_method: MODEL, presence_prob: 0.93 }
                         assumptions:
                           - { field: occupancy_yesterday, value: null, unit: null, reason: 'no value one day before the target time; affects horizons 30 min; filled with the training median' }
-                    provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.1.0 }
+                    provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.2.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
         '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
         '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
@@ -129,7 +139,7 @@ paths:
                           - { field: air_velocity, value: 0.1, unit: m/s, reason: not provided; dataset nest-solace-prepared has no air_velocity }
                           - { field: metabolic_rate, value: 1.2, unit: met, reason: not provided; seated office work assumed }
                           - { field: clothing, value: 0.46, unit: clo, reason: not provided; Schiavon and Lee (2013) model from outdoor temperature }
-                    provenance: { module: occupancy-comfort, contract_version: 1.1.0 }
+                    provenance: { module: occupancy-comfort, contract_version: 1.2.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
 
   /v1/comfort/constraints:
@@ -239,6 +249,10 @@ components:
         count: { type: [number, 'null'], minimum: 0 }
         count_lower: { type: [number, 'null'], minimum: 0 }
         count_upper: { type: [number, 'null'], minimum: 0 }
+        count_method:
+          type: [string, 'null']
+          enum: [MODEL, PERSISTENCE, null]
+          description: How count was made. MODEL is the trained count model; PERSISTENCE is the current count, served because the model did not beat it on validation. The bounds come from the validation errors of the method named here. Null when no count is given.
         presence_prob: { type: number, minimum: 0, maximum: 1 }
 
     ZoneOccupancy:

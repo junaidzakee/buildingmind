@@ -12,7 +12,7 @@ import pandas as pd
 from bm_common import db, registry
 from bm_common.problems import ApiError
 from occupancy import CONTRACT_VERSION, SERVICE, STEP_MIN, algorithms, comfort, comfort_model, constraints, features
-from occupancy.data import LOOKBACK, building_info, load_zones, zone_info
+from occupancy.data import LOOKBACK, building_info, load_holidays, load_zones, zone_info
 
 MAX_SCORE_DAYS = 92
 
@@ -75,7 +75,7 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
         if unseen:  # a zone indicator the model never saw would be all zeros
             raise ApiError("MODEL_NOT_READY", f"model {row['model_id']} was not trained on zones {unseen}; retrain it")
         frames = load_zones(conn, building_id, zone_ids, issue - LOOKBACK, issue + pd.Timedelta(minutes=STEP_MIN))
-    spec = bundle["spec"]
+        holidays = load_holidays(conn, bundle["timezone"])
     has_count = bundle["has_count"]
     out: dict[str, dict[str, Any]] = {}
     for zone in zone_ids:
@@ -93,36 +93,49 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
                        errors=[{"field": "issue_time", "message": f"no observation for {absent}"}])
     stored = []
     gaps: dict[str, dict[str, dict[str, set]]] = {z: {} for z in zone_ids}
+    no_count: dict[str, list[int]] = {z: [] for z in zone_ids}
     for h in horizons:
-        fs = features.build(frames, bundle["zones"], h, spec["feature_set"], bundle["timezone"], has_count, bundle["sensors"])
+        fs = features.for_model(bundle, frames, h, holidays)
         at = (fs.meta["issue"] == issue).to_numpy()
         if sorted(fs.meta["zone"][at]) != sorted(zone_ids):  # every accepted zone has a feature row
             raise RuntimeError(f"feature rows at {_iso(issue)} do not match zones {zone_ids}")
         part = bundle["models"][h]
         X = fs.X[at].reindex(columns=part["columns"])
-        treatments = {t for m in (part["presence"], part.get("count")) if m is not None
-                      for t in [algorithms.missing_treatment(m)] if t}
-        if treatments:   # reads X only: the model gets the same values, gaps included
-            for zone, empty in zip(fs.meta["zone"][at], X.isna().to_numpy()):
-                for column in X.columns[empty]:
+        served = None if part.get("count") is None else bundle.get("count_served", "MODEL")
+        for m in (part["presence"], part["count"] if served == "MODEL" else None):
+            treatment = None if m is None else algorithms.missing_treatment(m)
+            if treatment is None:
+                continue
+            read = algorithms.inputs_of(m, X)   # looked at only: the model gets the same values, gaps included
+            for zone, empty in zip(fs.meta["zone"][at], read.isna().to_numpy()):
+                for column in read.columns[empty]:
                     g = gaps[zone].setdefault(column, {"horizons": set(), "treatments": set()})
                     g["horizons"].add(h)
-                    g["treatments"] |= treatments
+                    g["treatments"].add(treatment)
         prob = algorithms.presence_prob(part["presence"], X)
-        cnt = algorithms.count_pred(part["count"], X) if part.get("count") is not None else None
+        if served == "PERSISTENCE":
+            cnt, (lo, hi) = fs.persistence["count_now"].to_numpy(dtype=float)[at], part["persistence_q"]
+        elif served == "MODEL":
+            cnt, (lo, hi) = algorithms.count_pred(part["count"], X), part["count_q"]
         target = issue + pd.Timedelta(minutes=h)
         for j, zone in enumerate(fs.meta["zone"][at]):
             p = {"horizon_min": h, "lead_time_min": h - STEP_MIN, "target_time": _iso(target),
-                 "presence_prob": round(float(prob[j]), 4), "count": None, "count_lower": None, "count_upper": None}
-            if cnt is not None:
-                lo, hi = part["count_q"]
-                p.update(count=round(float(cnt[j]), 2), count_lower=round(max(0.0, float(cnt[j] + lo)), 2),
+                 "presence_prob": round(float(prob[j]), 4), "count": None, "count_lower": None, "count_upper": None,
+                 "count_method": None}
+            if served and np.isnan(cnt[j]):
+                no_count[zone].append(h)
+            elif served:
+                p.update(count_method=served, count=round(float(cnt[j]), 2), count_lower=round(max(0.0, float(cnt[j] + lo)), 2),
                          count_upper=round(max(0.0, float(cnt[j] + hi)), 2))
             out[zone]["forecast"].append(p)
             stored.append((str(uuid.uuid4()), zone, row["model_id"], issue.to_pydatetime(), target.to_pydatetime(),
                            p["count"], p["presence_prob"]))
     for zone in zone_ids:
         out[zone]["assumptions"] = _assumptions(gaps[zone], frames[zone], bundle["sensors"])
+        if no_count[zone]:
+            out[zone]["assumptions"].append({
+                "field": "count", "value": None, "unit": None, "reason": "no count at the issue time, so no count is "
+                f"predicted; affects horizons {', '.join(map(str, no_count[zone]))} min"})
     with db.connect() as conn:
         with conn.cursor() as cur:
             cur.executemany("""INSERT INTO occ.prediction (id, zone_id, model_id, issued_at, target_ts, count, presence_prob, source)

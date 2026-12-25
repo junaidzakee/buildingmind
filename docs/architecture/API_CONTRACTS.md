@@ -191,7 +191,7 @@ Consumers: **BE**, **S5** Occupancy Agent, **S4** (comfort per scenario step), *
       "zone_id": "z-room1",
       "current": { "count": 35, "presence": true, "source": "MEASURED_COUNT" },
       "forecast": [
-        { "horizon_min": 30, "lead_time_min": 15, "target_time": "2021-10-05T09:30:00Z", "count": 12, "count_lower": 6, "count_upper": 19, "presence_prob": 0.93 }
+        { "horizon_min": 30, "lead_time_min": 15, "target_time": "2021-10-05T09:30:00Z", "count": 12, "count_lower": 6, "count_upper": 19, "count_method": "MODEL", "presence_prob": 0.93 }
       ],
       "assumptions": [
         { "field": "occupancy_yesterday", "value": null, "unit": null, "reason": "no value one day before the target time; affects horizons 30 min; filled with the training median" }
@@ -201,11 +201,13 @@ Consumers: **BE**, **S5** Occupancy Agent, **S4** (comfort per scenario step), *
   "provenance": { "module": "occupancy-comfort", "model_version": "rf-2026.12.1" }
 }
 ```
-Counts are returned only when the dataset has `occupancy_measured`; otherwise only `presence_prob`.
+Counts are returned only when the dataset has `occupancy_measured`; otherwise only `presence_prob`. `count_method` says how the count was made: `MODEL`, or `PERSISTENCE` (the current count) when the trained count model did not beat persistence on validation.
 
 **Time.** A 15-minute step is labelled by its start: the step 09:00 covers 09:00 to 09:15 and is complete only at 09:15. Live callers should therefore pass the start of the **last completed step** as `issue_time` (at 09:15, pass 09:00). `horizon_min` counts from the start of that step; `data_through` is where the data end (`issue_time` floored to the step, plus 15 minutes) and `lead_time_min` is the real time ahead (`horizon_min` − 15), so the "15-minute" forecast has a lead of 0.
 
 `assumptions` lists, per zone, the model inputs that had no value (a dead sensor, a gap in the history), with the horizons they affect and how the model treats them. It is empty when nothing was missing.
+
+**Feature sets** (`config.feature_set` in training): `CALENDAR_LAGS` (default), `WITH_SENSORS`, `CALENDAR_HOLIDAYS` (public holidays and, with a full year of training data, the season), `WITH_TEMPERATURE` (indoor and outdoor temperature up to the issue time) and `CALENDAR_HOLIDAYS_TEMPERATURE`. No weather forecast is used. A set that would add nothing for the building is refused with `422 CAPABILITY_MISSING`.
 
 ### `POST /v1/comfort/evaluate`
 
@@ -251,7 +253,7 @@ Pure calculation plus learned comfort class. Accepts many zone conditions in one
       ]
     }
   ],
-  "provenance": { "module": "occupancy-comfort", "contract_version": "1.1.0" }
+  "provenance": { "module": "occupancy-comfort", "contract_version": "1.2.0" }
 }
 ```
 `comfort_class`: `COLD` · `COOL` · `ACCEPTABLE` · `WARM` · `HOT`.
