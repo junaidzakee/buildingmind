@@ -102,14 +102,16 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
         part = bundle["models"][h]
         X = fs.X[at].reindex(columns=part["columns"])
         served = None if part.get("count") is None else bundle.get("count_served", "MODEL")
-        treatments = {t for m in (part["presence"], part["count"] if served == "MODEL" else None) if m is not None
-                      for t in [algorithms.missing_treatment(m)] if t}
-        if treatments:   # reads X only: the model gets the same values, gaps included
-            for zone, empty in zip(fs.meta["zone"][at], X.isna().to_numpy()):
-                for column in X.columns[empty]:
+        for m in (part["presence"], part["count"] if served == "MODEL" else None):
+            treatment = None if m is None else algorithms.missing_treatment(m)
+            if treatment is None:
+                continue
+            read = algorithms.inputs_of(m, X)   # looked at only: the model gets the same values, gaps included
+            for zone, empty in zip(fs.meta["zone"][at], read.isna().to_numpy()):
+                for column in read.columns[empty]:
                     g = gaps[zone].setdefault(column, {"horizons": set(), "treatments": set()})
                     g["horizons"].add(h)
-                    g["treatments"] |= treatments
+                    g["treatments"].add(treatment)
         prob = algorithms.presence_prob(part["presence"], X)
         if served == "PERSISTENCE":
             cnt, (lo, hi) = fs.persistence["count_now"].to_numpy(dtype=float)[at], part["persistence_q"]

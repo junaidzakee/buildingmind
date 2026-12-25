@@ -45,6 +45,8 @@ paths:
         - WITH_TEMPERATURE: CALENDAR_LAGS plus indoor and outdoor temperature now, their change over 1 hour and mean over 24 hours. No weather forecast is used.
         - CALENDAR_HOLIDAYS_TEMPERATURE: the holiday, season and temperature inputs together.
         A set that would add nothing for the building is refused with 422 CAPABILITY_MISSING.
+
+        Algorithms: linear, random_forest, xgboost, lstm and gru. The networks (lstm, gru) also read the last 8 hours of occupancy step by step; their only count_method is median_change.
       security: [ { serviceAuth: [occupancy:read] } ]
       parameters:
         - $ref: 'common.v1.yaml#/components/parameters/Traceparent'

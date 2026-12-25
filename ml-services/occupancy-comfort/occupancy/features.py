@@ -26,7 +26,7 @@ import pandas as pd
 
 from bm_common.problems import ApiError
 from bm_common.regions import holiday_region
-from occupancy import HOLIDAY_SETS, SENSOR_TYPES, STEP_MIN, TEMPERATURE_SETS, TEMPERATURE_TYPES
+from occupancy import HOLIDAY_SETS, SENSOR_TYPES, SEQUENCE_STEPS, STEP_MIN, TEMPERATURE_SETS, TEMPERATURE_TYPES
 
 DAY = 24 * 60 // STEP_MIN
 WEEK = 7 * DAY
@@ -34,7 +34,9 @@ WEEK = 7 * DAY
 HISTORY_GAPS = {
     "recent": {"lag_0": "gaps in the last 45 min", "lag_1": "gaps in the last 45 min",
                "lag_2": "gaps in the last 45 min", "lag_3": "gaps in the last 45 min",
-               "roll_1h": "gaps in the last 45 min", "roll_24h": "under 6 h of values in the last 24 h"},
+               "roll_1h": "gaps in the last 45 min", "roll_24h": "under 6 h of values in the last 24 h",
+               **{f"seq_{i:03d}": "gaps in the last 45 min" for i in range(4)}},
+    "last_8h": {f"seq_{i:03d}": "gaps in the last 8 h" for i in range(4, SEQUENCE_STEPS)},
     "yesterday": {"same_time_yesterday": "no value one day before the target time"},
     "last_week": {"same_time_last_week": "no value one week before the target time"},
 }
@@ -194,6 +196,10 @@ def build(frames: dict[str, pd.DataFrame], zones: list[str], horizon_min: int, f
         count = frame.get("occupancy_count", pd.Series(np.nan, index=frame.index)) if has_count else None
         if count is not None:
             cols.update(_history(count, "count", k))
+        if (inputs or {}).get("sequence"):   # the deep models' window: _seq_000 is the value at the issue time
+            for name, series in (("presence", presence), ("count", count)):
+                if series is not None:
+                    cols.update({f"{name}_seq_{i:03d}": series.shift(i) for i in range(SEQUENCE_STEPS)})
         X = pd.DataFrame(cols, index=frame.index)
         target_index = frame.index + pd.Timedelta(minutes=horizon_min)
         X = X.join(_calendar(target_index, timezone).set_axis(frame.index))

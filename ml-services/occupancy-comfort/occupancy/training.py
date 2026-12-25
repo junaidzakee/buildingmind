@@ -31,7 +31,7 @@ from psycopg.types.json import Jsonb
 from bm_common import db, registry, validation
 from bm_common.metrics import classification_report, mae, rmse
 from bm_common.problems import ApiError
-from occupancy import FEATURE_SETS, HORIZONS, SERVICE, algorithms, features, uncertainty
+from occupancy import FEATURE_SETS, HORIZONS, SERVICE, algorithms, deep, features, uncertainty
 from occupancy.data import LOOKBACK, building_info, load_holidays, load_zones, window
 
 log = logging.getLogger("bm.occupancy")
@@ -61,12 +61,14 @@ def spec(payload: Any) -> dict[str, Any]:
     feature_set = config.pop("feature_set", "CALENDAR_LAGS")
     if not isinstance(feature_set, str) or feature_set not in FEATURE_SETS:
         errors.append({"field": "config.feature_set", "message": f"one of {list(FEATURE_SETS)}"})
-    count_method = config.pop("count_method", "mean")
-    if not isinstance(count_method, str) or count_method not in algorithms.COUNT_METHODS:
-        errors.append({"field": "config.count_method", "message": f"one of {list(algorithms.COUNT_METHODS)}"})
     count_algorithm = config.pop("count_algorithm", algorithm)
     if algorithm and (not isinstance(count_algorithm, str) or count_algorithm not in algorithms.ALGORITHMS):
         errors.append({"field": "config.count_algorithm", "message": f"one of {list(algorithms.ALGORITHMS)}"})
+        count_algorithm = algorithm
+    methods = algorithms.count_methods(count_algorithm)
+    count_method = config.pop("count_method", methods[0])
+    if not isinstance(count_method, str) or count_method not in methods:
+        errors.append({"field": "config.count_method", "message": f"one of {list(methods)} for {count_algorithm}"})
     horizons = validation.int_list(config.pop("horizons", list(HORIZONS)), "config.horizons", HORIZONS, errors)
     if algorithm:
         allowed = algorithms.HYPERPARAMETERS[algorithm]
@@ -240,7 +242,8 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
     in_training = {z: f[f.index >= tr_start] for z, f in train_frames.items()}
     inputs, left_out = features.calendar_inputs(s["feature_set"], in_training, holidays, info.timezone)
     temperatures, no_temperature = features.available_temperatures(s["feature_set"], in_training)
-    inputs, left_out = {**inputs, "temperatures": temperatures}, {**left_out, **no_temperature}
+    inputs, left_out = {**inputs, "temperatures": temperatures,
+                        "sequence": bool({s["algorithm"], s["count_algorithm"]} & set(deep.KINDS))}, {**left_out, **no_temperature}
     bundle: dict[str, Any] = {"spec": s, "zones": info.zones, "timezone": info.timezone, "has_count": info.has_count,
                               "sensors": sensors, "inputs": inputs, "models": {}, "profile": {}}
     metrics: dict[str, Any] = {"kind": "occupancy", "has_count": info.has_count, "zones": len(info.zones)}

@@ -28,7 +28,7 @@ def sticky(n: int = 4000, seed: int = 0) -> tuple[pd.DataFrame, np.ndarray, pd.S
     return X, y, pd.Series(pd.date_range("2022-01-01", periods=n, freq="15min", tz="UTC"))
 
 
-@pytest.mark.parametrize("algorithm", algorithms.ALGORITHMS)
+@pytest.mark.parametrize("algorithm", algorithms.CLASSICAL)
 def test_median_methods_beat_the_mean_when_counts_mostly_stay(algorithm):
     X, y, issue = sticky()
     Xt, yt, _ = sticky(seed=1)

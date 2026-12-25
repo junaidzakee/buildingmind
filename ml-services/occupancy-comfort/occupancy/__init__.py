@@ -6,6 +6,7 @@ CONTRACT_VERSION = "1.1.0"
 TRAIN_JOB = "occupancy.train"
 EVALUATE_JOB = "occupancy.evaluate"
 STEP_MIN = 15
+SEQUENCE_STEPS = 32   # the deep models read the last 8 hours
 HORIZONS = (15, 30, 60, 1440)
 # CALENDAR_LAGS: the zone's own occupancy history and the calendar. WITH_SENSORS adds live
 # indoor sensors that respond to people (CO2, Wi-Fi devices, plug and lighting power).
