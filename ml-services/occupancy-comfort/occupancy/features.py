@@ -6,7 +6,9 @@ Inputs are known at t: the zone's occupancy now and in the last 45 minutes, its 
 target's time of day yesterday and last week, its rolling means, the calendar at the target
 time (building's local time), and, for WITH_SENSORS, live sensor readings and their change over
 the last hour. CALENDAR_HOLIDAYS adds whether the target's local date is a public holiday and,
-when the training data span a full year, its day of the year. A target counts only if it was measured (quality 0).
+when the training data span a full year, its day of the year; WITH_TEMPERATURE adds indoor and
+outdoor temperature up to the issue time (never at the target time: no weather forecast is
+assumed); CALENDAR_HOLIDAYS_TEMPERATURE adds both. A target counts only if it was measured (quality 0).
 
 Presence means "anyone in the zone during the 15-min step": count > 0 where a count exists at
 that step, else the presence series > 0. Datasets resample counts with max and binary presence
@@ -24,7 +26,7 @@ import pandas as pd
 
 from bm_common.problems import ApiError
 from bm_common.regions import holiday_region
-from occupancy import HOLIDAY_SETS, SENSOR_TYPES, STEP_MIN
+from occupancy import HOLIDAY_SETS, SENSOR_TYPES, STEP_MIN, TEMPERATURE_SETS, TEMPERATURE_TYPES
 
 DAY = 24 * 60 // STEP_MIN
 WEEK = 7 * DAY
@@ -132,6 +134,17 @@ def available_sensors(frames: dict[str, pd.DataFrame], candidates: list[str] | N
     return sensors
 
 
+def available_temperatures(feature_set: str, frames: dict[str, pd.DataFrame]) -> tuple[list[str], dict[str, str]]:
+    """Training only: the temperatures with data in the training frames, and why others are left out."""
+    if feature_set not in TEMPERATURE_SETS:
+        return [], {}
+    found = [t for t in TEMPERATURE_TYPES if any(t in f and f[t].notna().any() for f in frames.values())]
+    if not found:
+        raise ApiError("CAPABILITY_MISSING", f"no temperature data for the {feature_set} feature set",
+                       missing=list(TEMPERATURE_TYPES))
+    return found, {t: "no data in the training period" for t in TEMPERATURE_TYPES if t not in found}
+
+
 def missing_inputs(missing: set[str], frame: pd.DataFrame, sensors: list[str], lookback_days: int) -> dict[str, str]:
     """Why a zone's model inputs have no value: assumption field -> reason, one entry per cause.
     `missing` holds the names of the columns of `build` that are NaN for the zone; `frame` is the
@@ -143,12 +156,12 @@ def missing_inputs(missing: set[str], frame: pd.DataFrame, sensors: list[str], l
     def empty(point_type: str) -> bool:
         return point_type not in frame or frame[point_type].isna().all()
 
-    for s in sensors:
-        now, change = f"{s}_now" in left, f"{s}_change_1h" in left
-        if now or change:
+    for s in (*sensors, *TEMPERATURE_TYPES):
+        now, change, mean = (f"{s}_{e}" in left for e in ("now", "change_1h", "mean_24h"))
+        if now or change or mean:
             out[s] = (no_data if empty(s) else "no value at the issue time" if now
-                      else "no value 1 h before the issue time")
-        left -= {f"{s}_now", f"{s}_change_1h"}
+                      else "no value 1 h before the issue time" if change else "under 6 h of values in the last 24 h")
+        left -= {f"{s}_now", f"{s}_change_1h", f"{s}_mean_24h"}
     if "is_holiday" in left:
         out["public_holiday"] = "no holiday calendar for the target's year"
         left -= {"is_holiday"}
@@ -171,7 +184,7 @@ def build(frames: dict[str, pd.DataFrame], zones: list[str], horizon_min: int, f
           holidays: set[date] | None = None) -> FeatureSet:
     """frames: zone -> 15-min frame from data.load_zones; zones: the model's zone order;
     sensors: the model's sensor list (available_sensors at training time); inputs: its calendar
-    additions (calendar_inputs at training time); holidays: of the building's region."""
+    additions and temperatures (calendar_inputs, available_temperatures at training time); holidays: of the building's region."""
     k = horizon_min // STEP_MIN
     sensors = list(sensors or []) if feature_set == "WITH_SENSORS" else []
     parts, metas, presences, counts, naive = [], [], [], [], []
@@ -193,6 +206,12 @@ def build(frames: dict[str, pd.DataFrame], zones: list[str], horizon_min: int, f
                 v = frame[s] if s in frame else pd.Series(np.nan, index=frame.index)
                 X[f"{s}_now"] = v
                 X[f"{s}_change_1h"] = v - v.shift(4)
+        if feature_set in TEMPERATURE_SETS:
+            for t in (inputs or {}).get("temperatures", ()):
+                v = frame[t] if t in frame else pd.Series(np.nan, index=frame.index)
+                X[f"{t}_now"] = v
+                X[f"{t}_change_1h"] = v - v.shift(4)
+                X[f"{t}_mean_24h"] = v.rolling(DAY, min_periods=DAY // 4).mean()
         y_presence = presence.shift(-k).where(presence_measured.shift(-k, fill_value=False).astype(bool))
         y_count = (count.shift(-k).where(frame["occupancy_count_measured"].shift(-k, fill_value=False).astype(bool))
                    if count is not None else pd.Series(np.nan, index=frame.index))

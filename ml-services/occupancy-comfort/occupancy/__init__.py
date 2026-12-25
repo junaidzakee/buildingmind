@@ -10,6 +10,9 @@ HORIZONS = (15, 30, 60, 1440)
 # CALENDAR_LAGS: the zone's own occupancy history and the calendar. WITH_SENSORS adds live
 # indoor sensors that respond to people (CO2, Wi-Fi devices, plug and lighting power).
 # CALENDAR_HOLIDAYS adds public holidays and, with a full year of training data, the season.
-FEATURE_SETS = ("CALENDAR_LAGS", "WITH_SENSORS", "CALENDAR_HOLIDAYS")
-HOLIDAY_SETS = ("CALENDAR_HOLIDAYS",)
+# WITH_TEMPERATURE adds indoor and outdoor temperature up to the issue time.
+FEATURE_SETS = ("CALENDAR_LAGS", "WITH_SENSORS", "CALENDAR_HOLIDAYS", "WITH_TEMPERATURE", "CALENDAR_HOLIDAYS_TEMPERATURE")
+HOLIDAY_SETS = ("CALENDAR_HOLIDAYS", "CALENDAR_HOLIDAYS_TEMPERATURE")
+TEMPERATURE_SETS = ("WITH_TEMPERATURE", "CALENDAR_HOLIDAYS_TEMPERATURE")
+TEMPERATURE_TYPES = ("zone_air_temperature", "outdoor_temperature")
 SENSOR_TYPES = ("co2", "wifi_connected_devices", "plug_power", "lighting_power")

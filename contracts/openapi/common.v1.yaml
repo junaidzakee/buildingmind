@@ -544,7 +544,7 @@ components:
         algorithm: { type: string, examples: [xgboost] }
         config:
           type: object
-          description: Module-specific options. Forecasting reads target, context_set and horizons from here; occupancy-comfort reads feature_set and horizons. The rest are hyper-parameters of the chosen algorithm, and unknown or out-of-range ones are rejected with 400 VALIDATION_FAILED.
+          description: Module-specific options. Forecasting reads target, context_set and horizons from here; occupancy-comfort reads feature_set (its values and what each adds are listed in occupancy-comfort.v1.yaml, POST /v1/occupancy/predict) and horizons. The rest are hyper-parameters of the chosen algorithm, and unknown or out-of-range ones are rejected with 400 VALIDATION_FAILED.
           additionalProperties: true
         split: { $ref: '#/components/schemas/SplitName' }
 

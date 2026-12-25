@@ -37,6 +37,14 @@ paths:
         Counts are returned only when the dataset has the occupancy_measured capability; otherwise presence probability only. Synthetic occupancy is never returned as a prediction.
 
         Time: a 15-minute step is labelled by its start, so the step 09:00 covers 09:00 to 09:15 and is complete only at 09:15. issue_time names the newest step the prediction uses. **Live callers should pass the start of the last completed step** (at 09:15, pass 09:00); passing the current time would use a step that is still being measured. horizon_min counts from the start of that step; data_through and lead_time_min give the end of the data used and the real time ahead.
+
+        Inputs: a model is trained on one feature set (config.feature_set). All of them use only what is known at the issue time, plus the calendar of the target time.
+        - CALENDAR_LAGS (default): the zone's recent occupancy, the same time yesterday and last week, time of day, weekday.
+        - WITH_SENSORS: CALENDAR_LAGS plus CO2, Wi-Fi devices, plug and lighting power, where the building has them.
+        - CALENDAR_HOLIDAYS: CALENDAR_LAGS plus public holidays of the building's region and, if the training data span a full year, the season.
+        - WITH_TEMPERATURE: CALENDAR_LAGS plus indoor and outdoor temperature now, their change over 1 hour and mean over 24 hours. No weather forecast is used.
+        - CALENDAR_HOLIDAYS_TEMPERATURE: the holiday, season and temperature inputs together.
+        A set that would add nothing for the building is refused with 422 CAPABILITY_MISSING.
       security: [ { serviceAuth: [occupancy:read] } ]
       parameters:
         - $ref: 'common.v1.yaml#/components/parameters/Traceparent'

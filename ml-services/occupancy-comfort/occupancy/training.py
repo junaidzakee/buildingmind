@@ -180,8 +180,10 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
     report(0.1, f"loaded {len(frames)} zones")
     train_frames = {z: f[f.index < tr_end] for z, f in frames.items()}
     sensors = features.available_sensors(train_frames, info.sensors, s["feature_set"])
-    inputs, left_out = features.calendar_inputs(
-        s["feature_set"], {z: f[f.index >= tr_start] for z, f in train_frames.items()}, holidays, info.timezone)
+    in_training = {z: f[f.index >= tr_start] for z, f in train_frames.items()}
+    inputs, left_out = features.calendar_inputs(s["feature_set"], in_training, holidays, info.timezone)
+    temperatures, no_temperature = features.available_temperatures(s["feature_set"], in_training)
+    inputs, left_out = {**inputs, "temperatures": temperatures}, {**left_out, **no_temperature}
     bundle: dict[str, Any] = {"spec": s, "zones": info.zones, "timezone": info.timezone, "has_count": info.has_count,
                               "sensors": sensors, "inputs": inputs, "models": {}, "profile": {}}
     metrics: dict[str, Any] = {"kind": "occupancy", "has_count": info.has_count, "zones": len(info.zones)}

@@ -207,6 +207,8 @@ Counts are returned only when the dataset has `occupancy_measured`; otherwise on
 
 `assumptions` lists, per zone, the model inputs that had no value (a dead sensor, a gap in the history), with the horizons they affect and how the model treats them. It is empty when nothing was missing.
 
+**Feature sets** (`config.feature_set` in training): `CALENDAR_LAGS` (default), `WITH_SENSORS`, `CALENDAR_HOLIDAYS` (public holidays and, with a full year of training data, the season), `WITH_TEMPERATURE` (indoor and outdoor temperature up to the issue time) and `CALENDAR_HOLIDAYS_TEMPERATURE`. No weather forecast is used. A set that would add nothing for the building is refused with `422 CAPABILITY_MISSING`.
+
 ### `POST /v1/comfort/evaluate`
 
 Pure calculation plus learned comfort class. Accepts many zone conditions in one call (S4 sends whole trajectories).
