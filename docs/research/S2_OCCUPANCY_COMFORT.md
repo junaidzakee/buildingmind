@@ -258,3 +258,21 @@ The service does not apply the count rule yet: today it serves the active model'
 ### Negative results
 
 Results that contradict a hypothesis, or show no difference, are reported in this document like any other. They are never dropped.
+
+### Addition of 2026-12-25: exploratory check before Phase 2
+
+Added before any Phase 2 model was trained. The rules above are unchanged.
+
+Before Phase 2, an exploratory check on ROBOD training and validation data compared count objectives (XGBoost, 300 trees, `CALENDAR_LAGS`, one seed, data resampled directly from the source files). Test data were not read. Validation MAE in people:
+
+| Horizon | Persistence | Mean, level (the current objective) | Poisson | Median, level | Median, change |
+| --- | --- | --- | --- | --- | --- |
+| 15 min | 0.374 | 0.568 | 0.527 | 0.435 | 0.398 |
+| 30 min | 0.607 | 0.786 | 0.724 | 0.661 | 0.622 |
+| 60 min | 0.970 | 1.021 | 0.914 | 0.926 | 0.878 |
+| 1 day | 1.638 | 1.462 | 1.371 | 1.347 | 1.361 |
+| Mean | 0.897 | 0.959 | 0.884 | 0.842 | 0.815 |
+
+These numbers suggested the design of the Phase 2 count models, so validation results for it are slightly optimistic.
+
+Since this date, `occupancy.experiments` scores validation only. Scoring on test needs `--final-test` with one model id, and is refused for a model that already has test results.

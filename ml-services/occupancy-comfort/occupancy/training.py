@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -210,7 +211,7 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
         metrics[f"train_h{h}_rows"] = int(tr_p.sum())
         report(0.1 + 0.8 * i / len(s["horizons"]), f"h={h} val Brier {metrics.get(f'val_h{h}_presence_brier')}")
     metrics["train_seconds"] = round(time.time() - started, 1)
-    version = f"{s['algorithm']}-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"
+    version = f"{s['algorithm']}-{datetime.now(timezone.utc):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}"
     with db.connect() as conn:
         row = registry.save(conn, SERVICE, bundle, building_id=s["building_id"], dataset_id=info.dataset_id,
                             algorithm=s["algorithm"], name=f"{s['building_id']}-occupancy-{s['feature_set'].lower()}",
