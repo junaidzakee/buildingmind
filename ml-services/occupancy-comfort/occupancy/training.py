@@ -31,7 +31,7 @@ from psycopg.types.json import Jsonb
 from bm_common import db, registry, validation
 from bm_common.metrics import classification_report, mae, rmse
 from bm_common.problems import ApiError
-from occupancy import FEATURE_SETS, HORIZONS, SERVICE, algorithms, features
+from occupancy import FEATURE_SETS, HORIZONS, SERVICE, algorithms, features, uncertainty
 from occupancy.data import LOOKBACK, building_info, load_holidays, load_zones, window
 
 log = logging.getLogger("bm.occupancy")
@@ -61,6 +61,12 @@ def spec(payload: Any) -> dict[str, Any]:
     feature_set = config.pop("feature_set", "CALENDAR_LAGS")
     if not isinstance(feature_set, str) or feature_set not in FEATURE_SETS:
         errors.append({"field": "config.feature_set", "message": f"one of {list(FEATURE_SETS)}"})
+    count_method = config.pop("count_method", "mean")
+    if not isinstance(count_method, str) or count_method not in algorithms.COUNT_METHODS:
+        errors.append({"field": "config.count_method", "message": f"one of {list(algorithms.COUNT_METHODS)}"})
+    count_algorithm = config.pop("count_algorithm", algorithm)
+    if algorithm and (not isinstance(count_algorithm, str) or count_algorithm not in algorithms.ALGORITHMS):
+        errors.append({"field": "config.count_algorithm", "message": f"one of {list(algorithms.ALGORITHMS)}"})
     horizons = validation.int_list(config.pop("horizons", list(HORIZONS)), "config.horizons", HORIZONS, errors)
     if algorithm:
         allowed = algorithms.HYPERPARAMETERS[algorithm]
@@ -72,7 +78,7 @@ def spec(payload: Any) -> dict[str, Any]:
                 validation.number(value, f"config.{key}", errors, integer=integer, low=low, high=high)
     validation.raise_if(errors, "Invalid training request")
     return {"building_id": building_id, "algorithm": algorithm, "feature_set": feature_set, "horizons": horizons,
-            "hyper": config}
+            "count_method": count_method, "count_algorithm": count_algorithm, "hyper": config}
 
 
 def check_evaluate(model_ids: Any, split: Any) -> str:
@@ -148,7 +154,9 @@ def scores(bundle: dict[str, Any], h: int, fs: features.FeatureSet, mask: np.nda
     yc = fs.count[mask].to_numpy()
     has_c = ~np.isnan(yc)
     if part.get("count") is not None and has_c.sum():
-        pred, y = algorithms.count_pred(part["count"], X[has_c]), yc[has_c]
+        pred = algorithms.count_pred(part["count"], X[has_c])
+        has_c[has_c] = ~np.isnan(pred)   # rows the count method can predict
+        pred, y = pred[~np.isnan(pred)], yc[has_c]
         out[f"{pre}_count_mae"], out[f"{pre}_count_rmse"], out[f"{pre}_count_n"] = mae(y, pred), rmse(y, pred), float(len(y))
         for name, col in (("persistence_count", naive["count_now"]), ("yesterday_count", naive["count_yesterday"]),
                           ("profile_count", prof["count"])):
@@ -164,7 +172,56 @@ def scores(bundle: dict[str, Any], h: int, fs: features.FeatureSet, mask: np.nda
             lower, upper = np.clip(pred + lo, 0, None), pred + hi
             out[f"{pre}_count_coverage"] = float(np.mean((y >= lower) & (y <= upper)))
             out[f"{pre}_count_interval_width"] = float(np.mean(upper - lower))
+            if part.get("persistence_q"):
+                now = naive["count_now"].to_numpy(dtype=float)[has_c]
+                known, (lo, hi) = ~np.isnan(now), part["persistence_q"]
+                lower, upper = np.clip(now + lo, 0, None), now + hi
+                out[f"{pre}_persistence_count_coverage"] = float(np.mean(((y >= lower) & (y <= upper))[known]))
+                out[f"{pre}_persistence_count_interval_width"] = float(np.mean((upper - lower)[known]))
     return {k: (None if isinstance(v, float) and np.isnan(v) else v) for k, v in out.items()}
+
+
+def _quantiles(resid: np.ndarray) -> tuple[float, float]:
+    return float(np.quantile(resid, INTERVAL[0])), float(np.quantile(resid, INTERVAL[1]))
+
+
+def _coverage_other_days(y: np.ndarray, pred: np.ndarray, day: np.ndarray) -> dict[str, float]:
+    """Coverage and width of the validation interval, each day scored with the residuals of the
+    other days only (the served interval uses all days, so its own coverage would be in-sample)."""
+    inside, width = np.zeros(len(y)), np.zeros(len(y))
+    for d in np.unique(day):
+        at = day == d
+        if at.all():
+            return {}
+        lo, hi = _quantiles((y - pred)[~at])
+        lower, upper = np.clip(pred[at] + lo, 0, None), pred[at] + hi
+        inside[at], width[at] = (y[at] >= lower) & (y[at] <= upper), upper - lower
+    return {"coverage_other_days": float(inside.mean()), "interval_width_other_days": float(width.mean())}
+
+
+def _count_errors(part: dict[str, Any], fs: features.FeatureSet, mask: np.ndarray, tz: str) -> tuple[pd.DataFrame, dict[str, float]]:
+    """Validation errors of the count model and of persistence on the rows where both exist, by
+    local day, and the coverage of both intervals."""
+    y, now = fs.count[mask].to_numpy(), fs.persistence["count_now"][mask].to_numpy(dtype=float)
+    pred = algorithms.count_pred(part["count"], fs.X[mask])
+    day = pd.DatetimeIndex(fs.meta["issue"][mask]).tz_convert(tz).strftime("%Y-%m-%d").to_numpy()
+    both = ~np.isnan(pred) & ~np.isnan(now)
+    y, now, pred, day = y[both], now[both], pred[both], day[both]
+    part["persistence_q"] = _quantiles(y - now) if len(y) else None
+    extra = {f"count_{k}": v for k, v in _coverage_other_days(y, pred, day).items()}
+    extra |= {f"persistence_count_{k}": v for k, v in _coverage_other_days(y, now, day).items()}
+    return pd.DataFrame({"model": np.abs(y - pred), "persistence": np.abs(y - now)}, index=day), extra
+
+
+def _count_serving(errors: dict[int, pd.DataFrame]) -> dict[str, Any]:
+    """The protocol's rule: the model is served only if its MAE, averaged over the horizons, is
+    lower than that of persistence. The interval of the difference resamples whole days."""
+    model, persistence = (float(np.mean([e[c].mean() for e in errors.values()])) for c in ("model", "persistence"))
+    mean, low, high = uncertainty.day_bootstrap({h: e["model"] - e["persistence"] for h, e in errors.items()})
+    return {"count_served": "MODEL" if model < persistence else "PERSISTENCE", "val_count_mean_mae": model,
+            "val_persistence_count_mean_mae": persistence, "val_count_minus_persistence": mean,
+            "val_count_minus_persistence_low": low, "val_count_minus_persistence_high": high,
+            "val_count_days": len(set().union(*(e.index for e in errors.values())))}
 
 
 def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress | None = None) -> dict[str, Any]:
@@ -189,6 +246,7 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
     metrics: dict[str, Any] = {"kind": "occupancy", "has_count": info.has_count, "zones": len(info.zones)}
     if left_out:
         metrics["left_out"] = left_out
+    count_errors: dict[int, pd.DataFrame] = {}
     for i, h in enumerate(s["horizons"], 1):
         fs = features.for_model(bundle, frames, h, holidays)
         tr, va = rows(fs, tr_start, tr_end), rows(fs, va_start, va_end)
@@ -206,10 +264,13 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
             log.warning("h=%s: count model skipped (%s train, %s validation count rows)", h, tr_c.sum(), va_c.sum())
             fit_info["count_skipped"] = 1
         elif info.has_count:
-            count, count_info = algorithms.fit_count(s["algorithm"], fs.X[tr_c], fs.count[tr_c].to_numpy(),
-                                                     issue[tr_c].reset_index(drop=True), h, s["hyper"])
+            count, count_info = algorithms.fit_count(
+                s["count_algorithm"], fs.X[tr_c], fs.count[tr_c].to_numpy(), issue[tr_c].reset_index(drop=True), h,
+                s["hyper"] if s["count_algorithm"] == s["algorithm"] else {}, method=s["count_method"], presence=presence)
             resid = fs.count[va_c].to_numpy() - algorithms.count_pred(count, fs.X[va_c])
-            part.update(count=count, count_q=(float(np.quantile(resid, INTERVAL[0])), float(np.quantile(resid, INTERVAL[1]))))
+            part.update(count=count, count_q=_quantiles(resid[~np.isnan(resid)]))
+            count_errors[h], coverage = _count_errors(part, fs, va_c, info.timezone)
+            metrics.update({f"val_h{h}_{k}": v for k, v in coverage.items()})
             fit_info.update(count_info)
         bundle["models"][h] = part
         bundle["profile"][h] = profile_table(fs, tr, info.timezone)
@@ -217,6 +278,9 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
         metrics.update({f"fit_h{h}_{k}": v for k, v in fit_info.items()})
         metrics[f"train_h{h}_rows"] = int(tr_p.sum())
         report(0.1 + 0.8 * i / len(s["horizons"]), f"h={h} val Brier {metrics.get(f'val_h{h}_presence_brier')}")
+    if count_errors:
+        metrics.update(_count_serving(count_errors), count_method=s["count_method"], count_algorithm=s["count_algorithm"])
+        bundle["count_served"] = metrics["count_served"]
     metrics["train_seconds"] = round(time.time() - started, 1)
     version = f"{s['algorithm']}-{datetime.now(timezone.utc):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}"
     with db.connect() as conn:
@@ -229,7 +293,8 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
 
 def evaluate(model_ids: Any, split: Any = "test", progress: Progress | None = None) -> dict[str, Any]:
     """Scores models on a split and stores the metrics on the model (prefix '<split>_'). Count
-    interval coverage only on test: on validation it is in-sample by construction."""
+    interval coverage only on test: on validation it is in-sample by construction (training stores a
+    validation coverage in which each day is scored with the other days' residuals)."""
     name = check_evaluate(model_ids, split)
     report = progress or (lambda f, m: None)
     results = []

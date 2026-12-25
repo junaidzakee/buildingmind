@@ -74,7 +74,7 @@ paths:
                       - zone_id: z-room1
                         current: { count: 35, presence: true, source: MEASURED_COUNT }
                         forecast:
-                          - { horizon_min: 30, lead_time_min: 15, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, presence_prob: 0.93 }
+                          - { horizon_min: 30, lead_time_min: 15, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, count_method: MODEL, presence_prob: 0.93 }
                         assumptions:
                           - { field: occupancy_yesterday, value: null, unit: null, reason: 'no value one day before the target time; affects horizons 30 min; filled with the training median' }
                     provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.1.0 }
@@ -247,6 +247,10 @@ components:
         count: { type: [number, 'null'], minimum: 0 }
         count_lower: { type: [number, 'null'], minimum: 0 }
         count_upper: { type: [number, 'null'], minimum: 0 }
+        count_method:
+          type: [string, 'null']
+          enum: [MODEL, PERSISTENCE, null]
+          description: How count was made. MODEL is the trained count model; PERSISTENCE is the current count, served because the model did not beat it on validation. The bounds come from the validation errors of the method named here. Null when no count is given.
         presence_prob: { type: number, minimum: 0, maximum: 1 }
 
     ZoneOccupancy:
