@@ -225,14 +225,17 @@ Pure calculation plus learned comfort class. Accepts many zone conditions in one
   "results": [
     {
       "ref": "z-room1@2021-10-05T09:30:00Z",
-      "pmv": 0.42,
-      "ppd": 8.7,
-      "comfort_class": "ACCEPTABLE",
-      "comfort_score": 0.86,
-      "within_limits": true,
+      "pmv": -0.756,
+      "ppd": 17.03,
+      "comfort_class": "COOL",
+      "comfort_score": 0.748,
+      "within_limits": false,
       "assumptions": [
-        { "field": "relative_humidity", "value": 50, "unit": "%", "reason": "not provided and capability indoor_humidity missing" },
-        { "field": "mean_radiant_temperature", "value": 24.0, "unit": "degC", "reason": "set equal to air temperature" }
+        { "field": "mean_radiant_temperature", "value": 24.0, "unit": "degC", "reason": "set equal to air temperature" },
+        { "field": "relative_humidity", "value": 50.0, "unit": "%", "reason": "not provided; dataset nest-solace-prepared has no indoor_humidity" },
+        { "field": "air_velocity", "value": 0.1, "unit": "m/s", "reason": "not provided; dataset nest-solace-prepared has no air_velocity" },
+        { "field": "metabolic_rate", "value": 1.2, "unit": "met", "reason": "not provided; seated office work assumed" },
+        { "field": "clothing", "value": 0.46, "unit": "clo", "reason": "not provided; Schiavon and Lee (2013) model from outdoor temperature" }
       ]
     }
   ],
@@ -240,6 +243,8 @@ Pure calculation plus learned comfort class. Accepts many zone conditions in one
 }
 ```
 `comfort_class`: `COLD` · `COOL` · `ACCEPTABLE` · `WARM` · `HOT`.
+
+Why 24 °C is "cool" here: at 29.5 °C outdoors the service assumes light summer clothing (0.46 clo). A test compares this example, and the one in the contract file, with what the service returns.
 
 ### `GET /v1/comfort/constraints?zone_id=…&occupancy_count=…&time=…`
 

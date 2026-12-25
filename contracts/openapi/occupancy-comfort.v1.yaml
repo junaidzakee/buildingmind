@@ -73,7 +73,9 @@ paths:
       operationId: evaluateComfort
       tags: [comfort]
       summary: PMV/PPD and comfort class for many zone conditions
-      description: Missing inputs are filled with documented defaults and listed in assumptions.
+      description: >
+        Missing inputs are filled with documented defaults and listed in assumptions. In the example,
+        29.5 degC outdoors implies light summer clothing (0.46 clo), so 24 degC indoors feels cool.
       security: [ { serviceAuth: [comfort:evaluate] } ]
       parameters:
         - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
@@ -108,14 +110,17 @@ paths:
                   value:
                     results:
                       - ref: z-room1@2021-10-05T09:30:00Z
-                        pmv: 0.42
-                        ppd: 8.7
-                        comfort_class: ACCEPTABLE
-                        comfort_score: 0.86
-                        within_limits: true
+                        pmv: -0.756
+                        ppd: 17.03
+                        comfort_class: COOL
+                        comfort_score: 0.748
+                        within_limits: false
                         assumptions:
-                          - { field: relative_humidity, value: 50, unit: '%', reason: not provided and capability indoor_humidity missing }
                           - { field: mean_radiant_temperature, value: 24.0, unit: degC, reason: set equal to air temperature }
+                          - { field: relative_humidity, value: 50.0, unit: '%', reason: not provided; dataset nest-solace-prepared has no indoor_humidity }
+                          - { field: air_velocity, value: 0.1, unit: m/s, reason: not provided; dataset nest-solace-prepared has no air_velocity }
+                          - { field: metabolic_rate, value: 1.2, unit: met, reason: not provided; seated office work assumed }
+                          - { field: clothing, value: 0.46, unit: clo, reason: not provided; Schiavon and Lee (2013) model from outdoor temperature }
                     provenance: { module: occupancy-comfort, contract_version: 1.0.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
 
