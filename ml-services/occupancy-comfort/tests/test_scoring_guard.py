@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -36,7 +38,7 @@ def test_validation_is_the_default_everywhere(env):
     learned = comfort_model.train("linear")["model_id"]
     training.evaluate([model])
     comfort_model.evaluate(learned)
-    worker.handle_evaluate(JobContext({"id": "x", "job_type": "occupancy.evaluate", "payload": {"model_ids": [model]}}, "w"))
+    worker.handle_evaluate(JobContext({"id": str(uuid.uuid4()), "job_type": "occupancy.evaluate", "payload": {"model_ids": [model]}}, "w"))
     assert TestClient(app).post("/v1/evaluate", json={"model_ids": [model]}).status_code == 202
     assert jobs.run_worker(worker.HANDLERS, once=True) == 1
     for m in (model, learned):
@@ -51,5 +53,5 @@ def test_the_api_and_the_worker_refuse_before_any_model_is_scored(env):
     payload = {"model_ids": [fresh, used], "split": "test"}
     assert TestClient(app).post("/v1/evaluate", json=payload).status_code == 409
     with pytest.raises(PermanentJobError, match="already"):
-        worker.handle_evaluate(JobContext({"id": "x", "job_type": "occupancy.evaluate", "payload": payload}, "w"))
+        worker.handle_evaluate(JobContext({"id": str(uuid.uuid4()), "job_type": "occupancy.evaluate", "payload": payload}, "w"))
     assert not [k for k in stored(env, fresh) if k.startswith("test_")]
