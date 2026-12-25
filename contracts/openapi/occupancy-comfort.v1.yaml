@@ -121,6 +121,8 @@ paths:
                         comfort_class: COOL
                         comfort_score: 0.748
                         within_limits: false
+                        occupied_violation: true
+                        occupancy_basis: OCCUPIED
                         assumptions:
                           - { field: mean_radiant_temperature, value: 24.0, unit: degC, reason: set equal to air temperature }
                           - { field: relative_humidity, value: 50.0, unit: '%', reason: not provided; dataset nest-solace-prepared has no indoor_humidity }
@@ -278,7 +280,12 @@ components:
         air_velocity_mps: { type: [number, 'null'], minimum: 0 }
         metabolic_rate_met: { type: [number, 'null'], minimum: 0 }
         clothing_clo: { type: [number, 'null'], minimum: 0 }
-        occupancy_count: { type: [number, 'null'], minimum: 0 }
+        occupancy_count:
+          type: [number, 'null']
+          minimum: 0
+          description: >
+            People in the zone during the step; sets occupied_violation and occupancy_basis, never PMV.
+            A caller that knows only presence sends 1 or 0. Null or absent means unknown.
         outdoor_temperature_degc: { type: [number, 'null'] }
 
     ComfortEvaluateRequest:
@@ -312,6 +319,16 @@ components:
         comfort_class: { $ref: '#/components/schemas/ComfortClass' }
         comfort_score: { type: number, minimum: 0, maximum: 1 }
         within_limits: { type: boolean, description: PMV within the decided band of plus or minus 0.5. }
+        occupied_violation:
+          type: boolean
+          description: >
+            Outside the limits while people are, or may be, there: not within_limits, except that a
+            zone known to be empty is never a violation. Counting these steps (15 min each) gives the
+            same hours as violation_zone_h of the zone score.
+        occupancy_basis:
+          type: string
+          enum: [OCCUPIED, UNOCCUPIED, UNKNOWN_ASSUMED_OCCUPIED]
+          description: Follows the item's occupancy_count, which is above 0, 0, or null/absent (treated as occupied).
         assumptions:
           type: array
           items: { $ref: 'common.v1.yaml#/components/schemas/Assumption' }

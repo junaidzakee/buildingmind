@@ -7,6 +7,8 @@ Definitions (contracts/openapi/occupancy-comfort.v1.yaml, ComfortResult):
 - comfort_score = max(0, 1 - |PMV| / 3): 1 at neutral, 0 at the ends of the 7-point scale.
 - within_limits: |PMV| <= 0.5 (project decision; ISO 7730 category B). For ADAPTIVE_EN16798:
   operative temperature inside the category II band.
+- occupied_violation: not within_limits, except in a zone known to be empty. Unknown occupancy is
+  treated as occupied, as predict.zone_score does. PMV never depends on occupancy.
 
 Missing inputs get documented defaults and an assumption entry each:
 - mean radiant temperature = air temperature
@@ -115,6 +117,12 @@ def fill_defaults(items: list[dict[str, Any]], available: set[str] | None = None
                   clo, t_out, notes)
 
 
+def occupancy_basis(count: float | None) -> str:
+    if count is None:
+        return "UNKNOWN_ASSUMED_OCCUPIED"
+    return "OCCUPIED" if count > 0 else "UNOCCUPIED"
+
+
 def pmv_ppd(x: Inputs, standard: str) -> tuple[np.ndarray, np.ndarray]:
     """PMV and PPD with relative air speed and dynamic clothing as each standard prescribes."""
     vr = v_relative(x.v, x.met)
@@ -152,7 +160,10 @@ def evaluate(items: list[dict[str, Any]], standard: str = "ISO7730_PMV", availab
         if outside or abs(pmv[i]) > 2:
             notes.append({"field": "applicability", "value": outside or ["pmv"], "unit": None,
                           "reason": "outside the ISO 7730 range for PMV (inputs, or |PMV| > 2); value is indicative"})
+        basis = occupancy_basis(item.get("occupancy_count"))
         results.append({"ref": item["ref"], "pmv": round(float(pmv[i]), 3), "ppd": round(float(min(max(ppd[i], 0), 100)), 2),
                         "comfort_class": classes[i], "comfort_score": round(float(scores[i]), 4),
-                        "within_limits": bool(within[i]), "assumptions": notes})
+                        "within_limits": bool(within[i]),
+                        "occupied_violation": basis != "UNOCCUPIED" and not within[i],
+                        "occupancy_basis": basis, "assumptions": notes})
     return results

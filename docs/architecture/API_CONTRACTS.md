@@ -238,6 +238,8 @@ Pure calculation plus learned comfort class. Accepts many zone conditions in one
       "comfort_class": "COOL",
       "comfort_score": 0.748,
       "within_limits": false,
+      "occupied_violation": true,
+      "occupancy_basis": "OCCUPIED",
       "assumptions": [
         { "field": "mean_radiant_temperature", "value": 24.0, "unit": "degC", "reason": "set equal to air temperature" },
         { "field": "relative_humidity", "value": 50.0, "unit": "%", "reason": "not provided; dataset nest-solace-prepared has no indoor_humidity" },
@@ -251,6 +253,16 @@ Pure calculation plus learned comfort class. Accepts many zone conditions in one
 }
 ```
 `comfort_class`: `COLD` · `COOL` · `ACCEPTABLE` · `WARM` · `HOT`.
+
+`occupied_violation` says whether the step counts as a comfort violation, because an uncomfortable **empty** room does not. PMV itself never depends on occupancy.
+
+| `occupancy_count` | `occupancy_basis` | `occupied_violation` |
+| --- | --- | --- |
+| greater than 0 | `OCCUPIED` | `not within_limits` |
+| 0 | `UNOCCUPIED` | `false` |
+| null or absent | `UNKNOWN_ASSUMED_OCCUPIED` | `not within_limits` |
+
+A caller that knows only presence sends 1 or 0. Counting the violating 15-minute steps gives the same hours as `violation_zone_h` of the zone score.
 
 Why 24 °C is "cool" here: at 29.5 °C outdoors the service assumes light summer clothing (0.46 clo). A test compares this example, and the one in the contract file, with what the service returns.
 
