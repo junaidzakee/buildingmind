@@ -276,3 +276,26 @@ Before Phase 2, an exploratory check on ROBOD training and validation data compa
 These numbers suggested the design of the Phase 2 count models, so validation results for it are slightly optimistic.
 
 Since this date, `occupancy.experiments` scores validation only. Scoring on test needs `--final-test` with one model id, and is refused for a model that already has test results.
+
+### Addition of 2026-12-25: details fixed during Phase 2
+
+The rules above are unchanged. Everything here was fixed before the run it applies to.
+
+- **Backtest horizons:** 15 min, 60 min and 1 day, to save computing time. The 30-minute horizon has validation scores but no significance test.
+- **Backtest comparisons:** the best deep against the best classical model (H3); `CALENDAR_LAGS` against each new feature set, for the best classical algorithm (H4); the chosen model against persistence. Holm correction covers all 15 tests together.
+- **The count rule is now applied by the service:** a model that does not beat persistence is stored with persistence as the served count (`count_method` in the response).
+- **Recalibration of SolAce probabilities** was tried because the test year is known to be busier: zones were occupied 11.3% of the time in the validation year and 18.9% in the test year. **That knowledge comes from the test period** (scored before Phase 2), so this step was not motivated by training and validation data alone. Its rule: a logistic regression (intercept and slope on the logit) per horizon, both zones together, refitted at the start of each UTC day on the previous 56 days of out-of-fold predictions whose target step had ended. With under 28 days of history the probability is left as it is. It is judged on the backtest folds only, and adopted only if it lowers the Brier score at 2 or more of the 3 horizons and makes none clearly worse (Diebold-Mariano p < 0.05).
+
+## 9. Phase 2 results
+
+### Recalibration: tried, not adopted
+
+Backtest folds of the chosen SolAce model (random forest, `CALENDAR_LAGS`), Brier score averaged over three seeds:
+
+| Horizon | As it is | Recalibrated | Difference | p |
+| --- | --- | --- | --- | --- |
+| 15 min | 0.03750 | 0.03756 | +0.00006 | 0.004 |
+| 60 min | 0.05001 | 0.05017 | +0.00016 | 0.0007 |
+| 1 day | 0.05702 | 0.05725 | +0.00023 | 0.22 |
+
+It is worse at every horizon, so the service has no recalibration code. The probabilities were already right on average in the validation year (mean prediction 0.110 to 0.114, occupied share 0.113), so there was nothing to correct. This does not show whether recalibration would help in a year that is busier than the training data.
