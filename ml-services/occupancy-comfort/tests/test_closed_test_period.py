@@ -110,3 +110,15 @@ def test_two_trainings_within_one_second_do_not_collide(env, monkeypatch):
     versions = [training.train(request)["version"] for _ in range(2)]
     versions += [comfort_model.train("linear")["version"] for _ in range(2)]
     assert len(set(versions)) == 4 and all(v.startswith("linear-20260101000000-") for v in versions)
+
+
+def test_an_experiment_covers_the_count_methods_and_skips_what_is_refused(env, monkeypatch, caplog):
+    count = "SELECT count(*) FROM ml.model"
+    before = env.execute(count).fetchone()[0]
+    with caplog.at_level("INFO"):
+        run(monkeypatch, "occupancy", "--building", "b-room", "--algorithms", "linear", "gru", "--feature-sets",
+            "CALENDAR_LAGS", "CALENDAR_HOLIDAYS", "--count-methods", "median", "poisson", "--horizons", "15", "60")
+    # linear with two methods; a gru has neither method; no holidays are loaded and 30 days give no season
+    assert env.execute(count).fetchone()[0] == before + 2
+    assert "skipped" in caplog.text and "adds nothing here" in caplog.text
+    assert "h=15" in caplog.text and "h=60" in caplog.text and "persistence" in caplog.text

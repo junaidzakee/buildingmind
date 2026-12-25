@@ -1,10 +1,11 @@
 """Experiments on real data.
 
     python -m occupancy.experiments occupancy --building b-robod [--algorithms ...] [--feature-sets ...]
+        [--count-methods ...]
     python -m occupancy.experiments comfort [--algorithms ...]
     python -m occupancy.experiments {occupancy|comfort} --final-test MODEL_ID
 
-`occupancy` trains every (algorithm, feature set) pair on the train split and scores it on
+`occupancy` trains every (algorithm, feature set, count method) combination on the train split and scores it on
 validation. `comfort` trains the learned comfort class on ASHRAE DB II training buildings and
 scores it on validation buildings. Neither reads the test period or the test buildings.
 Models are chosen on validation only; each finally chosen model is then scored on test once
@@ -18,21 +19,41 @@ import argparse
 import logging
 
 from bm_common import db, registry
+from bm_common.problems import ApiError
 from occupancy import FEATURE_SETS, HORIZONS, SERVICE, comfort_model, training
-from occupancy.algorithms import ALGORITHMS
+from occupancy.algorithms import ALGORITHMS, COUNT_METHODS, count_methods
 
 log = logging.getLogger("bm.occupancy.experiments")
 
 
 def occupancy(args) -> None:
     for algorithm in args.algorithms:
-        for fset in args.feature_sets:
-            model = training.train({"building_id": args.building, "algorithm": algorithm,
-                                    "config": {"feature_set": fset, "horizons": args.horizons}})
-            m = model["metrics"]
-            log.info("%-13s %-13s val Brier h15=%s h60=%s | val count MAE h15=%s | %s s  %s", algorithm, fset,
-                     _r(m.get("val_h15_presence_brier")), _r(m.get("val_h60_presence_brier")),
-                     _r(m.get("val_h15_count_mae")), m.get("train_seconds"), model["model_id"])
+        for method in args.count_methods or [None]:
+            if method is not None and method not in count_methods(algorithm):
+                log.info("%s: count method %s skipped, not supported", algorithm, method)
+                continue
+            for fset in args.feature_sets:
+                config = {"feature_set": fset, "horizons": args.horizons} | ({"count_method": method} if method else {})
+                try:
+                    model = training.train({"building_id": args.building, "algorithm": algorithm, "config": config})
+                except ApiError as exc:
+                    if exc.code != "CAPABILITY_MISSING":
+                        raise
+                    log.info("%s %s skipped: %s", algorithm, fset, exc.detail)
+                    continue
+                _report(model, args.horizons)
+
+
+def _report(model: dict, horizons: list[int]) -> None:
+    m = model["metrics"]
+    log.info("%s %s %s (%s s), validation:", model["algorithm"], model["feature_set"], model["model_id"], m.get("train_seconds"))
+    for h in horizons:
+        def row(kind: str, metric: str, h: int = h) -> str:
+            names = {"model": kind, **{b: f"{b}_{kind}" for b in ("persistence", "yesterday", "profile")}}
+            return ", ".join(f"{n} {_r(m.get(f'val_h{h}_{k}_{metric}'))}" for n, k in names.items())
+        log.info("  h=%s Brier: %s", h, row("presence", "brier"))
+        if f"val_h{h}_count_mae" in m:
+            log.info("  h=%s count MAE: %s", h, row("count", "mae"))
 
 
 def comfort(args) -> None:
@@ -74,6 +95,7 @@ def main() -> None:
     o.add_argument("--building")
     o.add_argument("--algorithms", nargs="+")
     o.add_argument("--feature-sets", nargs="+")
+    o.add_argument("--count-methods", nargs="+", choices=COUNT_METHODS)
     o.add_argument("--horizons", nargs="+", type=int)
     c.add_argument("--algorithms", nargs="+")
     args = a.parse_args()
