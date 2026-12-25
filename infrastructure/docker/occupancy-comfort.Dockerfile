@@ -8,10 +8,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
 # XGBoost needs the OpenMP runtime.
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
 WORKDIR /repo
+# Installs stay within the versions the tests run on (the same file CI uses).
+COPY ml-services/constraints.txt ml-services/constraints.txt
 COPY ml-services/common ml-services/common
 COPY ml-services/occupancy-comfort/pyproject.toml ml-services/occupancy-comfort/pyproject.toml
 COPY ml-services/occupancy-comfort/occupancy ml-services/occupancy-comfort/occupancy
-RUN pip install ./ml-services/common ./ml-services/occupancy-comfort
+RUN pip install -c ml-services/constraints.txt ./ml-services/common ./ml-services/occupancy-comfort
 RUN useradd --system --uid 10001 app && mkdir -p /repo/data && chown app /repo/data
 USER app
 EXPOSE 8102

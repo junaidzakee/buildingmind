@@ -9,6 +9,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm 
 WORKDIR /repo
 # CPU-only PyTorch first, from the PyTorch index (the PyPI Linux wheel pulls in CUDA libraries).
 RUN pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
+# Installs stay within the versions the tests run on (the same file CI uses).
+COPY ml-services/constraints.txt ml-services/constraints.txt
 COPY ml-services/common ml-services/common
 COPY ml-services/anomaly-detection/pyproject.toml ml-services/anomaly-detection/pyproject.toml
 COPY ml-services/anomaly-detection/anomaly ml-services/anomaly-detection/anomaly
@@ -19,7 +21,7 @@ COPY ml-services/anomaly-detection/anomaly ml-services/anomaly-detection/anomaly
 # same resolution: build-time only.
 RUN --mount=type=cache,target=/root/.cache/pip \
     env -u PIP_NO_CACHE_DIR PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=10 \
-    pip install ./ml-services/common ./ml-services/anomaly-detection
+    pip install -c ml-services/constraints.txt ./ml-services/common ./ml-services/anomaly-detection
 RUN useradd --system --uid 10001 app && mkdir -p /repo/data && chown app /repo/data
 USER app
 EXPOSE 8103
