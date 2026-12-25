@@ -66,6 +66,13 @@ Last updated: 2026-12-25
   - Python images install within `ml-services/constraints.txt`, as CI does; all four built, no version differences, `/health` 200.
   - Evaluation protocol for S2 phases 2–5 fixed before any new result (research doc section 8).
   - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 101, anomaly-detection 69, digital-twin 2556 (3 skipped), contracts 0 failures.
+- **S2 phase 2 — occupancy prediction** (`feat/s2-phase2-occupancy`, on top of phase 1, local, not merged; service 0.3.0, contract 1.2.0, additions only). All results are on validation data (research doc section 9). **Nothing scored on test, nothing activated**; stored models predict exactly as before.
+  - New inputs (public holidays, season, temperature up to the issue time), LSTM and GRU (PyTorch in a helper process; the image grows from 1.62 to 2.70 GB), count methods chosen by `config.count_method`, and the rule that serves persistence when the count model does not beat it (`count_method` in the response).
+  - Experiments no longer touch the test period; a test guards this.
+  - Presence: random forest with `CALENDAR_LAGS` stays best on both buildings. Deep models, holidays, temperature and recalibration bring no gain (SolAce rolling-origin backtest).
+  - Counts (ROBOD): a linear two-stage median model beats persistence on mean validation MAE (0.804 against 0.897 people; weak evidence, 23 days), but not at 15 and 30 min.
+  - READY, waiting for a decision: ROBOD `050545f5`, SolAce `701dc31e`.
+  - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 180, anomaly-detection 69, digital-twin 2556 (3 skipped), contracts 0 failures.
 
 - **Build step 4c — S3 anomaly and waste detection** (PR #3, merged into `main` on 2026-12-09 as `8ecc31b`); method and all numbers in [`docs/research/S3_ANOMALY_DETECTION.md`](docs/research/S3_ANOMALY_DETECTION.md):
   - `ml-services/anomaly-detection`: five detectors (statistical threshold, Isolation Forest, One-Class SVM, PyTorch autoencoder and LSTM autoencoder), each with context-aware or energy-only features; context baseline (expected load from weather, time, occupancy or schedule; HVAC state deliberately excluded); waste, HVAC and sensor rules (empty-room load, simultaneous heating and cooling, setpoint unmet with a saturated valve, season mismatch, implausible and frozen readings); events with type, severity, waste estimate and explanation; storage without duplicates, outbox event, status workflow; all contract endpoints, train/evaluate/detect jobs, Docker image (CPU PyTorch) and compose services; optional S1 expected consumption with stated fallback. S1 and S2 unchanged.
@@ -160,12 +167,11 @@ Read-only review using training and validation data only. No model, result, migr
 
 ### S2 limitations still open
 
-- ROBOD is small (13 training days) and its test weeks are the semester break; no Singapore holidays in the calendar.
-- Count models do not beat persistence on MAE; static count intervals over-cover (92–96%) and are wide.
-- SolAce presence probabilities are not recalibrated for the busier test year; the validation-selected model is not the best on test day-ahead; F1 at 0.5 is below persistence at 60 min and day-ahead.
+- ROBOD is small (13 training days) and its test weeks are the semester break; Singapore's 2021 holidays are in `data/raw/calendar/` but not loaded into the local database.
+- The active count model does not beat persistence on MAE; the phase 2 one does on validation, except at 15 and 30 min. Static count intervals over-cover (92–96%) and are wide.
+- SolAce presence probabilities are not recalibrated for the busier test year (tried in phase 2, no gain on validation); the validation-selected model is not the best on test day-ahead; F1 at 0.5 is below persistence at 60 min and day-ahead.
 - PMV relies on defaults for met, clothing and air speed where data lack them; adaptive model uses outdoor temperature as running mean.
 - SolAce "current" presence can be a gap-filled value; comfort-class model is trained by CLI only (TrainRequest requires a building).
-- Not built yet: deep occupancy models.
 
 ### S1 limitations still open
 
