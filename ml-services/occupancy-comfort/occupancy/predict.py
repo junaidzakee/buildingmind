@@ -36,8 +36,25 @@ def _active_occupancy_model(conn, building_id: str) -> tuple[dict[str, Any], dic
     return row, registry.load(row)
 
 
+def _assumptions(gaps: dict[str, dict[str, set]], frame: pd.DataFrame, sensors: list[str]) -> list[dict[str, Any]]:
+    """gaps: missing input column -> horizons it affects and how their models treat it."""
+    by_field: dict[str, dict[str, Any]] = {}
+    for h in sorted({h for g in gaps.values() for h in g["horizons"]}):
+        columns = {c for c, g in gaps.items() if h in g["horizons"]}
+        for name, reason in features.missing_inputs(columns, frame, sensors, LOOKBACK.days).items():
+            e = by_field.setdefault(name, {"reasons": [], "horizons": []})
+            e["horizons"].append(h)
+            if reason not in e["reasons"]:
+                e["reasons"].append(reason)
+    treatment = " or ".join(sorted({t for g in gaps.values() for t in g["treatments"]}))
+    return [{"field": name, "value": None, "unit": None,
+             "reason": f"{' and '.join(e['reasons'])}; affects horizons {', '.join(map(str, e['horizons']))} min; {treatment}"}
+            for name, e in by_field.items()]
+
+
 def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
-    """req is checked by main; issue_time is a UTC Timestamp."""
+    """req is checked by main; issue_time is a UTC Timestamp. It names the newest step used: steps are
+    labelled by their start, so the data run to 15 minutes after it (data_through)."""
     building_id, zone_ids, horizons = req["building_id"], req["zone_ids"], req["horizons_min"]
     issue = req["issue_time"].floor(f"{STEP_MIN}min")
     with db.connect() as conn:
@@ -75,6 +92,7 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
         raise ApiError("VALIDATION_FAILED", f"no measured occupancy at issue_time {_iso(issue)} for zones {absent}",
                        errors=[{"field": "issue_time", "message": f"no observation for {absent}"}])
     stored = []
+    gaps: dict[str, dict[str, dict[str, set]]] = {z: {} for z in zone_ids}
     for h in horizons:
         fs = features.build(frames, bundle["zones"], h, spec["feature_set"], bundle["timezone"], has_count, bundle["sensors"])
         at = (fs.meta["issue"] == issue).to_numpy()
@@ -82,12 +100,20 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
             raise RuntimeError(f"feature rows at {_iso(issue)} do not match zones {zone_ids}")
         part = bundle["models"][h]
         X = fs.X[at].reindex(columns=part["columns"])
+        treatments = {t for m in (part["presence"], part.get("count")) if m is not None
+                      for t in [algorithms.missing_treatment(m)] if t}
+        if treatments:   # reads X only: the model gets the same values, gaps included
+            for zone, empty in zip(fs.meta["zone"][at], X.isna().to_numpy()):
+                for column in X.columns[empty]:
+                    g = gaps[zone].setdefault(column, {"horizons": set(), "treatments": set()})
+                    g["horizons"].add(h)
+                    g["treatments"] |= treatments
         prob = algorithms.presence_prob(part["presence"], X)
         cnt = algorithms.count_pred(part["count"], X) if part.get("count") is not None else None
         target = issue + pd.Timedelta(minutes=h)
         for j, zone in enumerate(fs.meta["zone"][at]):
-            p = {"horizon_min": h, "target_time": _iso(target), "presence_prob": round(float(prob[j]), 4),
-                 "count": None, "count_lower": None, "count_upper": None}
+            p = {"horizon_min": h, "lead_time_min": h - STEP_MIN, "target_time": _iso(target),
+                 "presence_prob": round(float(prob[j]), 4), "count": None, "count_lower": None, "count_upper": None}
             if cnt is not None:
                 lo, hi = part["count_q"]
                 p.update(count=round(float(cnt[j]), 2), count_lower=round(max(0.0, float(cnt[j] + lo)), 2),
@@ -95,11 +121,14 @@ def predict_occupancy(req: dict[str, Any]) -> dict[str, Any]:
             out[zone]["forecast"].append(p)
             stored.append((str(uuid.uuid4()), zone, row["model_id"], issue.to_pydatetime(), target.to_pydatetime(),
                            p["count"], p["presence_prob"]))
+    for zone in zone_ids:
+        out[zone]["assumptions"] = _assumptions(gaps[zone], frames[zone], bundle["sensors"])
     with db.connect() as conn:
         with conn.cursor() as cur:
             cur.executemany("""INSERT INTO occ.prediction (id, zone_id, model_id, issued_at, target_ts, count, presence_prob, source)
                                VALUES (%s, %s, %s, %s, %s, %s, %s, 'PREDICTED')""", stored)
-    return {"predictions": [out[z] for z in zone_ids], "provenance": _provenance(row)}
+    return {"data_through": _iso(issue + pd.Timedelta(minutes=STEP_MIN)),
+            "predictions": [out[z] for z in zone_ids], "provenance": _provenance(row)}
 
 
 def evaluate_comfort(req: dict[str, Any]) -> dict[str, Any]:

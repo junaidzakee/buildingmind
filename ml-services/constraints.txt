@@ -1,6 +1,7 @@
 # Versions of every third-party package in the shared local venv (ml-services/.venv), used as
-# pip constraints by CI so it tests the versions that run locally. Regenerate after a dependency
-# change: ml-services/.venv/bin/python -m pip freeze --exclude-editable > ml-services/constraints.txt
+# pip constraints by CI and by the Docker images, so tests and services run the same versions.
+# Regenerate after a dependency change:
+# ml-services/.venv/bin/python -m pip freeze --exclude-editable > ml-services/constraints.txt
 # (then re-add this header). A constraint only limits versions; it installs nothing by itself.
 annotated-doc==0.0.7
 annotated-types==0.8.0

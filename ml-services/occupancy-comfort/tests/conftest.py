@@ -121,6 +121,25 @@ def session_env(pg, tmp_path_factory):
     return pg["admin"]
 
 
+# Trained models live here, not in a test file: a fixture imported by a second file is set up again, and
+# two trainings of one model within a second get the same version and fail.
+@pytest.fixture(scope="session")
+def trained(session_env):
+    from occupancy import training
+    out = {}
+    for algorithm, fset in (("linear", "CALENDAR_LAGS"), ("xgboost", "WITH_SENSORS")):
+        out[(algorithm, fset)] = training.train({"building_id": "b-room", "algorithm": algorithm,
+                                                 "config": {"feature_set": fset}})
+    return out
+
+
+@pytest.fixture(scope="session")
+def linear_with_sensors(session_env):
+    """Linear on purpose: a convex fit gives the same coefficients on every platform (CI is Linux)."""
+    from occupancy import training
+    return training.train({"building_id": "b-room", "algorithm": "linear", "config": {"feature_set": "WITH_SENSORS"}})
+
+
 @pytest.fixture()
 def env(session_env, pg, tmp_path_factory, monkeypatch):
     for k, v in _settings(pg, tmp_path_factory.getbasetemp() / "artefacts").items():

@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-23
+Last updated: 2026-12-25
 
 ## Done
 
@@ -56,6 +56,16 @@ Last updated: 2026-12-23
   - Real data: ROBOD 3 algorithms x 2 feature sets, SolAce 3 algorithms; ACTIVE by mean validation Brier: ROBOD random forest (calendar and lags), SolAce random forest. Presence models beat persistence on Brier on test at 60 min and day-ahead; count models do not beat persistence on MAE (ROBOD test weeks are the semester break). Learned comfort class beats PMV on macro F1 but not accuracy, so served classes stay PMV-based.
   - Review of PR #2: nine findings fixed with regression tests (presence = anyone present, consistent everywhere; sensor list fixed at training; issue time stored; unseen zones refused; count model skipped when counts are too few; zone score reports `assessed_h`; baselines compared on their own rows). Model files no longer need pyarrow. All occupancy models retrained (research doc section 7).
   - Tests: 52 S2 tests (real PostgreSQL, least-privilege `bm_occupancy` login, contract checks, ISO 7730 reference values, malformed-input, leakage, tamper and fresh-process regressions); forecasting 58/58, ingestion 22/22, backend 21/21, smoke 12/12, contracts 0 failures.
+
+- **S2 phase 1 — correct and align** (`feat/s2-phase1-correct-align`, local, not merged; service 0.2.0, contract 1.1.0, additions only). No model retrained; predictions and PMV unchanged (a regression test pins them to values recorded before the first change).
+  - Occupancy predictions now report every model input that had no value (`assumptions`), where the data end (`data_through`) and the real lead time (`lead_time_min`: the "15-minute" forecast has a lead of 0). Comfort results add `occupied_violation` and `occupancy_basis`.
+  - The contract's comfort example was wrong (PMV 0.42; the service gives −0.756); corrected, and a test now runs that example through the service.
+  - "Occupied" is defined once (`contracts/README.md`) with shared test cases (`contracts/test-fixtures/occupied.v1.json`) run by S2 and S3. S3 differs in one case, which today's data do not contain; its behaviour is unchanged.
+  - S1 (0.5.1) loads only the building's own holiday region; features of the three NEST buildings are identical.
+  - Shared `bm_common.jobs`: a background heartbeat, and recovery of jobs whose worker died (after 15 min; `BM_JOB_STALE_AFTER_SECONDS`). **Workers built before this send no background heartbeat, so rebuild and restart all worker images together.** The local stack still runs the old images.
+  - Python images install within `ml-services/constraints.txt`, as CI does; all four built, no version differences, `/health` 200.
+  - Evaluation protocol for S2 phases 2–5 fixed before any new result (research doc section 8).
+  - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 101, anomaly-detection 69, digital-twin 2556 (3 skipped), contracts 0 failures.
 
 - **Build step 4c — S3 anomaly and waste detection** (PR #3, merged into `main` on 2026-12-09 as `8ecc31b`); method and all numbers in [`docs/research/S3_ANOMALY_DETECTION.md`](docs/research/S3_ANOMALY_DETECTION.md):
   - `ml-services/anomaly-detection`: five detectors (statistical threshold, Isolation Forest, One-Class SVM, PyTorch autoencoder and LSTM autoencoder), each with context-aware or energy-only features; context baseline (expected load from weather, time, occupancy or schedule; HVAC state deliberately excluded); waste, HVAC and sensor rules (empty-room load, simultaneous heating and cooling, setpoint unmet with a saturated valve, season mismatch, implausible and frozen readings); events with type, severity, waste estimate and explanation; storage without duplicates, outbox event, status workflow; all contract endpoints, train/evaluate/detect jobs, Docker image (CPU PyTorch) and compose services; optional S1 expected consumption with stated fallback. S1 and S2 unchanged.
@@ -153,7 +163,6 @@ Read-only review using training and validation data only. No model, result, migr
 - ROBOD is small (13 training days) and its test weeks are the semester break; no Singapore holidays in the calendar.
 - Count models do not beat persistence on MAE; static count intervals over-cover (92–96%) and are wide.
 - SolAce presence probabilities are not recalibrated for the busier test year; the validation-selected model is not the best on test day-ahead; F1 at 0.5 is below persistence at 60 min and day-ahead.
-- A sensor without data in the 8-day lookback is a silently imputed model input.
 - PMV relies on defaults for met, clothing and air speed where data lack them; adaptive model uses outdoor temperature as running mean.
 - SolAce "current" presence can be a gap-filled value; comfort-class model is trained by CLI only (TrainRequest requires a building).
 - Not built yet: deep occupancy models.
@@ -368,4 +377,5 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
 - Confirm licences for NEST raw data and ROBOD.
 - Claude API key for the agentic-ai service (needed from S5 onward).
 - Git: GitHub repository `junaidzakee/buildingmind` (remote `origin`); S1, S2 and S3 merged into `main` through PRs #1–#3 (status record PR #4); S4 milestone 1 merged through PR #5 (status record PR #6, folded into PR #7); S4 milestone 2 merged through PR #7; milestone 2.1 merged through PR #8; M3 stage 1 through PR #9; remediation R0–R3 through PRs #10–#13; M3 stage 2a authorization and decisions through PRs #14–#15, its code through PRs #16–#22 and its final audit record through PR #23; stage 2b-α authorization through PR #24; 2b.1 through PR #25 (closure record PR #26), 2b.2 through PR #27 (closure record PR #28), 2b.3 through PR #29, 2b.4 through PR #30 and 2b.5 through PR #31. A CI workflow runs on every push to `main` and every pull request.
+- Timing-sensitive S4 tests: `test_execution_guard_db.py` counts database sessions straight after a connection closes and sometimes sees one that is still ending (`assert 1 == 0`), mostly on a busy machine. Also on the code before S2 phase 1 (11 of 14 runs under load). The test should wait for the count.
 - End-to-end smoke test: when the ingestion worker is running it can claim the smoke test's ingestion job (which fails by design on a missing file) before the "job is QUEUED" check, failing that check and the following 409 check. Not a backend defect; the test should tolerate a claimed job.

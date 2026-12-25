@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S2 Occupancy and Comfort
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Zone occupancy prediction, PMV/PPD comfort evaluation, comfort scores and
     occupancy-dependent comfort constraints. Consumers: backend, agentic-ai
@@ -33,7 +33,10 @@ paths:
       operationId: predictOccupancy
       tags: [occupancy]
       summary: Current and predicted occupancy per zone
-      description: Counts are returned only when the dataset has the occupancy_measured capability; otherwise presence probability only. Synthetic occupancy is never returned as a prediction.
+      description: |
+        Counts are returned only when the dataset has the occupancy_measured capability; otherwise presence probability only. Synthetic occupancy is never returned as a prediction.
+
+        Time: a 15-minute step is labelled by its start, so the step 09:00 covers 09:00 to 09:15 and is complete only at 09:15. issue_time names the newest step the prediction uses. **Live callers should pass the start of the last completed step** (at 09:15, pass 09:00); passing the current time would use a step that is still being measured. horizon_min counts from the start of that step; data_through and lead_time_min give the end of the data used and the real time ahead.
       security: [ { serviceAuth: [occupancy:read] } ]
       parameters:
         - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
@@ -58,12 +61,15 @@ paths:
               examples:
                 robod:
                   value:
+                    data_through: '2021-10-05T09:15:00Z'
                     predictions:
                       - zone_id: z-room1
                         current: { count: 35, presence: true, source: MEASURED_COUNT }
                         forecast:
-                          - { horizon_min: 30, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, presence_prob: 0.93 }
-                    provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.0.0 }
+                          - { horizon_min: 30, lead_time_min: 15, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, presence_prob: 0.93 }
+                        assumptions:
+                          - { field: occupancy_yesterday, value: null, unit: null, reason: 'no value one day before the target time; affects horizons 30 min; filled with the training median' }
+                    provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.1.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
         '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
         '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
@@ -73,7 +79,9 @@ paths:
       operationId: evaluateComfort
       tags: [comfort]
       summary: PMV/PPD and comfort class for many zone conditions
-      description: Missing inputs are filled with documented defaults and listed in assumptions.
+      description: >
+        Missing inputs are filled with documented defaults and listed in assumptions. In the example,
+        29.5 degC outdoors implies light summer clothing (0.46 clo), so 24 degC indoors feels cool.
       security: [ { serviceAuth: [comfort:evaluate] } ]
       parameters:
         - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
@@ -108,15 +116,20 @@ paths:
                   value:
                     results:
                       - ref: z-room1@2021-10-05T09:30:00Z
-                        pmv: 0.42
-                        ppd: 8.7
-                        comfort_class: ACCEPTABLE
-                        comfort_score: 0.86
-                        within_limits: true
+                        pmv: -0.756
+                        ppd: 17.03
+                        comfort_class: COOL
+                        comfort_score: 0.748
+                        within_limits: false
+                        occupied_violation: true
+                        occupancy_basis: OCCUPIED
                         assumptions:
-                          - { field: relative_humidity, value: 50, unit: '%', reason: not provided and capability indoor_humidity missing }
                           - { field: mean_radiant_temperature, value: 24.0, unit: degC, reason: set equal to air temperature }
-                    provenance: { module: occupancy-comfort, contract_version: 1.0.0 }
+                          - { field: relative_humidity, value: 50.0, unit: '%', reason: not provided; dataset nest-solace-prepared has no indoor_humidity }
+                          - { field: air_velocity, value: 0.1, unit: m/s, reason: not provided; dataset nest-solace-prepared has no air_velocity }
+                          - { field: metabolic_rate, value: 1.2, unit: met, reason: not provided; seated office work assumed }
+                          - { field: clothing, value: 0.46, unit: clo, reason: not provided; Schiavon and Lee (2013) model from outdoor temperature }
+                    provenance: { module: occupancy-comfort, contract_version: 1.1.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
 
   /v1/comfort/constraints:
@@ -197,7 +210,9 @@ components:
           type: array
           minItems: 1
           items: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
-        issue_time: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        issue_time:
+          $ref: 'common.v1.yaml#/components/schemas/Timestamp'
+          description: Start of the newest 15-minute step to use; floored to the step. Live callers pass the start of the last completed step.
         horizons_min:
           type: array
           minItems: 1
@@ -215,7 +230,11 @@ components:
       type: object
       required: [horizon_min, target_time, presence_prob]
       properties:
-        horizon_min: { type: integer }
+        horizon_min: { type: integer, description: Minutes from the start of the newest step used (issue_time) to the start of the target step. }
+        lead_time_min:
+          type: integer
+          minimum: 0
+          description: Minutes from the end of the data used (data_through) to the start of the target step, horizon_min - 15. 0 means the target step starts as the data end.
         target_time: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
         count: { type: [number, 'null'], minimum: 0 }
         count_lower: { type: [number, 'null'], minimum: 0 }
@@ -231,6 +250,12 @@ components:
         forecast:
           type: array
           items: { $ref: '#/components/schemas/OccupancyForecastPoint' }
+        assumptions:
+          type: array
+          description: >
+            Model inputs that had no value for this zone, one entry per cause: what is missing, which
+            horizons it affects and how the model treats it. Empty when every input was present.
+          items: { $ref: 'common.v1.yaml#/components/schemas/Assumption' }
 
     OccupancyResponse:
       type: object
@@ -239,6 +264,9 @@ components:
         predictions:
           type: array
           items: { $ref: '#/components/schemas/ZoneOccupancy' }
+        data_through:
+          $ref: 'common.v1.yaml#/components/schemas/Timestamp'
+          description: End of the newest step used, the floored issue_time plus 15 minutes. The prediction uses no data after it.
         provenance: { $ref: 'common.v1.yaml#/components/schemas/Provenance' }
 
     ComfortItem:
@@ -252,7 +280,12 @@ components:
         air_velocity_mps: { type: [number, 'null'], minimum: 0 }
         metabolic_rate_met: { type: [number, 'null'], minimum: 0 }
         clothing_clo: { type: [number, 'null'], minimum: 0 }
-        occupancy_count: { type: [number, 'null'], minimum: 0 }
+        occupancy_count:
+          type: [number, 'null']
+          minimum: 0
+          description: >
+            People in the zone during the step; sets occupied_violation and occupancy_basis, never PMV.
+            A caller that knows only presence sends 1 or 0. Null or absent means unknown.
         outdoor_temperature_degc: { type: [number, 'null'] }
 
     ComfortEvaluateRequest:
@@ -286,6 +319,16 @@ components:
         comfort_class: { $ref: '#/components/schemas/ComfortClass' }
         comfort_score: { type: number, minimum: 0, maximum: 1 }
         within_limits: { type: boolean, description: PMV within the decided band of plus or minus 0.5. }
+        occupied_violation:
+          type: boolean
+          description: >
+            Outside the limits while people are, or may be, there: not within_limits, except that a
+            zone known to be empty is never a violation. Counting these steps (15 min each) gives the
+            same hours as violation_zone_h of the zone score.
+        occupancy_basis:
+          type: string
+          enum: [OCCUPIED, UNOCCUPIED, UNKNOWN_ASSUMED_OCCUPIED]
+          description: Follows the item's occupancy_count, which is above 0, 0, or null/absent (treated as occupied).
         assumptions:
           type: array
           items: { $ref: 'common.v1.yaml#/components/schemas/Assumption' }

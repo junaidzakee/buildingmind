@@ -84,6 +84,15 @@ def fit_count(algorithm: str, X: pd.DataFrame, y: np.ndarray, issue: pd.Series, 
     return XGBRegressor(n_estimators=trees, **params).fit(X, y, verbose=False), {"count_n_estimators": trees}
 
 
+def missing_treatment(model) -> str | None:
+    """What a fitted model does with a missing input; None when it uses no inputs."""
+    if isinstance(model, ConstantClassifier):
+        return None
+    if isinstance(model, (XGBClassifier, XGBRegressor)):
+        return "handled by the model as a missing value"
+    return "filled with the training median"   # SimpleImputer, first step of the linear and forest pipelines
+
+
 def presence_prob(model, X: pd.DataFrame) -> np.ndarray:
     return np.clip(model.predict_proba(X)[:, 1], 0, 1)
 

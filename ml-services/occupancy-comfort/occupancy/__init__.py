@@ -1,8 +1,8 @@
 """BuildingMind S2: zone occupancy prediction and thermal comfort (occupancy-comfort:8102)."""
 
 SERVICE = "occupancy-comfort"
-VERSION = "0.1.0"
-CONTRACT_VERSION = "1.0.0"
+VERSION = "0.2.0"
+CONTRACT_VERSION = "1.1.0"
 TRAIN_JOB = "occupancy.train"
 EVALUATE_JOB = "occupancy.evaluate"
 STEP_MIN = 15

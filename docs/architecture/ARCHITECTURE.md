@@ -268,7 +268,7 @@ ml-services/<module>/
 | `bm_common.canonical` | `CanonicalFrame` (time-indexed frame of points with units and quality), readers over `ts.observation`, resampling, split helpers using the shared split |
 | `bm_common.capabilities` | Capability names, manifest reader, `require()` / `optional()` checks that return structured `assumptions` |
 | `bm_common.registry` | Model registry client: register, activate, load by id with SHA-256 check |
-| `bm_common.jobs` | Job worker: claim, heartbeat, progress, result, retry |
+| `bm_common.jobs` | Job worker: claim, background heartbeat, progress, result, retry, recovery of jobs whose worker died |
 | `bm_common.auth` | JWT verification (Keycloak JWKS, cached), scope checks as FastAPI dependencies |
 | `bm_common.http` | Outbound client with timeouts, retries (tenacity), `traceparent` propagation |
 | `bm_common.metrics` | MAE, RMSE, MAPE, sMAPE, MASE, CV(RMSE), R², F1, precision/recall, comfort-violation hours |

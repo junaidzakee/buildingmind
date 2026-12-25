@@ -100,6 +100,8 @@ Modules: **S1** forecasting · **S2** occupancy and comfort · **S3** anomaly de
 | `autonomy_mode` | `OFF` · `RECOMMEND` · `AUTO_WITHIN_LIMITS` |
 | `policy` | `RULE_BASED` · `OPTIMISATION` · `AGENTIC` |
 
+**Occupied** means anyone was present at any time during the 15-minute step. A count at that step decides (count > 0); without one, presence decides (presence > 0, so 5 of 15 minutes is occupied); without either, occupancy is unknown, which is not the same as empty. Synthetic occupancy is never measured occupancy. The definition, each module's current behaviour (S3 has a known difference; S1 uses the share of the step, not a flag) and the shared test cases are in [`contracts/README.md`](../../contracts/README.md#what-occupied-means).
+
 **Headers on every call:** `Authorization: Bearer <jwt>`, `traceparent`, `Idempotency-Key` (on creating `POST`s), `Accept: application/json`. Responses include `contract_version` in the body and `X-Contract-Version`.
 
 ---
@@ -183,12 +185,16 @@ Consumers: **BE**, **S5** Occupancy Agent, **S4** (comfort per scenario step), *
 ```
 ```json
 {
+  "data_through": "2021-10-05T09:15:00Z",
   "predictions": [
     {
       "zone_id": "z-room1",
       "current": { "count": 35, "presence": true, "source": "MEASURED_COUNT" },
       "forecast": [
-        { "horizon_min": 30, "target_time": "2021-10-05T09:30:00Z", "count": 12, "count_lower": 6, "count_upper": 19, "presence_prob": 0.93 }
+        { "horizon_min": 30, "lead_time_min": 15, "target_time": "2021-10-05T09:30:00Z", "count": 12, "count_lower": 6, "count_upper": 19, "presence_prob": 0.93 }
+      ],
+      "assumptions": [
+        { "field": "occupancy_yesterday", "value": null, "unit": null, "reason": "no value one day before the target time; affects horizons 30 min; filled with the training median" }
       ]
     }
   ],
@@ -196,6 +202,10 @@ Consumers: **BE**, **S5** Occupancy Agent, **S4** (comfort per scenario step), *
 }
 ```
 Counts are returned only when the dataset has `occupancy_measured`; otherwise only `presence_prob`.
+
+**Time.** A 15-minute step is labelled by its start: the step 09:00 covers 09:00 to 09:15 and is complete only at 09:15. Live callers should therefore pass the start of the **last completed step** as `issue_time` (at 09:15, pass 09:00). `horizon_min` counts from the start of that step; `data_through` is where the data end (`issue_time` floored to the step, plus 15 minutes) and `lead_time_min` is the real time ahead (`horizon_min` − 15), so the "15-minute" forecast has a lead of 0.
+
+`assumptions` lists, per zone, the model inputs that had no value (a dead sensor, a gap in the history), with the horizons they affect and how the model treats them. It is empty when nothing was missing.
 
 ### `POST /v1/comfort/evaluate`
 
@@ -225,21 +235,38 @@ Pure calculation plus learned comfort class. Accepts many zone conditions in one
   "results": [
     {
       "ref": "z-room1@2021-10-05T09:30:00Z",
-      "pmv": 0.42,
-      "ppd": 8.7,
-      "comfort_class": "ACCEPTABLE",
-      "comfort_score": 0.86,
-      "within_limits": true,
+      "pmv": -0.756,
+      "ppd": 17.03,
+      "comfort_class": "COOL",
+      "comfort_score": 0.748,
+      "within_limits": false,
+      "occupied_violation": true,
+      "occupancy_basis": "OCCUPIED",
       "assumptions": [
-        { "field": "relative_humidity", "value": 50, "unit": "%", "reason": "not provided and capability indoor_humidity missing" },
-        { "field": "mean_radiant_temperature", "value": 24.0, "unit": "degC", "reason": "set equal to air temperature" }
+        { "field": "mean_radiant_temperature", "value": 24.0, "unit": "degC", "reason": "set equal to air temperature" },
+        { "field": "relative_humidity", "value": 50.0, "unit": "%", "reason": "not provided; dataset nest-solace-prepared has no indoor_humidity" },
+        { "field": "air_velocity", "value": 0.1, "unit": "m/s", "reason": "not provided; dataset nest-solace-prepared has no air_velocity" },
+        { "field": "metabolic_rate", "value": 1.2, "unit": "met", "reason": "not provided; seated office work assumed" },
+        { "field": "clothing", "value": 0.46, "unit": "clo", "reason": "not provided; Schiavon and Lee (2013) model from outdoor temperature" }
       ]
     }
   ],
-  "provenance": { "module": "occupancy-comfort", "contract_version": "1.0.0" }
+  "provenance": { "module": "occupancy-comfort", "contract_version": "1.1.0" }
 }
 ```
 `comfort_class`: `COLD` · `COOL` · `ACCEPTABLE` · `WARM` · `HOT`.
+
+`occupied_violation` says whether the step counts as a comfort violation, because an uncomfortable **empty** room does not. PMV itself never depends on occupancy.
+
+| `occupancy_count` | `occupancy_basis` | `occupied_violation` |
+| --- | --- | --- |
+| greater than 0 | `OCCUPIED` | `not within_limits` |
+| 0 | `UNOCCUPIED` | `false` |
+| null or absent | `UNKNOWN_ASSUMED_OCCUPIED` | `not within_limits` |
+
+A caller that knows only presence sends 1 or 0. Counting the violating 15-minute steps gives the same hours as `violation_zone_h` of the zone score.
+
+Why 24 °C is "cool" here: at 29.5 °C outdoors the service assumes light summer clothing (0.46 clo). A test compares this example, and the one in the contract file, with what the service returns.
 
 ### `GET /v1/comfort/constraints?zone_id=…&occupancy_count=…&time=…`
 

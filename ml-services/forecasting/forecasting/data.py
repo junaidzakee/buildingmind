@@ -8,6 +8,7 @@ treated as missing. Hourly weather is carried forward for up to 45 minutes.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -16,7 +17,10 @@ import pandas as pd
 import psycopg
 
 from bm_common.problems import ApiError
+from bm_common.regions import holiday_region
 from forecasting import STEP_MIN
+
+log = logging.getLogger("bm.forecasting")
 
 HOURLY_TYPES = ("outdoor_humidity", "dew_point_temperature", "cloud_cover", "wind_speed")
 ZONE_OCCUPANCY = {"occupancy_presence": "max", "occupancy_count": "sum"}
@@ -45,8 +49,17 @@ def building_info(conn: psycopg.Connection, building_id: str, target: str) -> Bu
                                                       "heating_power", "cooling_power") else [])
     if not p["split"]:
         raise ApiError("VALIDATION_FAILED", f"Dataset '{p['dataset_id']}' declares no train/validation/test split")
-    holidays = {r["day"] for r in conn.execute("SELECT day FROM ctx.holiday").fetchall()}
-    return BuildingInfo(building_id, b["timezone"], p["dataset_id"], p["split"], holidays)
+    return BuildingInfo(building_id, b["timezone"], p["dataset_id"], p["split"],
+                        _holidays(conn, building_id, b["timezone"]))
+
+
+def _holidays(conn: psycopg.Connection, building_id: str, timezone: str) -> set[date]:
+    """The public holidays of the building's own region; none (with a warning) when it has no known region."""
+    region = holiday_region(timezone)
+    if region is None:
+        log.warning("building %s: no holiday region for timezone %s; no holidays are used", building_id, timezone)
+        return set()
+    return {r["day"] for r in conn.execute("SELECT day FROM ctx.holiday WHERE region = %s", (region,)).fetchall()}
 
 
 def load_frame(conn: psycopg.Connection, building_id: str, start: datetime, end: datetime) -> pd.DataFrame:

@@ -8,6 +8,7 @@ The single source of truth for how BuildingMind modules talk to each other (AD-3
 | `events/` | CloudEvents envelope and one JSON Schema per event type |
 | `dataset-mappings/` | `dataset-mapping.schema.json` and one mapping per dataset |
 | `mocks/` | Prism mock servers for every service |
+| `test-fixtures/` | Shared test cases for definitions that several modules implement |
 | `scripts/` | Contract validation |
 
 | Service | Contract | Port |
@@ -29,6 +30,24 @@ The single source of truth for how BuildingMind modules talk to each other (AD-3
 - Every request and response body that has an example must validate; the script enforces it.
 - Generated code (Pydantic, Java, TypeScript) comes from these files and is never edited by hand.
 - In YAML, quote values such as `'ON'`, `'OFF'`, `'YES'`, `'NO'` and timestamps; unquoted they become booleans or dates.
+
+## What "occupied" means
+
+**Occupied means anyone was present at any time during the 15-minute step.** For one zone and one step:
+
+1. If a count exists at that step, it decides: occupied is count > 0.
+2. Otherwise presence fills the gap: occupied is presence > 0. A presence of 0.33 (5 of 15 minutes) is occupied.
+3. Otherwise occupancy is **unknown**. Unknown is not empty.
+
+Synthetic occupancy (quality 2, `occupancy_synthetic`) is never measured occupancy and never makes a step occupied or empty.
+
+`test-fixtures/occupied.v1.json` holds the shared cases. How the modules stand today:
+
+| Module | Behaviour |
+| --- | --- |
+| S2 occupancy and comfort | Follows the definition (`features.occupied`), tested on every case. |
+| S3 anomaly detection | Known difference: if a zone has any count in the window it reads, only the count is used, so a step without a count stays unknown even when presence is known. Otherwise it agrees. Both are tested. |
+| S1 forecasting | Uses no occupied flag. Its input is presence as a **share of the step** (0 to 1; for a building, the highest share of its zones), plus the count where measured. Do not read it as occupied or not. |
 
 ## Validate
 

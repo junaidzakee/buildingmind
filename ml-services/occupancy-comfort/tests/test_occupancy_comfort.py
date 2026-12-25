@@ -112,15 +112,6 @@ def test_classification_metrics():
 
 
 # ---------------------------------------------------------------- training and registry
-@pytest.fixture(scope="session")
-def trained(session_env):
-    out = {}
-    for algorithm, fset in (("linear", "CALENDAR_LAGS"), ("xgboost", "WITH_SENSORS")):
-        out[(algorithm, fset)] = training.train({"building_id": "b-room", "algorithm": algorithm,
-                                                 "config": {"feature_set": fset}})
-    return out
-
-
 def test_training_registers_models_with_baselines(trained, env):
     m = trained[("linear", "CALENDAR_LAGS")]
     assert m["status"] == "READY" and m["module"] == "occupancy-comfort" and m["feature_set"] == "CALENDAR_LAGS"
