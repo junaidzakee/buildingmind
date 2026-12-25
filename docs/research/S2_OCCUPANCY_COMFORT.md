@@ -287,6 +287,50 @@ The rules above are unchanged. Everything here was fixed before the run it appli
 - **The count rule is now applied by the service:** a model that does not beat persistence is stored with persistence as the served count (`count_method` in the response).
 - **Recalibration of SolAce probabilities** was tried because the test year is known to be busier: zones were occupied 11.3% of the time in the validation year and 18.9% in the test year. **That knowledge comes from the test period** (scored before Phase 2), so this step was not motivated by training and validation data alone. Its rule: a logistic regression (intercept and slope on the logit) per horizon, both zones together, refitted at the start of each UTC day on the previous 56 days of out-of-fold predictions whose target step had ended. With under 28 days of history the probability is left as it is. It is judged on the backtest folds only, and adopted only if it lowers the Brier score at 2 or more of the 3 horizons and makes none clearly worse (Diebold-Mariano p < 0.05).
 
+### Addition of 2026-12-26: rules for the comfort forecast (Phase 3)
+
+Fixed before any Phase 3 model was trained or scored. The rules above are unchanged.
+
+**Hypotheses**
+
+| | Hypothesis | Comparison that decides it |
+| --- | --- | --- |
+| H6 | A forecast of future PMV beats "conditions stay the same" | The chosen model against persistence |
+| H7 | HVAC state improves that forecast | `HISTORY_HVAC` against `HISTORY` |
+| H8 | Predicted occupancy improves that forecast | `HISTORY_HVAC_OCCUPANCY_PREDICTED` against `HISTORY_HVAC_OCCUPANCY` |
+
+**Metrics.** Primary: the mean absolute PMV error on occupied steps. Also reported: temperature error, humidity error, and how often the forecast is right about \|PMV\| > 0.5. PMV hides large temperature errors when conditions are far from the limit, so the temperature error is always shown beside it.
+
+**Choosing.** The lowest mean validation PMV error on occupied steps over the four horizons, per building. The forecast is served only if it beats persistence on that number; otherwise persistence is served and labelled.
+
+**Disclosure**
+
+> Before Phase 3, an exploratory check used ROBOD training and validation data, resampled directly from the source files, with one seed. Test data were not read. Mean absolute PMV error on occupied validation steps:
+>
+> | Horizon | Persistence | Boosting, history only | + HVAC state and occupancy | + true future occupancy (upper bound) |
+> |---|---|---|---|---|
+> | 15 min | 0.024 | 0.021 | 0.021 | 0.021 |
+> | 30 min | 0.039 | 0.034 | 0.034 | 0.034 |
+> | 60 min | 0.062 | 0.048 | 0.050 | 0.049 |
+> | 1 day | 0.115 | 0.118 | 0.120 | 0.119 |
+>
+> On this small dataset the forecast helped up to one hour, and HVAC state and occupancy added nothing, not even with perfect knowledge of future occupancy. SolAce has not been checked.
+
+Before these rules were written, persistence alone was also scored on the validation periods of both buildings, to settle the definition of the measured PMV below. SolAce persistence: 0.039, 0.062, 0.099 and 0.239 at the four horizons. No model was trained.
+
+**Details that would otherwise be open**
+
+- **What is forecast:** the change in zone temperature, and in relative humidity where it is measured, from the issue step to the target step. One model per building, horizon and quantity, pooled over the zones, fitted on all training rows, occupied or not.
+- **Occupied step:** someone was measured present at the target step. Rows need a measured temperature (and humidity, where the building has it) at the issue and at the target step. All models and persistence are scored on the same rows.
+- **PMV of a forecast** uses the outdoor temperature at the issue time for clothing, for the model and for persistence alike. **The measured PMV** uses the outdoor temperature at the target time, as the zone score does. So part of every error is weather no method here knows. This definition reproduces the persistence column above.
+- **Other PMV inputs** are the service's defaults (section 4). On SolAce, humidity is the default 50% in both the forecast and the measured PMV, so SolAce errors contain no humidity error.
+- **Input groups** are added one at a time: `HISTORY`, `HISTORY_HVAC`, `HISTORY_HVAC_OCCUPANCY` (measured occupancy now and over the last hour), `HISTORY_HVAC_OCCUPANCY_PREDICTED` (S2's own forecast for the target step). A run with the true future occupancy is an upper bound; it can be neither chosen nor served.
+- **Predicted occupancy as an input** is always made by an occupancy model fitted only on rows whose target lies before the block it predicts. The training period is cut into blocks of about three months; the first has no predictions and its values are missing. The occupancy model is the one Phase 2 chose. A building with fewer than 28 days of data before the first such block is too short, and the group is skipped there.
+- **Algorithms:** ridge, random forest and XGBoost with the service's default settings, seed 42. There is no tuning.
+- **SolAce evidence:** the rolling-origin backtest above (4 origins, seeds 42 to 44 where the algorithm is random), with the algorithm of the chosen model and all four horizons. Diebold-Mariano tests on daily mean PMV error over occupied steps; Holm correction over all 12 tests (H6 to H8, four horizons each). A hypothesis is **supported** only if the mean error over the horizons is lower and at least one horizon is significantly better (p < 0.05 after Holm) and none significantly worse.
+- **ROBOD evidence:** whole validation days are resampled. It is weak, and is called weak.
+- **A forecast is not a what-if.** The models learn from past operation, in which HVAC reacts to temperature. They say nothing about what a setpoint change would do; that is S4's task.
+
 ## 9. Phase 2 results
 
 **All numbers here are validation results (2026-12-25). Nothing was scored on test and no model was activated.** Defaults were used throughout, nothing was tuned. The models are in `ml.model`; the backtest with every scored prediction is in the artefact folder under `occupancy-comfort/backtests/`.
