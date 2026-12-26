@@ -1,6 +1,6 @@
 # S2 — Occupancy and thermal comfort: method and evaluation
 
-Status: service `occupancy-comfort` 0.4.0, contract 1.3.0. Version 0.4.0 adds the comfort forecast (`/v1/comfort/forecast`), the allowed temperature range, and occupied limits for zones that are likely occupied but have a predicted count of 0; results are in section 11. Version 0.3.0 added holiday and temperature inputs, LSTM and GRU, count methods and the count serving rule; results are in section 9. Version 0.2.0 changed what responses say about themselves (filled inputs, end of the data and real lead time, occupied-hour violations), not any prediction or PMV value. The numbers in sections 3 to 5 come from models stored in `ml.model`, retrained and evaluated on 2026-12-07 after the PR #2 review fixes (section 7).
+Status: service `occupancy-comfort` 0.5.0, contract 1.4.0. Version 0.5.0 marks gap-filled presence (`current.measured`) and adds the energy-study additions and the one-time test scoring (sections 13 and 14); section 16 lists what is complete. Version 0.4.0 adds the comfort forecast (`/v1/comfort/forecast`), the allowed temperature range, and occupied limits for zones that are likely occupied but have a predicted count of 0; results are in section 11. Version 0.3.0 added holiday and temperature inputs, LSTM and GRU, count methods and the count serving rule; results are in section 9. Version 0.2.0 changed what responses say about themselves (filled inputs, end of the data and real lead time, occupied-hour violations), not any prediction or PMV value. The numbers in sections 3 to 5 come from models stored in `ml.model`, retrained and evaluated on 2026-12-07 after the PR #2 review fixes (section 7).
 
 ## 1. Scope
 
@@ -188,10 +188,10 @@ So the database applied relative air speed but not the dynamic clothing correcti
 4. **Defaults drive PMV when inputs are missing,** especially met, clothing and air speed. Most building data lack them, so served PMV relies on those defaults. Section 10 measures how much.
 5. **The adaptive model uses the outdoor temperature as the running mean** and applies only to spaces without mechanical cooling.
 6. **The comfort class is the PMV class.** The learned class did not meet the activation rule.
-7. **Current presence can be gap-filled.** On SolAce, "current" presence may be a gap-filled value (quality 1) but is labelled MEASURED_PRESENCE. Targets use measured values only.
+7. **Current presence can be gap-filled.** On SolAce, "current" presence may be a gap-filled value (quality 1) but is labelled MEASURED_PRESENCE. Targets use measured values only. *(Since 2026-12-26, `current.measured` is false in that case.)*
 8. **Single split and seed** for the served models. SolAce's main comparisons were repeated over four origins and three seeds (section 9); ROBOD is too short for that.
 9. **The comfort-class model is trained by CLI** (`occupancy.experiments comfort`). The job API's `TrainRequest` requires a `building_id`, which survey data lack.
-10. **Not done yet:** service-account tokens for backend → S2 calls.
+10. ~~Not done yet: service-account tokens for backend → S2 calls.~~ *(Built on 2026-12-26; see section 16.)*
 
 ## 7. Review fixes (PR #2)
 
@@ -1097,6 +1097,10 @@ The answer stays **not supported**, but "forecasting uses more energy" is too st
 
 **There is no demonstrated saving on SolAce, and no demonstrated extra use either:** the sign depends on the margin. At the same margin, over all six margins tried, the difference lies between −0.5% and +0.7% and every interval includes zero, with 39 to 44 fewer hours outside. On ROBOD, S2_FULL uses 0.6 to 0.7% more at every margin, and every interval excludes zero.
 
+### SolAce's equipment, corrected
+
+Added 2026-12-26. Section 12 says that SolAce's emitters are not documented. **That is not quite right.** Table 1 of the dataset paper (Heer et al. 2024, doi 10.1038/s41597-024-03292-2) lists "ceiling heating/cooling" for SolAce. So the choice of a radiant system fits. What the paper does not say is how fast the ceiling responds. The 2-hour delay remains an assumption, and a light ceiling panel may respond faster. The planned study also ran with fast equipment (saving about 62% instead of 53%). No result was changed. The same table gives a total area of 103 m²; the study uses 94.3 m² from Florio et al.
+
 ## 14. The one look at the test period (Phase 5)
 
 ### Fixed on 2026-12-26, before any of these numbers exists
@@ -1130,6 +1134,53 @@ Sections 8 and 12 are unchanged. This section says what will be read, reported a
 
 **Not unseen.** The test periods were scored for earlier models (sections 3 and 8), and it is known from them that SolAce's zones are occupied more often in the test year (18.9% against 11.3% of the time). No choice in Phases 2 to 5 used that, apart from the recalibration attempt described in section 8, which was not adopted.
 
-**Rehearsal on validation, 2026-12-26.** The same program gives all 404 stored validation metrics of the four models again (largest difference 6e-17) and all ten planned tests of section 12. It took 10 seconds for the models and 2 minutes for the energy study.
+**Rehearsal on validation, 2026-12-26.** The same program gives all 404 stored validation metrics of the four models again (largest difference below 1e-16) and all ten planned tests of section 12. It took 10 seconds for the models and 2 minutes for the energy study.
+
+**The test path itself was rehearsed too,** with a late part of validation standing in for the test period and nothing stored. The first try crashed, because rooms without any data in that part had no column at all; the run now reads each building's whole history, and the validation numbers stayed the same. With 18 ROBOD days all ten tests were made; with 6 days ROBOD got totals only, as fixed above. These runs decide nothing and their numbers are not results.
 
 Commands (without `--final-test` they rehearse on validation): `./infrastructure/scripts/run-ml.sh occupancy occupancy.final_run models --final-test`, then the same with `energy`. A second run is refused.
+
+## 15. Licences
+
+Checked on 2026-12-26 on the official dataset pages. Figshare's API leaves the licence empty for all of them; the page itself states it.
+
+| Dataset | Licence on the page | Page |
+| --- | --- | --- |
+| ROBOD, version 7 | CC BY 4.0 | https://figshare.com/articles/dataset/ROBOD_Room-level_Occupancy_and_Building_Operation_Dataset/19234530 |
+| NEST SolAce, version 2 | CC BY 4.0 | https://figshare.com/articles/dataset/NEST_-_SolAce_Energy_Demand_and_User_Practice_Data/24551971 |
+
+- `contracts/dataset-mappings/robod.yaml` and `nest-solace.yaml` now say CC-BY-4.0. The database keeps the old text until a dataset is registered again.
+- **CC BY asks for credit and for a note on changes.** The paper cites both. Our SolAce file is a prepared version (15 minutes, gaps filled), so it must be described as changed.
+- The pages of NEST DFAB and UMAR say CC BY 4.0 as well. Those mappings belong to other modules and still say TO_CONFIRM.
+
+## 16. What is complete
+
+Checked on 2026-12-26 against the original specification for Student 2.
+
+| Requirement | Met? | Proof |
+| --- | --- | --- |
+| **Part A, occupancy.** People per zone in the near future | **Yes** where counts are measured (ROBOD); presence only in SolAce, which has no counter | `POST /v1/occupancy/predict`; section 9 |
+| Input: historical occupancy, time, day, calendar, zone | Yes | `occupancy/features.py`; section 2 |
+| Input: temperature | Yes, tried; no gain, so the chosen models do not use it | `WITH_TEMPERATURE`; section 9, H4 |
+| Input: sensor information | Yes, tried; no gain | `WITH_SENSORS`; sections 3 and 9 |
+| Models: random forest, XGBoost, LSTM, GRU | Yes, all four, plus linear; random forest chosen for presence | `occupancy/training.py`, `deep.py`; section 9 |
+| Example: 35 people now, 12 in 30 minutes | Yes in form. On ROBOD the count model is not better than "nothing changes" at 15 and 30 minutes | contract example of `occupancy/predict`; section 9 |
+| **Part B, comfort.** Inputs temperature, humidity, HVAC state | Yes | `occupancy/comfort_forecast.py`; section 11. SolAce has no humidity sensor (50% assumed) |
+| Input: occupancy | Partly. Tried as an input, no gain (H8); it sets the limits and says which hours count | section 11; `constraints.py` |
+| Input: air velocity, if available | Accepted by `comfort/evaluate`; no building dataset measures it, so 0.1 m/s is assumed | sections 4 and 10 |
+| PMV and PPD | Yes | `occupancy/comfort.py`; checked against ISO 7730 reference values |
+| Comfort and discomfort level | Yes: class from COLD to HOT, score, PPD, violation, people affected | `comfort/evaluate`, `comfort/forecast` |
+| Limits become stricter with more people | Partly. The temperature band is narrower from 20 people; the PMV limit is ±0.5 for any number of people, a project decision | `comfort/constraints`; section 4 |
+| **Research question:** how can occupancy information reduce HVAC energy within the comfort range? | **Answered in simulation:** mostly by letting empty rooms drift. At equal comfort no planned saving was shown | sections 12 and 13 |
+| **Deliverable 1:** occupancy prediction model | Built and chosen; not scored on test, not active | `ml.model` `050545f5…`, `701dc31e…` |
+| **Deliverable 2:** comfort prediction and calculation | Built and chosen; not scored on test, not active | `33af2550…`, `bbaea95e…` |
+| **Deliverable 3:** zone-level comfort score | Yes | `GET /v1/comfort/zones/{zone_id}/score` |
+| **Deliverable 4:** occupancy and comfort API | Yes, and three routes through the backend | contract 1.4.0; backend contract 1.2.0; `OccupancyComfortFacadeTest`, `test_backend_routes.py` |
+| **Deliverable 5:** interface for Student 5 | Yes | [guide](../integration/S2_FOR_STUDENT_5.md), example client, service account `bm-agentic-ai` |
+
+**Still open**
+
+- The four chosen models and the energy study have not been scored on test (section 14), and nothing of this phase is deployed ([runbook](../integration/S2_DEPLOYMENT.md)).
+- No strategy has run in a real building. ROBOD is small, and its simulated saving depends on an assumed fan.
+- An earlier start for slow equipment, based on the one-day forecast, was not studied.
+- The paper is a first draft ([S2_PAPER_DRAFT.md](S2_PAPER_DRAFT.md)); five references are still needed, and two were read only as abstracts.

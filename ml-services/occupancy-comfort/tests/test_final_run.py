@@ -6,8 +6,10 @@ import inspect
 import shutil
 import sys
 
+import pandas as pd
 import pytest
 
+from bm_common import db
 from bm_common.problems import ApiError
 from bm_common.settings import get_settings
 from occupancy import SERVICE, comfort_forecast as cf, control_study as cs, energy_study as es, final_run, training
@@ -64,6 +66,17 @@ def test_one_model_with_test_results_stops_all_before_the_marker(env, folder):
     with pytest.raises(ApiError):
         final_run.run_models("test", {"a": fresh, "b": used})
     assert not folder.exists() and not [k for k in metrics(env, fresh) if k.startswith("test_")]
+
+
+def test_a_sensor_silent_all_through_the_split_does_not_stop_the_run(env, folder, monkeypatch):
+    """Columns come from the whole history: a zone without any data in the split would otherwise lack them."""
+    model, start = training.train(REQUEST)["model_id"], []
+    original = final_run.load_zones
+    monkeypatch.setattr(final_run, "load_zones", lambda conn, b, zones, a, e, *r: start.append(a) or original(conn, b, zones, a, e, *r))
+    final_run.run_models("validation", {"m": model})
+    with db.connect() as conn:
+        train = final_run.building_info(conn, "b-room").split["train"]["start"]
+    assert start[0] < pd.Timestamp(train)
 
 
 def test_a_crash_halfway_is_not_repeated(env, folder, monkeypatch):

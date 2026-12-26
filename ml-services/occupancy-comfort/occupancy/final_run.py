@@ -26,9 +26,9 @@ import pandas as pd
 
 from bm_common import db, registry
 from bm_common.settings import get_settings
-from occupancy import HORIZONS, SERVICE, algorithms, comfort_forecast as cf, control_study as cs, energy_study as es
+from occupancy import SERVICE, algorithms, comfort_forecast as cf, control_study as cs, energy_study as es
 from occupancy import features, scoring_guard, training, uncertainty
-from occupancy.control_study import MARGIN, ROBOD, SOLACE, Strategy
+from occupancy.control_study import ROBOD, SOLACE, Strategy
 from occupancy.data import LOOKBACK, building_info, load_holidays, load_zones, window
 
 log = logging.getLogger("bm.occupancy.final_run")
@@ -108,7 +108,9 @@ def score_model(model_id: str, split: str) -> dict[str, Any]:
         bundle, kind = registry.load(row), row["metrics"]["kind"]
         info = building_info(conn, row["building_id"])
         start, end = window(info.split, split)
-        frames = load_zones(conn, row["building_id"], bundle["zones"], start - LOOKBACK, end, bundle["signals"] if kind == cf.KIND else None)
+        # From the start of training, not of the split: a zone or sensor silent all through the split still has its
+        # column, and its rows drop out as gaps instead of stopping the only run.
+        frames = load_zones(conn, row["building_id"], bundle["zones"], window(info.split, "train")[0] - LOOKBACK, end, bundle["signals"] if kind == cf.KIND else None)
         holidays = load_holidays(conn, bundle["timezone"])
     metrics: dict[str, Any] = {}
     losses: dict[str, dict[int, pd.DataFrame]] = {}

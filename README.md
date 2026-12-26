@@ -10,12 +10,13 @@ An agentic AI system for autonomous energy optimisation in smart buildings. Five
 | S4 | Data-driven digital twin and what-if simulation | `ml-services/digital-twin` |
 | S5 | Agentic AI (LangGraph) and optimisation (SciPy, PuLP) | `agentic-ai`, `ml-services/optimization` |
 
-**Status:** contracts, backend foundation and data ingestion built; all datasets loaded. S1 forecasting, S2 occupancy/comfort and S3 anomaly detection built and evaluated on real data (S3 also on the labelled LBNL fault benchmark); S4 digital twin next. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+**Status:** contracts, backend foundation and data ingestion built; all datasets loaded. S1 forecasting, S2 occupancy/comfort and S3 anomaly detection built and evaluated on real data (S3 also on the labelled LBNL fault benchmark); S2's occupancy and comfort answers are also served to users by the backend. S4 digital twin in progress. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ## Documentation
 
 - [System architecture](docs/architecture/ARCHITECTURE.md) — decisions, components, frontend, backend, ML services, agent, twin, database, communication, security, deployment
 - [Module API contracts](docs/architecture/API_CONTRACTS.md) — endpoints, payloads, events, dataset adapter contract
+- S2, occupancy and comfort: [method and results](docs/research/S2_OCCUPANCY_COMFORT.md), [guide for Student 5](docs/integration/S2_FOR_STUDENT_5.md), [deployment](docs/integration/S2_DEPLOYMENT.md), [paper draft](docs/research/S2_PAPER_DRAFT.md)
 - [Diagrams](docs/diagrams/) — Mermaid sources
 - [External datasets](data/external/README.md) — sources, versions, licences, checksums
 
