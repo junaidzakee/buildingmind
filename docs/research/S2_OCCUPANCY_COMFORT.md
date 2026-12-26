@@ -832,6 +832,8 @@ The spread between seeds is 0.0014 or less. Diebold-Mariano tests on daily means
 
 ## 12. Phase 4 results
 
+*(Added 2026-12-26: section 13 adds a fairer timetable, day against night, milder setbacks and a more careful wording of H5 on SolAce.)*
+
 Every saving here is **simulated**. No real building saved energy. Method and parameters: section 8, addition of 2026-12-26 (energy study), committed before any strategy was simulated. ROBOD: 61 room-days on 23 dates (27 September to 17 November 2021). SolAce: 288 days in 53 weeks (3 July 2021 to 30 June 2022). The test period was not read.
 
 Recreate everything (about 3 minutes): `./infrastructure/scripts/run-ml.sh occupancy occupancy.energy_study`. It writes `results.json`, the daily values and the figures to `data/derived/occupancy-comfort/energy-study/<time>/`; the numbers below are from `20261226054501`, and an earlier run gave the same ones. The figures need the extra `study` (matplotlib).
@@ -992,3 +994,105 @@ EnergyPlus is not installed. `second_model.py` is a separate, simpler model: one
 - **Do not ease off on a predicted departure** as a way to save: it saves 0 to 3% and costs some comfort.
 - **S2 fields needed:** `presence_prob` at 15, 30 and 60 minutes and the measured presence of the last completed step from the occupancy prediction; `t_min_degc` and `t_max_degc` of the allowed range from `POST /v1/comfort/forecast`; the setback band from `comfort/constraints`.
 - These are results of a simulation. The agent must not quote them as savings of a real building.
+
+## 13. Additions to the energy study (Phase 5, exploratory)
+
+Added 2026-12-26, **after** the results of section 12 were known. Nothing here is a planned test, and nothing in sections 8 and 12 is changed: the planned study was run again after this code was added and gave the same daily values and results exactly. Every saving is **simulated**. Same rooms, days and main configurations as section 12; margin 0.5 K for every strategy; intervals over whole days (ROBOD) or ISO weeks (SolAce), without correction for the number of comparisons. The test period was not read.
+
+Recreate (about 100 seconds): `./infrastructure/scripts/run-ml.sh occupancy occupancy.study_additions`. Numbers: `data/derived/occupancy-comfort/energy-study-additions/20261226100545/results.json`.
+
+An independent review of Phase 4 rebuilt the study from the raw files, got the same numbers, and asked for the points below.
+
+### A fairer timetable
+
+TIMETABLE (08:00 to 18:00) ends hours before ROBOD's rooms empty, and ALWAYS_ON cools all night. A sensible operator does neither.
+
+| Added strategy | Rule |
+| --- | --- |
+| TIMETABLE_7_22 | Comfort 07:00 to 22:00, Monday to Friday |
+| TIMETABLE_TRAINED | Per zone, Monday to Friday: from 30 minutes before the first to the end of the last occupied step measured on any training weekday |
+| TIMETABLE_TYPICAL | The same with the 5th and 95th percentile of the occupied steps |
+
+- **Weekends:** setback, as in TIMETABLE. ROBOD has no weekend day. SolAce's zones are occupied 1 to 2% of the time at weekends.
+- **No clear pattern:** the window is never wrapped across midnight, so a zone seen in use both just after and just before midnight gets the whole weekday, as does a zone never seen in use. This happens in ROBOD's room 4 (used until after 02:00) and in **both SolAce zones**, where two years contain a few steps at every hour. There, TIMETABLE_TRAINED means "comfort all week, setback at weekends".
+- **TIMETABLE_TYPICAL is our own addition**, because the literal rule tells nothing about a SolAce with an ordinary timetable.
+
+| | Building | Electricity, kWh | Saving against always on, 95% interval | Hours outside | Discomfort |
+| --- | --- | --- | --- | --- | --- |
+| TIMETABLE (planned) | ROBOD | 895 | 25.1% (23.4 to 26.6) | 265.8 | 529.8 |
+| TIMETABLE_7_22 | | 995 | 16.7% (15.6 to 17.6) | 82.8 | 258.6 |
+| TIMETABLE_TRAINED | | 1,064 | 10.9% (9.6 to 12.0) | 0.2 | 216.8 |
+| TIMETABLE_TYPICAL | | 960 | 19.6% (18.1 to 21.0) | 63.5 | 235.9 |
+| CURRENT | | 936 | 21.6% (18.2 to 25.3) | 17.8 | 222.5 |
+| TIMETABLE (planned) | SolAce | 1,491 | 35.9% (33.3 to 38.8) | 634.8 | 258.7 |
+| TIMETABLE_7_22 | | 1,679 | 27.9% (25.3 to 30.6) | 459.2 | 191.5 |
+| TIMETABLE_TRAINED | | 1,928 | 17.2% (14.6 to 20.0) | 57.0 | 103.2 |
+| TIMETABLE_TYPICAL | | 1,650 | 29.1% (26.7 to 31.7) | 457.0 | 192.6 |
+| CURRENT | | 1,097 | 52.9% (48.4 to 57.5) | 698.0 | 289.5 |
+
+The review's own trained timetable used 1,079 kWh (9.7%) and 0 hours; its exact window is not known, and the small difference does not change the reading. CURRENT's 21.6% here and 21.7% in section 12 are the same number, 21.65.
+
+Against TIMETABLE_TRAINED:
+
+| | ROBOD: saving | extra hours outside | extra discomfort | SolAce: saving | extra hours outside | extra discomfort |
+| --- | --- | --- | --- | --- | --- | --- |
+| CURRENT | 12.1% (8.9 to 15.9) | +17.5 (11.8 to 24.0) | +5.7 | 43.1% (38.5 to 47.9) | +641 (482 to 808) | +186 |
+| S2_ARRIVALS | 11.5% (8.5 to 15.2) | +10.8 (5.2 to 17.0) | +4.0 | 41.7% (37.2 to 46.4) | +588 (443 to 739) | +172 |
+| S2_FULL | 11.5% (8.5 to 15.1) | +10.8 (5.2 to 17.0) | +4.2 | 43.5% (38.9 to 48.3) | +598 (447 to 756) | +180 |
+| PERFECT_ARRIVALS | 11.1% (8.0 to 15.0) | −0.2 (−0.8 to 0.0) | −0.2 | 38.1% (33.8 to 42.7) | +481 (354 to 618) | +126 |
+
+- **Against a timetable that keeps people comfortable, occupancy control saves about half as much on ROBOD: 12% instead of 22%,** and still not at equal comfort.
+- **On ROBOD a perfect arrivals forecast would save 11% at equal comfort.** S2's forecast reaches the energy, but leaves 11 hours outside.
+- **Against a timetable with some discomfort, CURRENT is better on both counts on ROBOD:** 5.9% (2.6 to 9.9) less electricity than TIMETABLE_7_22 and 65 fewer hours outside. Against TIMETABLE_TYPICAL the comfort gain holds (46 fewer hours), the saving is not shown (2.5%, −0.7 to 6.6).
+- **On SolAce no occupancy-based strategy is as comfortable as any of the three added timetables;** each trades comfort for energy. Against the planned 08:00 to 18:00 only CURRENT_HOLD and the perfect forecasts are more comfortable, and they also use less.
+
+### Day against night
+
+Electricity used and saved against ALWAYS_ON, 07:00 to 22:00 local time and the rest:
+
+| | Part | ALWAYS_ON, kWh | CURRENT, kWh | Saving | Share of the whole saving | S2_ARRIVALS |
+| --- | --- | --- | --- | --- | --- | --- |
+| ROBOD | 07:00 to 22:00 | 851 | 850 | 0.1% (−3.5 to 4.5) | 0% | −0.6% (−4.1 to 3.5) |
+| | night | 344 | 86 | 75.0% (70.1 to 79.1) | 100% | 75.2% |
+| SolAce | 07:00 to 22:00 | 1,488 | 856 | 42.5% (37.5 to 47.8) | 51% | 41.2% (36.3 to 46.4) |
+| | night | 840 | 241 | 71.3% (65.5 to 77.6) | 49% | 70.3% |
+
+- **ROBOD's whole saving comes from the night.** By day the rooms are mostly in use, and what is saved in the gaps is spent on cooling down what warmed up overnight: the heat removed by day is 10.6% higher than under ALWAYS_ON. Switching off at night needs no occupancy model, only the knowledge that the room is empty.
+- **SolAce saves in both parts,** because its zones are empty most of the day as well.
+
+### A milder setback
+
+The planned 16 to 30 °C lets a room drift far. Two milder bands, same strategies (all of them are in the result file):
+
+| Setback | Strategy | ROBOD: saving | hours outside | discomfort | SolAce: saving | hours outside | discomfort |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 to 30 °C | CURRENT | 21.6% (18.2 to 25.3) | 17.8 | 222.5 | 52.9% (48.4 to 57.5) | 698 | 289.5 |
+| | S2_ARRIVALS | 21.2% | 11.0 | 220.8 | 51.7% | 645 | 275.2 |
+| | PERFECT_ARRIVALS | 20.8% | 0.0 | 216.7 | 48.7% | 538 | 228.7 |
+| 18 to 28 °C | CURRENT | 19.1% (16.5 to 21.6) | 17.8 | 218.6 | 45.7% (40.9 to 50.7) | 607 | 213.7 |
+| | S2_ARRIVALS | 18.7% | 11.0 | 217.9 | 44.7% | 566 | 205.8 |
+| | PERFECT_ARRIVALS | 18.4% | 0.0 | 216.7 | 42.1% | 468 | 175.6 |
+| 20 to 27 °C | CURRENT | 16.1% (13.8 to 18.2) | 0.0 | 217.0 | 37.5% (32.5 to 42.7) | 424 | 142.4 |
+| | S2_ARRIVALS | 15.8% | 0.0 | 216.9 | 36.6% | 404 | 139.2 |
+| | PERFECT_ARRIVALS | 15.4% | 0.0 | 216.7 | 34.5% | 308 | 124.3 |
+
+ALWAYS_ON: ROBOD 0 h and 216.7, SolAce 0.5 h and 85.9.
+
+- **20 to 27 °C gives up about a quarter of ROBOD's saving and removes every hour outside the limit;** discomfort is 0.3 person-hours higher, so the strict rule is missed and the practical one met. The reason is simple: the comfort limit lies just above 27 °C. In the warmer comfort case (air speed 0.1 m/s) 3.2 hours remain.
+- **On SolAce it gives up 15 percentage points of 53 and avoids 39% of the hours outside.** 424 of 1,592 occupied hours are still too cold. A perfect 30-minute forecast leaves 308.
+- **A forecast matters less with a milder setback:** S2_ARRIVALS avoids 53 hours at 16 to 30 °C and 19 at 20 to 27 °C on SolAce, 7 and 0 on ROBOD.
+- **On ROBOD the heat removed falls by only 1.3% at 20 to 27 °C.** Nearly all of that saving is the assumed fan, which stops during a setback. A building whose fan runs anyway would save almost nothing.
+- **RULE_5 too has no hour outside the limit at 27 °C on ROBOD** (382 at 30 °C). It still has the second-highest discomfort of all strategies (233.1 against 217.0 for CURRENT), so the advice of section 12 stands, with less at stake.
+
+**Cautious recommendation:** where people must find a comfortable room, start with 20 to 27 °C and widen it only with evidence from the real building. This was seen on validation data, in one simulator, with one building per climate. **It is a starting point, not a proven optimum.** `constraints.py` still answers 16 to 30 °C for an empty zone: that band is part of the contract and is the widest allowed, not a target.
+
+### H5 on SolAce, worded more carefully
+
+The answer stays **not supported**, but "forecasting uses more energy" is too strong for SolAce:
+
+| S2_FULL against CURRENT, SolAce | Saving | Extra hours outside |
+| --- | --- | --- |
+| Planned test: S2_FULL at the margin chosen on training (0.75 K), CURRENT at 0.5 K | −2.2% (−3.5 to −1.1) | −43.5 |
+| Both at 0.5 K | +0.7% (−0.3 to +1.8) | −43.5 |
+
+**There is no demonstrated saving on SolAce, and no demonstrated extra use either:** the sign depends on the margin. At the same margin, over all six margins tried, the difference lies between −0.5% and +0.7% and every interval includes zero, with 39 to 44 fewer hours outside. On ROBOD, S2_FULL uses 0.6 to 0.7% more at every margin, and every interval excludes zero.
