@@ -829,3 +829,166 @@ The spread between seeds is 0.0014 or less. Diebold-Mariano tests on daily means
 - **The errors hold for the assumed clothing, air speed and activity.** These assumptions change PMV more than the forecast error does (section 10).
 - **Weather is not forecast.** The outdoor temperature of the issue time stands in for that of the target time, in clothing too.
 - **A forecast is not a what-if.** The allowed range says which temperatures are comfortable, not what a setpoint change would do.
+
+## 12. Phase 4 results
+
+Every saving here is **simulated**. No real building saved energy. Method and parameters: section 8, addition of 2026-12-26 (energy study), committed before any strategy was simulated. ROBOD: 61 room-days on 23 dates (27 September to 17 November 2021). SolAce: 288 days in 53 weeks (3 July 2021 to 30 June 2022). The test period was not read.
+
+Recreate everything (about 3 minutes): `./infrastructure/scripts/run-ml.sh occupancy occupancy.energy_study`. It writes `results.json`, the daily values and the figures to `data/derived/occupancy-comfort/energy-study/<time>/`; the numbers below are from `20261226054501`, and an earlier run gave the same ones. The figures need the extra `study` (matplotlib).
+
+### Answer to the research question
+
+**Occupancy information reduces simulated HVAC electricity mainly by letting empty rooms drift, and knowing who is there now is enough for that.** Against a comfort setpoint kept day and night, control by current occupancy used 22% less in ROBOD (95% interval 18 to 25%) and 53% less in SolAce (48 to 57%). This is not free: people who arrive find a room that is still recovering. In ROBOD that costs 18 of 766 occupied hours, in SolAce 698 of 1,592, most of them too cold. So neither saving holds at equal comfort, and in SolAce the price is not acceptable with a setback down to 16 °C. **Forecasting did not save energy by itself; it buys back comfort.** In ROBOD, S2's forecast cut the hours outside the limit from 18 to 11 for 0.6% more electricity, and a perfect forecast to 0 for 1.1% more. The size of ROBOD's saving depends on the assumed fan: without a minimum air flow it is about 6%, not 22%.
+
+### Hypotheses
+
+Planned tests in the main configuration. Saving is electricity, positive in favour of the first strategy. Hours are extra occupied hours outside ±0.5, discomfort is extra person-hours × PPD (SolAce: occupied hours × PPD).
+
+| | Building | Comparison | Margin | Saving, 95% interval | Extra hours outside | Extra discomfort | Holm p | Answer |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| H5 | ROBOD | S2_FULL, CURRENT | 0.5 | −0.6% (−1.1 to −0.3) | −6.8 (−8.5 to −5.3) | −1.6 (−2.2 to −1.0) | 0.001 | **Not supported:** more energy, more comfort |
+| | SolAce | | 0.75 | −2.2% (−3.5 to −1.1) | −43.5 (−63.5 to −24.0) | −7.7 (−14.0 to −1.7) | 0.002 | **Not supported**, but see "The margin" |
+| H9 | ROBOD | CURRENT, ALWAYS_ON | 0.5 | +21.7% (18.2 to 25.3) | +17.8 (12.0 to 24.3) | +5.9 (3.6 to 8.5) | 0.001 | **Saves, but less comfortable** |
+| | SolAce | | 0.5 | +52.9% (48.4 to 57.5) | +697.5 (516 to 887) | +203.6 (140 to 274) | 0.001 | **Saves, but less comfortable** |
+| H11 | ROBOD | S2_FULL, S2_ARRIVALS | 0.5 | −0.1% (−0.1 to 0.0) | 0.0 | +0.2 (0.1 to 0.3) | 0.34 | **Not supported** |
+| | SolAce | | 0.5 | +3.1% (2.2 to 4.2) | +10.0 (−1.8 to 23.3) | +8.1 (3.3 to 13.6) | 0.001 | **Saves, only at practically equal comfort** |
+
+| H10: hours avoided by S2_ARRIVALS against CURRENT | Building | Slower | Quicker | Difference, 95% interval | Holm p | Answer |
+| --- | --- | --- | --- | --- | --- | --- |
+| H10a slow minus fast equipment | ROBOD | 6.5 | 6.8 | −0.3 (−4.3 to 4.0) | 1.0 | Not shown |
+| | SolAce | 53.5 | 96.8 | −43.3 (−58.5 to −28.7) | 0.001 | **Reversed** |
+| H10b heavy minus light room | ROBOD | 6.8 | 6.5 | +0.3 (0.0 to 0.8) | 1.0 | Not shown |
+| | SolAce | 75.5 | 53.5 | +22.0 (1.5 to 44.0) | 0.16 | Not shown |
+
+- **No margin made CURRENT as comfortable as ALWAYS_ON** in either building, by the strict or the practical rule. A tighter setpoint does not help someone who walks into a room that has drifted.
+- **H10 is not supported.** Slow equipment does need more notice, but 15 to 45 minutes of it is too little, so the same forecast helps fast equipment more.
+
+### Main case, fixed settings
+
+ROBOD: medium room, air-based equipment. Occupied hours 766.
+
+| Strategy | Electricity, kWh | Heat removed, kWh | Saving against always on | timetable | current | Too warm, h | Too cool, h | Discomfort, person-h | Changes per room-day | Peak, kW |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ALWAYS_ON | 1,194 | 2,571 | 0 | −33.5% | −27.6% | 0.0 | 0 | 216.7 | 0.0 | 1.99 |
+| TIMETABLE | 895 | 2,342 | 25.1% | 0 | 4.4% | 265.8 | 0 | 529.8 | 2.0 | 2.67 |
+| RULE_5 | 821 | 2,188 | 31.2% | 8.2% | 12.3% | 382.0 | 0 | 554.9 | 3.5 | 3.31 |
+| CURRENT | 936 | 2,407 | 21.7% | −4.6% | 0 | 17.8 | 0 | 222.5 | 2.3 | 2.78 |
+| CURRENT_HOLD | 962 | 2,431 | 19.5% | −7.5% | −2.8% | 14.8 | 0 | 220.7 | 2.1 | 2.62 |
+| PERSISTENCE_FORECAST | 936 | 2,407 | 21.7% | −4.6% | 0 | 17.8 | 0 | 222.5 | 2.3 | 2.78 |
+| S2_ARRIVALS | 941 | 2,415 | 21.2% | −5.2% | −0.6% | 11.0 | 0 | 220.8 | 2.6 | 2.79 |
+| S2_FULL | 942 | 2,414 | 21.1% | −5.3% | −0.6% | 11.0 | 0 | 221.0 | 2.9 | 2.79 |
+| PERFECT_ARRIVALS | 946 | 2,418 | 20.8% | −5.7% | −1.1% | 0.0 | 0 | 216.7 | 2.2 | 2.59 |
+| PERFECT_FULL | 946 | 2,413 | 20.8% | −5.7% | −1.1% | 0.0 | 0 | 217.1 | 3.3 | 2.61 |
+
+SolAce: light room, radiant equipment. Occupied hours 1,592. RULE_5 needs counts, which SolAce does not have.
+
+| Strategy | Electricity, kWh | Heat and cold, kWh | Saving against always on | timetable | current | Too warm, h | Too cool, h | Discomfort, h | Changes per zone-day | Peak, kW |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ALWAYS_ON | 2,328 | 7,389 | 0 | −56.1% | −112.3% | 0.0 | 0.5 | 85.9 | 0.0 | 0.96 |
+| TIMETABLE | 1,491 | 5,015 | 35.9% | 0 | −36.0% | 10.5 | 624.3 | 258.7 | 1.4 | 0.96 |
+| CURRENT | 1,097 | 3,732 | 52.9% | 26.5% | 0 | 44.5 | 653.5 | 289.5 | 4.8 | 0.96 |
+| CURRENT_HOLD | 1,262 | 4,258 | 45.8% | 15.4% | −15.1% | 30.3 | 517.8 | 224.7 | 2.5 | 0.96 |
+| PERSISTENCE_FORECAST | 1,097 | 3,732 | 52.9% | 26.5% | 0 | 44.5 | 653.5 | 289.5 | 4.8 | 0.96 |
+| S2_ARRIVALS | 1,125 | 3,819 | 51.7% | 24.6% | −2.5% | 43.8 | 600.8 | 275.2 | 4.0 | 0.96 |
+| S2_FULL | 1,089 | 3,696 | 53.2% | 27.0% | 0.7% | 47.5 | 607.0 | 283.3 | 3.6 | 0.96 |
+| PERFECT_ARRIVALS | 1,194 | 4,046 | 48.7% | 19.9% | −8.9% | 22.5 | 515.8 | 228.7 | 3.3 | 0.96 |
+| PERFECT_FULL | 1,150 | 3,889 | 50.6% | 22.9% | −4.9% | 23.3 | 522.3 | 234.5 | 5.9 | 0.96 |
+
+- Peak is the mean over the rooms of each room's highest quarter-hour.
+- **RULE_5 and TIMETABLE look cheapest on ROBOD because people sit in warm rooms:** 382 and 266 of 766 occupied hours. Rooms are used by fewer than 5 people, and at night.
+- **By season (SolAce, CURRENT against ALWAYS_ON):** winter 44%, spring 65%, summer 51%, autumn 54%. In winter 288 of 394 occupied hours are too cold; in summer 28 of 293 are outside the limit.
+
+### Energy against discomfort
+
+`energy-against-discomfort.svg` shows each strategy over the six margins. On ROBOD the occupancy-based strategies lie almost on top of each other, far below ALWAYS_ON. On SolAce a better forecast moves the line to less discomfort, not to less energy.
+
+**The margin.** The equal-comfort rule lets a candidate give up some of its comfort margin while the reference keeps 0.5 K. With that freedom S2_ARRIVALS, not a planned test, saves 5.0% (3.4 to 6.9) against CURRENT on SolAce: margin 0 K chosen on the training year, and on validation still fewer hours outside (−56.5) and less discomfort (−7.2). S2_FULL just missed the rule at margin 0 on the training year; on validation it would have met it and saved 6.2%. At the **same** margin, S2_ARRIVALS always costs energy (1.9% more at 0 K, 2.5% at 0.5 K). So the gain is comfort that can be traded for energy, not energy saved by the forecast. It appears with radiant equipment only; with fast equipment on SolAce it costs 1.5 to 2.2% in every case.
+
+### Other room types and comfort cases
+
+| Saving of CURRENT against ALWAYS_ON, range over light, medium and heavy rooms | Main | Warmer | Cooler |
+| --- | --- | --- | --- |
+| ROBOD, fast | 21.2 to 22.4% | 21.1 to 22.3% | 21.2 to 22.4% |
+| ROBOD, slow | 7.1 to 8.1% | 7.2 to 8.2% | 7.0 to 7.9% |
+| SolAce, fast | 62.5 to 63.2% | 62.6 to 63.2% | 63.0 to 63.4% |
+| SolAce, slow | 49.4 to 52.9% | 47.5 to 52.4% | 52.3 to 54.6% |
+
+- **The conclusions do not depend on the comfort case.** The heat a room needs changes for all strategies together.
+- **H9:** CURRENT is less comfortable than ALWAYS_ON in all 36 combinations. One of them (ROBOD, heavy, slow, cooler) meets the practical reading.
+- **H5:** S2_FULL uses more energy than CURRENT at the chosen margin in 35 of 36 combinations; the exception, SolAce medium, slow, warmer, is +0.6% with an interval of −0.2 to 1.5.
+
+### When a forecast helps
+
+Share of the hours outside the limit that a perfect arrivals forecast avoids and S2 also avoids, main room type:
+
+| Horizon used | ROBOD fast | ROBOD slow | SolAce fast | SolAce slow |
+| --- | --- | --- | --- | --- |
+| 15 min | 2.0 of 17.8 h (11%) | 0.0 of 7.8 h (0%) | 16.8 of 208.5 h (8%) | 10.0 of 89.5 h (11%) |
+| 30 min | 6.8 of 17.8 h (38%) | 6.5 of 12.8 h (51%) | 96.8 of 306.5 h (32%) | 53.5 of 159.8 h (33%) |
+| 60 min | 12.3 of 17.8 h (69%) | 13.5 of 16.5 h (82%) | 155.5 of 391.5 h (40%) | 110.2 of 267.8 h (41%) |
+
+For **energy at the same settings, no arrival forecast could have helped here:** the perfect one uses more than CURRENT at every horizon, in both buildings, every room type and every comfort case. Easing off with perfect knowledge of the next 15 minutes gains 0.2% on ROBOD's main case.
+
+What happens in the first 2 hours of a visit (SolAce, fast equipment, mean hours outside the limit per arrival):
+
+| Empty before the arrival | Arrivals | CURRENT | S2, 30 min | S2, 60 min | Perfect, 60 min | Announced by S2 at 30 / 60 min |
+| --- | --- | --- | --- | --- | --- | --- |
+| under 1 h | 664 | 0.33 | 0.21 | 0.17 | 0.05 | 48% / 60% |
+| 1 to 4 h | 316 | 0.32 | 0.29 | 0.28 | 0.06 | 2% / 3% |
+| 4 to 12 h | 195 | 0.48 | 0.46 | 0.42 | 0.18 | 5% / 15% |
+| over 12 h | 297 | 0.48 | 0.47 | 0.42 | 0.30 | 6% / 28% |
+
+- **S2 helps after short breaks,** where it mostly says "they will be back". That is close to holding the setpoint: CURRENT_HOLD also avoids those hours, at a higher cost (SolAce 15%).
+- **S2 misses the arrivals that matter most.** After a long absence the room has drifted furthest, and S2 announces 6% of those at 30 minutes. In the SolAce office it announced none, so S2_ARRIVALS equals CURRENT there.
+- **ROBOD is easier:** S2 announces 52% (30 min) and 89% (60 min) of the 44 arrivals after 4 to 12 empty hours. Its days are regular.
+- **Slow equipment needs more than an hour.** After more than 12 empty hours, SolAce's radiant rooms stay outside for 0.55 h per arrival even with a perfect 60-minute forecast (0.67 h without). The one-day forecast would be the natural source for such a start; it was not tried.
+- **A lower threshold buys more comfort.** At 0.3 instead of 0.5, 30 min, SolAce avoids 107 h instead of 54 h for 5.1% instead of 2.5% more electricity; ROBOD 12.8 instead of 6.8 h for 2.5% instead of 0.6%. At 0.7 S2_FULL saves 7.8% on SolAce, by leaving people outside the limit for 26 h more.
+
+### Is the simulator right?
+
+- **Checks before any comparison:** the energy balance closes to 1e-9 of the turnover; a steady state matches a hand calculation; a free room approaches outdoor temperature with the expected time constant; half the time step changes energy by less than 1%; insulation, setback and efficiency act in the right direction; the limits hold.
+- **SolAce against its meters** (training days, 22 °C, heating below 11 °C and cooling above 15 °C daily mean, as documented): 38 to 45 kWh/m² heating a year against 41.5 measured, 24 to 29 cooling against 20.5 measured.
+- **ROBOD's meter exists.** `chilled_water_energy` is thermal cooling energy per room, in kWh per 5 minutes; the mapping is right, and S4's document, which says ROBOD has no HVAC meter, is wrong. No two rooms share a series. Over 13 training days, simulated cooling at the measured room temperature and running hours is of the right order only: the meter shows 0.7 to 5.9 times as much, depending on the room. Within the running hours the two do not follow each other (correlation −0.14 to 0.31). Floor areas are unknown and the meter includes moisture removal and fresh air. **So no claim is made that ROBOD's simulated energy is realistic.**
+
+### Independent check
+
+EnergyPlus is not installed. `second_model.py` is a separate, simpler model: one temperature for air and mass, on/off equipment, 1-minute steps. Pairs closer than 1% in either model are not compared.
+
+| Main configuration | Kendall tau: electricity | hours outside | discomfort | Reversed pairs |
+| --- | --- | --- | --- | --- |
+| ROBOD, medium, fast | 0.82 | 0.95 | 0.95 | none |
+| SolAce, light, slow | 0.89 | 0.77 | 1.00 | hours outside: TIMETABLE against both S2 strategies |
+
+- **Confirmed:** occupancy control uses less than always on, an arrival forecast does not use less than current occupancy, and forecasts reduce the hours outside. No electricity pair among these strategies is reversed in any of the 12 room and equipment combinations.
+- **Not robust:** the place of TIMETABLE. In heavy ROBOD rooms the second model makes it dearer than CURRENT instead of cheaper. In SolAce its hours outside change place with those of other strategies in most room types. In seven combinations CURRENT_HOLD or CURRENT also swaps place with a forecasting strategy on comfort.
+- **The size is not robust on ROBOD:** 4% saving against always on in the second model, 22% in the first. The second model's fan stops when cooling stops; the first keeps 30% flow all night. The heat removed falls by only 6%.
+- On SolAce the saving is 54% in the second model and 53% in the first. With fast equipment the fan matters there too: 38 to 43% against 62 to 63%.
+
+### Assumptions that matter most
+
+| Assumption | Effect |
+| --- | --- |
+| Fan keeps 30% flow while a room is conditioned (section 8) | ROBOD's saving falls from 22% to about 6% without it |
+| Setback to 16 and 30 °C (S2's existing band) | Causes most of SolAce's cold hours; a milder setback was not tried |
+| Mean radiant temperature equals air temperature (S2's zone score) | With the model's own operative temperature, ROBOD has 78.5 h too warm under ALWAYS_ON and 241.5 h under CURRENT, instead of 0 and 17.8 |
+| Slow equipment, 2 h store (Ning et al. 2017) | SolAce's emitters are not documented. With fast equipment the saving is 62% |
+| ROBOD floor area 100 m², envelope assumed | With 200 m²: 24.4% instead of 21.7%, same ranking of the occupancy-based strategies |
+| SolAce equipment sized by rule | With its documented peak power: 52.2% instead of 52.9%, 141 h too warm even under ALWAYS_ON |
+
+### What did not work, and limits
+
+- **Expectations against results.** Wrong: ROBOD's CURRENT does not meet even the practical comfort reading, and slow equipment gains less from forecasts, not more. Right: H5 fails, and easing off saves little.
+- **Moisture removal is left out** for every strategy. It is a large part of Singapore's cooling, and it would also change with ventilation and running hours.
+- **ROBOD is weak evidence:** 23 weekdays, and its settings are fixed, not chosen. A p-value of 0.001 there reflects consistent days, not many of them.
+- **SolAce's forecasts and margins were chosen on data before validation, but S2's algorithm was selected on this validation year** (section 9), so its forecasts are slightly optimistic.
+- **One building model per dataset, constant efficiency, no heat exchange between rooms, no predictive optimisation.** The perfect strategies are upper bounds for these rules, not for every controller. H11 tested one gentle way to ease off.
+- **The tables by arrival, by threshold and "The margin" are exploratory.**
+
+### For Student 5
+
+- **Default: control by current occupancy, plus S2's arrival forecast where the measured cost in comfort matters.** Do not use "fewer than 5 people, reduce HVAC" as a baseline that keeps comfort: it leaves people too warm for half of the occupied hours on ROBOD.
+- **Rooms with regular days, air-based equipment:** start before a predicted arrival, 60-minute horizon, threshold 0.5. On ROBOD this avoids 12 of 18 hours for 2.5% more electricity.
+- **Radiant or slow rooms:** an hour is not enough. Use a milder setback or an earlier start; both need a new study.
+- **Do not ease off on a predicted departure** as a way to save: it saves 0 to 3% and costs some comfort.
+- **S2 fields needed:** `presence_prob` at 15, 30 and 60 minutes and the measured presence of the last completed step from the occupancy prediction; `t_min_degc` and `t_max_degc` of the allowed range from `POST /v1/comfort/forecast`; the setback band from `comfort/constraints`.
+- These are results of a simulation. The agent must not quote them as savings of a real building.
