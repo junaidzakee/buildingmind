@@ -111,7 +111,7 @@ def test_every_state_lasts_at_least_30_minutes():
 def test_timetable_and_rule():
     s = scene(count=np.tile(np.repeat([0.0, 3, 4, 5, 6, 0], 16), DAYS), present=np.tile(np.repeat([0, 1, 1, 1, 1, 0], 16), DAYS))
     on = s.local[cs.wanted(s, cs.Strategy("TIMETABLE")) == rm.COMFORT]
-    assert set(on.hour) == set(range(8, 18)) and set(on.dayofweek) == {0, 1, 2, 3, 4}
+    assert set(on.hour) == set(range(8, 18)) and set(on.day_of_week) == {0, 1, 2, 3, 4}
     rule = cs.wanted(s, cs.Strategy("RULE_5"))
     assert np.array_equal(rule[1:] == rm.COMFORT, s.count[:-1] >= 5)
     assert "RULE_5" not in [x.name for x in cs.strategies(cs.SOLACE)]

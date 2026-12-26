@@ -181,7 +181,7 @@ def scenes(b: Building, start: pd.Timestamp, end: pd.Timestamp) -> list[Scene]:
         else:
             z = z.copy()
             z[["outdoor", "sun", "indoor"]] = z[["outdoor", "sun", "indoor"]].interpolate(limit_direction="both")
-            out.append(_scene(b, zone, z, ok & (z.index >= start)))
+            out.append(_scene(b, zone, z, ok & (local.normalize() >= start)))   # whole local days only
     return out
 
 
@@ -251,7 +251,7 @@ def wanted(s: Scene, strategy: Strategy) -> np.ndarray:
     if name == "ALWAYS_ON":
         return np.full(n, rm.COMFORT, np.int8)
     if name == "TIMETABLE":
-        on = (s.local.hour >= 8) & (s.local.hour < 18) & (s.local.dayofweek < 5)
+        on = (s.local.hour >= 8) & (s.local.hour < 18) & (s.local.day_of_week < 5)
     elif name == "RULE_5":
         on = last(s.count) >= RULE_COUNT
     elif name == "CURRENT":
