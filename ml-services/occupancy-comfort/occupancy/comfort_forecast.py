@@ -290,13 +290,14 @@ class Loaded:
                 "signals": self.signals, "has_count": self.info.has_count, "feature_set": feature_set}
 
 
-def load(building_id: str) -> Loaded:
-    """Never reads the test period."""
+def load(building_id: str, until: str = "validation") -> Loaded:
+    """Reads to the end of the validation period, never the test period, unless `until` says "test" (only the
+    one confirmation run of the energy study does). Signals, humidity and season come from training alone."""
     with db.connect() as conn:
         info = building_info(conn, building_id)
         start, train_end = window(info.split, "train")
         signals = find_signals(conn, building_id, info.zones)
-        frames = load_zones(conn, building_id, info.zones, start - LOOKBACK, window(info.split, "validation")[1], signals)
+        frames = load_zones(conn, building_id, info.zones, start - LOOKBACK, window(info.split, until)[1], signals)
         holidays = load_holidays(conn, info.timezone)
     training = [f[(f.index >= start) & (f.index < train_end)] for f in frames.values()]
     if not any(f.get("zone_air_temperature", pd.Series(dtype=float)).notna().any() for f in training):

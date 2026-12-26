@@ -1096,3 +1096,40 @@ The answer stays **not supported**, but "forecasting uses more energy" is too st
 | Both at 0.5 K | +0.7% (−0.3 to +1.8) | −43.5 |
 
 **There is no demonstrated saving on SolAce, and no demonstrated extra use either:** the sign depends on the margin. At the same margin, over all six margins tried, the difference lies between −0.5% and +0.7% and every interval includes zero, with 39 to 44 fewer hours outside. On ROBOD, S2_FULL uses 0.6 to 0.7% more at every margin, and every interval excludes zero.
+
+## 14. The one look at the test period (Phase 5)
+
+### Fixed on 2026-12-26, before any of these numbers exists
+
+Sections 8 and 12 are unchanged. This section says what will be read, reported and decided, so that nothing can be adjusted afterwards. The runs need the owner's word; until then there are no results below.
+
+**What is scored, once**
+
+| | Model | Test period |
+| --- | --- | --- |
+| ROBOD occupancy | `050545f5-e809-4131-84c7-71967d8de879` | 2021-12-01 to 2021-12-23 (data on at most 11 weekdays, from 9 December) |
+| ROBOD comfort forecast | `33af2550-5236-4b39-bf2d-cde61f86d499` | the same |
+| SolAce occupancy | `701dc31e-2373-47f9-b3af-dc88391c833b` | 2022-07-01 to 2023-06-30 |
+| SolAce comfort forecast | `bbaea95e-9fc2-4eb4-b461-b82170c75f40` | the same |
+| Energy study | Phase 4's planned tests | both |
+
+**What will be reported, whatever it shows**
+
+- **Models:** every metric that was stored for validation, at all four horizons, computed by the same code. Main ones: presence Brier score, count MAE, PMV error on occupied steps, temperature error. Test stands beside validation.
+- **Persistence on the same rows,** and the difference with a 95% interval over whole days (ROBOD) or whole ISO weeks (SolAce), 5,000 draws, seed 0. "Better than persistence on test" is written only if that interval excludes zero for the mean over the horizons.
+- **Count intervals:** their coverage on test, beside the coverage on other days found in validation.
+- **Energy study:** H5, H9, H10a, H10b and H11 with the rules, wording and Holm correction of section 8, and the trained timetable of section 13 against ALWAYS_ON, CURRENT and S2_ARRIVALS (exploratory, no p-value correction).
+
+**Frozen settings of the energy study.** Main configuration and main comfort case, margin 0.5 K, lead 30 minutes, threshold 0.5, setback 16 to 30 °C, equipment sizes, solar gains and timetables from the training period, presence forecasts by models fitted on training data only. SolAce's margin for H5 is 0.75 K, as chosen on its training year; for H9 and H11 no margin matched, so 0.5 K. The run repeats that choice on the training year first and stops if it comes out differently.
+
+**Too few days.** With fewer than 10 whole days (ROBOD) or ISO weeks (SolAce) that can be scored, a building gets totals but no test, and the Holm correction covers the tests that are made. How many days are complete is not known yet, because finding out would mean reading the test period. **ROBOD's evidence is very weak in any case.**
+
+**Rule for activation.** The models were chosen on validation. They are activated whatever the test shows, unless scoring reveals a defect: a crash, missing or impossible values, or proof that a model saw data it should not have. A worse number is reported, not repaired. Nothing is retrained, retuned or scored again.
+
+**Why this is worth doing.** S2's algorithm was chosen on the same validation year that Phase 4 used, so those savings may be a little optimistic. This is the only clean check of them.
+
+**Not unseen.** The test periods were scored for earlier models (sections 3 and 8), and it is known from them that SolAce's zones are occupied more often in the test year (18.9% against 11.3% of the time). No choice in Phases 2 to 5 used that, apart from the recalibration attempt described in section 8, which was not adopted.
+
+**Rehearsal on validation, 2026-12-26.** The same program gives all 404 stored validation metrics of the four models again (largest difference 6e-17) and all ten planned tests of section 12. It took 10 seconds for the models and 2 minutes for the energy study.
+
+Commands (without `--final-test` they rehearse on validation): `./infrastructure/scripts/run-ml.sh occupancy occupancy.final_run models --final-test`, then the same with `energy`. A second run is refused.

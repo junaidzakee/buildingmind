@@ -6,7 +6,7 @@ plus what a controller may know. Every strategy gets the same scenes. Decision k
 starts, so it may use the step labelled k - 1 and forecasts issued on it, and nothing later. Only the
 strategies named PERFECT read the future (Scene.present from k on).
 
-The test period is never loaded.
+The test period is not loaded, unless load() is told to for the one confirmation run (final_run.py).
 """
 
 from __future__ import annotations
@@ -112,12 +112,13 @@ def _signal(conn, building_id: str, point_type: str, index: pd.DatetimeIndex) ->
     return d.pivot(index="ts", columns="zone", values="value").reindex(index)
 
 
-def forecasts(data: cf.Loaded) -> dict[int, pd.Series]:
-    """Out-of-sample presence forecasts with the READY model's configuration, indexed by (zone, issue)."""
+def forecasts(data: cf.Loaded, until: str = "validation") -> dict[int, pd.Series]:
+    """Out-of-sample presence forecasts with the READY model's configuration, indexed by (zone, issue). Steps
+    after the training period are always predicted by models fitted on training data only."""
     building = data.info.building_id
     with db.connect() as conn:
         spec, inputs = cf.occupancy_inputs(conn, OCCUPANCY_MODELS[building], building)
-    train, end = window(data.info.split, "train"), window(data.info.split, "validation")[1]
+    train, end = window(data.info.split, "train"), window(data.info.split, until)[1]
     cuts = cf.forward_cuts(data.info) or [train[1]]
     return {h: cf.forward_presence(data.frames, data.info, data.holidays, spec, inputs, cuts, end, h) for h in HORIZONS}
 
@@ -148,10 +149,10 @@ def trained_hours(z: pd.DataFrame, timezone: str, train_end: pd.Timestamp) -> di
             for name, (a, b) in zip(TRAINED[1:], ((0, 1), TYPICAL))}
 
 
-def load(building_id: str, forecast: dict[int, pd.Series] | None = None, area_m2: float | None = None) -> Building:
-    data = cf.load(building_id)
+def load(building_id: str, forecast: dict[int, pd.Series] | None = None, area_m2: float | None = None, until: str = "validation") -> Building:
+    data = cf.load(building_id, until)
     start, train_end = window(data.info.split, "train")
-    end = window(data.info.split, "validation")[1]
+    end = window(data.info.split, until)[1]
     index = pd.date_range(start, end, freq=f"{STEP_MIN}min", inclusive="left")
     with db.connect() as conn:
         sun = _signal(conn, building_id, "solar_irradiance", index)[""]
@@ -175,7 +176,7 @@ def load(building_id: str, forecast: dict[int, pd.Series] | None = None, area_m2
         zones[zone] = z
         t = z[(index < train_end) & z[["presence", "outdoor", "sun", "electric"]].notna().all(axis=1)]
         limits[zone] = rm.size(room, rm.drivers(room, t["outdoor"], t["sun"], t["people"], t["electric"]))
-    return Building(data, zones, room, limits, forecasts(data) if forecast is None else forecast,
+    return Building(data, zones, room, limits, forecasts(data, until) if forecast is None else forecast,
                     {zone: trained_hours(z, data.info.timezone, train_end) for zone, z in zones.items()})
 
 
