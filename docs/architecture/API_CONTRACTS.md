@@ -175,32 +175,34 @@ Consumers: **BE**, **S5** Occupancy Agent, **S4** (comfort per scenario step), *
 
 ### `POST /v1/occupancy/predict`
 
+A real answer from ROBOD's validation period (horizons 15 and 30 left out here; the full one is in the contract file):
+
 ```json
 {
   "building_id": "b-robod",
-  "zone_ids": ["z-room1", "z-room4"],
-  "issue_time": "2021-10-05T09:00:00Z",
+  "zone_ids": ["z-robod-room1"],
+  "issue_time": "2021-09-29T04:00:00Z",
   "horizons_min": [15, 30, 60]
 }
 ```
 ```json
 {
-  "data_through": "2021-10-05T09:15:00Z",
+  "data_through": "2021-09-29T04:15:00Z",
   "predictions": [
     {
-      "zone_id": "z-room1",
-      "current": { "count": 35, "presence": true, "source": "MEASURED_COUNT" },
+      "zone_id": "z-robod-room1",
+      "current": { "count": 19.0, "presence": true, "source": "MEASURED_COUNT", "measured": true },
       "forecast": [
-        { "horizon_min": 30, "lead_time_min": 15, "target_time": "2021-10-05T09:30:00Z", "count": 12, "count_lower": 6, "count_upper": 19, "count_method": "MODEL", "presence_prob": 0.93 }
+        { "horizon_min": 60, "lead_time_min": 45, "target_time": "2021-09-29T05:00:00Z", "presence_prob": 0.9665, "count": 14.87, "count_lower": 12.19, "count_upper": 17.43, "count_method": "MODEL" }
       ],
-      "assumptions": [
-        { "field": "occupancy_yesterday", "value": null, "unit": null, "reason": "no value one day before the target time; affects horizons 30 min; filled with the training median" }
-      ]
+      "assumptions": []
     }
   ],
-  "provenance": { "module": "occupancy-comfort", "model_version": "rf-2026.12.1" }
+  "provenance": { "module": "occupancy-comfort", "contract_version": "1.4.0", "model_version": "random_forest-20261225154201-53fb09ad", "dataset_id": "robod" }
 }
 ```
+**`current.measured`** (since 1.4.0) is false when ingestion filled this step in over a gap in the data. `source` only names the series. A filled value is a guess: never use it as proof that a zone is empty.
+
 Counts are returned only when the dataset has `occupancy_measured`; otherwise only `presence_prob`. `count_method` says how the count was made: `MODEL`, or `PERSISTENCE` (the current count) when the trained count model did not beat persistence on validation.
 
 **Time.** A 15-minute step is labelled by its start: the step 09:00 covers 09:00 to 09:15 and is complete only at 09:15. Live callers should therefore pass the start of the **last completed step** as `issue_time` (at 09:15, pass 09:00). `horizon_min` counts from the start of that step; `data_through` is where the data end (`issue_time` floored to the step, plus 15 minutes) and `lead_time_min` is the real time ahead (`horizon_min` − 15), so the "15-minute" forecast has a lead of 0.
@@ -221,9 +223,9 @@ Future comfort per zone at 15, 30, 60 and 1440 minutes. Permission `comfort:eval
   "lead_time_min": 45,
   "target_time": "2021-09-29T05:00:00Z",
   "presence_prob": 0.9665,
-  "count": 12.49,
-  "count_lower": 9.3,
-  "count_upper": 14.76,
+  "count": 14.87,
+  "count_lower": 12.19,
+  "count_upper": 17.43,
   "count_method": "MODEL",
   "forecast_method": "MODEL",
   "air_temperature_degc": 25.55,
@@ -245,7 +247,7 @@ Future comfort per zone at 15, 30, 60 and 1440 minutes. Permission `comfort:eval
     "room_to_lower_k": 1.4,
     "reason": "lower end from the comfort limit, upper end from the comfort limit"
   },
-  "expected_dissatisfied": 0.62,
+  "expected_dissatisfied": 0.74,
   "expected_dissatisfied_reason": null
 }
 ```
@@ -301,7 +303,7 @@ Pure calculation plus learned comfort class. Accepts many zone conditions in one
       ]
     }
   ],
-  "provenance": { "module": "occupancy-comfort", "contract_version": "1.3.0" }
+  "provenance": { "module": "occupancy-comfort", "contract_version": "1.4.0" }
 }
 ```
 `comfort_class`: `COLD` · `COOL` · `ACCEPTABLE` · `WARM` · `HOT`.

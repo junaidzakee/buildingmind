@@ -233,3 +233,25 @@ def test_a_late_failure_from_the_old_worker_changes_nothing(queue, caplog):
     now = job(queue, job_id)
     assert (now["status"], now["locked_by"], now["error"]) == ("RUNNING", "new:2", None)
     assert failed == [] and "no longer" in caplog.text
+
+
+def test_a_dropped_result_is_not_logged_as_success(queue, caplog):
+    """The job was taken over while its handler ran: the first worker must not claim that it succeeded."""
+    ids = []
+
+    def handler(ctx):
+        ids.append(ctx.job_id)
+        queue.execute("UPDATE ops.job SET locked_by = 'other:1' WHERE id = %s", (ctx.job_id,))
+        return {"from": "the first worker"}
+
+    queue.execute("INSERT INTO ops.job (id, job_type) VALUES (gen_random_uuid(), %s)", (TYPE,))
+    with caplog.at_level(logging.INFO, logger="bm.jobs"):
+        assert run(handler) == 1
+    text = caplog.text
+    assert "its result was dropped" in text and f"job {ids[0]} succeeded" not in text
+    assert job(queue, ids[0])["result"] is None
+    queue.execute("UPDATE ops.job SET status = 'QUEUED', locked_by = NULL WHERE id = %s", (ids[0],))
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="bm.jobs"):
+        run()
+    assert f"job {ids[0]} succeeded" in caplog.text

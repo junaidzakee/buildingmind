@@ -150,13 +150,15 @@ def _error(code: str, detail: str, retryable: bool) -> dict[str, Any]:
             "detail": detail[:2000], "retryable": retryable}
 
 
-def complete(job_id: str, worker_id: str, result: dict[str, Any]) -> None:
+def complete(job_id: str, worker_id: str, result: dict[str, Any]) -> bool:
+    """Stores the result. False when the job is no longer this worker's: the result is then dropped."""
     with db.connect() as conn:
         held = conn.execute("""UPDATE ops.job SET status = 'SUCCEEDED', progress = 1, result = %s, error = NULL,
                                            finished_at = now(), heartbeat_at = now()
                          WHERE id = %s AND locked_by = %s""", (Jsonb(result), job_id, worker_id)).rowcount
     if not held:
         _lost(job_id, worker_id, "its result was dropped")
+    return bool(held)
 
 
 def fail(job: dict[str, Any], worker_id: str, error: dict[str, Any]) -> bool:
@@ -197,8 +199,8 @@ def run_worker(handlers: dict[str, Callable[[JobContext], dict[str, Any]]], poll
         try:
             with _Heartbeat(ctx.job_id, worker_id):
                 result = handlers[ctx.job_type](ctx)
-            complete(ctx.job_id, worker_id, json.loads(json.dumps(result, default=str)))
-            log.info("job %s succeeded", ctx.job_id)
+            if complete(ctx.job_id, worker_id, json.loads(json.dumps(result, default=str))):
+                log.info("job %s succeeded", ctx.job_id)
         except Exception as exc:  # noqa: BLE001 - every failure is recorded on the job
             error = _error(getattr(exc, "code", "INTERNAL"), str(exc), retryable=not isinstance(exc, PermanentJobError))
             log.error("job %s failed: %s\n%s", ctx.job_id, exc, traceback.format_exc())

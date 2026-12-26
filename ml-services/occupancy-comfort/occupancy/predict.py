@@ -96,12 +96,12 @@ def _occupancy(req: dict[str, Any], signals: list[Signal] | None = None) -> tupl
     for zone in zone_ids:
         f = frames[zone]
         count = f.at[issue, "occupancy_count"] if has_count and "occupancy_count" in f else np.nan
-        presence = features.occupied(f)[0].at[issue]  # the same definition the model was trained on
+        presence, measured = (s.at[issue] for s in features.occupied(f))  # the same definition the model was trained on
         if np.isnan(presence):
             continue
         out[zone] = {"zone_id": zone, "forecast": [], "current": {
             "count": None if np.isnan(count) else float(count), "presence": bool(presence > 0),
-            "source": "MEASURED_COUNT" if not np.isnan(count) else "MEASURED_PRESENCE"}}
+            "source": "MEASURED_COUNT" if not np.isnan(count) else "MEASURED_PRESENCE", "measured": bool(measured)}}
     absent = [z for z in zone_ids if z not in out]
     if absent:
         raise ApiError("VALIDATION_FAILED", f"no measured occupancy at issue_time {_iso(issue)} for zones {absent}",
@@ -283,10 +283,10 @@ def comfort_constraints(zone_id: str, count: float | None, at: pd.Timestamp | No
         t = at.floor(f"{STEP_MIN}min")
         f = load_zones(conn, zone["building_id"], [zone_id], t, t + pd.Timedelta(minutes=STEP_MIN))[zone_id]
         c = f["occupancy_count"].iloc[0] if "occupancy_count" in f else np.nan
-        p = features.occupied(f)[0].iloc[0]
+        p, measured = (s.iloc[0] for s in features.occupied(f))
         if not np.isnan(p):
             return constraints.constraints(zone_id, None if np.isnan(c) else float(c), bool(p > 0),
-                                           f"measured at {_iso(t)}")
+                                           f"{'measured' if measured else 'filled in over a gap'} at {_iso(t)}")
         # the forecast issued last before the target time (issued_at is the forecast's issue time)
         pred = conn.execute("""SELECT count, presence_prob FROM occ.prediction WHERE zone_id = %s AND target_ts = %s
                                  AND issued_at <= %s ORDER BY issued_at DESC, target_ts LIMIT 1""",

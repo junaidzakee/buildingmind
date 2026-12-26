@@ -2,7 +2,7 @@
 
 SERVICE = "occupancy-comfort"
 VERSION = "0.4.0"
-CONTRACT_VERSION = "1.3.0"
+CONTRACT_VERSION = "1.4.0"
 TRAIN_JOB = "occupancy.train"
 EVALUATE_JOB = "occupancy.evaluate"
 STEP_MIN = 15

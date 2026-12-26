@@ -75,3 +75,27 @@ def test_comfort_forecast_example_is_what_the_service_would_answer(env, trained)
     mine, theirs = _keys(answer.json()), _keys(example)
     assert answer.status_code == 200 and theirs["comfort_provenance"].keys() - mine["comfort_provenance"].keys() == {"model_id", "model_version", "dataset_id"}
     assert mine["forecasts"] == theirs["forecasts"]
+
+
+def test_occupancy_example_is_about_a_real_zone_and_time_in_the_validation_period(env, trained):
+    """Its numbers cannot be recomputed here (the model and data are not in the repository); what can be
+    checked is that it asks for something that exists, and that the answer has the service's form."""
+    import pandas as pd
+    from fastapi.testclient import TestClient
+    from occupancy.main import app
+    from tests.test_phase1_regression import active
+    op = _yaml("contracts/openapi/occupancy-comfort.v1.yaml")["paths"]["/v1/occupancy/predict"]["post"]
+    request, example = (part["content"]["application/json"]["examples"]["robod"]["value"] for part in (op["requestBody"], op["responses"]["200"]))
+    mapping = _yaml("contracts/dataset-mappings/robod.yaml")
+    zones = {z["id"] for z in mapping["zones"]}
+    issue, valid = pd.Timestamp(request["issue_time"]), mapping["split"]["validation"]
+    assert set(request["zone_ids"]) <= zones and pd.Timestamp(valid["start"]) <= issue < pd.Timestamp(valid["end"])
+    assert pd.Timestamp(example["data_through"]) == issue + pd.Timedelta(minutes=15)
+    assert [z["zone_id"] for z in example["predictions"]] == request["zone_ids"]
+    for z in example["predictions"]:
+        assert [p["horizon_min"] for p in z["forecast"]] == request["horizons_min"]
+        for p in z["forecast"]:
+            assert pd.Timestamp(p["target_time"]) == issue + pd.Timedelta(minutes=p["horizon_min"]) and p["lead_time_min"] == p["horizon_min"] - 15
+    with active(env, trained[("linear", "CALENDAR_LAGS")]["model_id"]):
+        answer = TestClient(app).post("/v1/occupancy/predict", json={**request, "building_id": "b-room", "zone_ids": ["z-a"], "issue_time": "2022-02-14T03:00:00Z"})
+    assert answer.status_code == 200 and _keys(answer.json()) == _keys(example)
