@@ -18,6 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+study = ["matplotlib==3.11.2"]   # figures of occupancy.energy_study
 test = ["pytest==9.2.0", "httpx==0.29.0", "testcontainers[postgres]==4.15.0", "jsonschema==4.26.0", "referencing>=0.36"]
 
 [tool.setuptools.packages.find]
