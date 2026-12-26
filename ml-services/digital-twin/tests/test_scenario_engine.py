@@ -11,6 +11,7 @@ accuracy or savings.
 from __future__ import annotations
 
 import dataclasses
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from types import MappingProxyType
 
@@ -522,6 +523,89 @@ def test_nothing_is_written(active):
         "(SELECT md5(string_agg(id::text || status || coalesce(checks::text, ''), ',' ORDER BY id)) FROM twin.model_pairing), "
         "(SELECT md5(string_agg(id::text || metrics::text, ',' ORDER BY id)) FROM ml.model)").fetchone()
     assert before == after
+
+
+# ---------------------------------------------------------------- audit follow-ups (PR #31 audit F2-F6)
+
+def test_outcome_carries_the_verified_model_versions(active):
+    """PR #31 audit F2: thermal_version and control_version are the approved models' versions (the manifest
+    entries built from ml.model), each in its own field."""
+    rows = dict(active["admin"].execute("SELECT id::text, version FROM ml.model WHERE id = ANY(%s::uuid[])",
+                                        ([active["thermal"], active["control"]],)).fetchall())
+    out = se.run_scenario(_raw(), active["pairing_id"])
+    assert out.thermal_version == rows[active["thermal"]] and out.control_version == rows[active["control"]]
+    assert out.thermal_version != out.control_version                   # a swap of the two fields would show
+
+
+def test_a_power_zone_without_a_verified_controller_is_refused_with_422(active, monkeypatch):
+    """PR #31 audit F3: simulation_zones refuses a power zone that is in the scope but has no verified
+    controller with 422 CAPABILITY_MISSING (field energy), not a KeyError (500), before any simulation or KPI.
+    execute's scope cross-check already refuses a scope zone without a controller, so this branch is reached
+    only through simulation_zones itself or a direct simulate call; both are exercised."""
+    from twin import scenario_actions as sa
+    from twin.scenario_request import parse_request
+    req = parse_request(_raw([_off()]))
+    scope = active["scope"]
+    capability = sa.check_capability(req, scope)
+    calls = []
+    for name, mod in (("simulate_timeline", se), ("valve_heat", kp), ("kpis", kp)):
+        monkeypatch.setattr(mod, name, lambda *a, _n=name, **k: calls.append(_n))
+
+    def check(cp):
+        assert "z-2r" in cp.control.power.zones and "z-2r" in scope["zones"]
+        zones = {z: v for z, v in cp.control.zones.items() if z != "z-2r"}
+        cp2 = dataclasses.replace(cp, control=dataclasses.replace(cp.control, zones=MappingProxyType(zones)))
+        for call in (lambda: se.simulation_zones(capability, cp2, scope),
+                     lambda: se.simulate(req, sa.assess_validity(req), cp2, scope, capability,
+                                         se.load(req, {"z-1r": zones["z-1r"].kind}))):
+            with pytest.raises(ApiError) as exc:
+                call()
+            assert exc.value.code == "CAPABILITY_MISSING" and exc.value.status == 422
+            assert [e["field"] for e in exc.value.errors] == ["energy"]
+
+    _guarded(active, check)
+    assert calls == []
+
+
+@pytest.mark.parametrize("how", ["built for another horizon", "relabelled"])
+def test_inputs_with_another_step_count_are_refused(active, monkeypatch, how):
+    """PR #31 audit F4: same building, start and zones; only the step count differs from the request's."""
+    from twin.scenario_request import parse_request
+    req = parse_request(_raw())                                          # 480 min = 32 steps
+    other = parse_request(_raw(horizon_min=240))                         # 16 steps, same start
+
+    def loader(request, kinds):
+        if how == "relabelled":
+            out = se.load(request, kinds)
+            return dataclasses.replace(out, steps=out.steps - 1)
+        out = se.load(other, kinds)
+        assert out.start == se.pd.Timestamp(request.start) and set(out.zones) == set(kinds)
+        return out
+
+    _refused(active, req, loader, monkeypatch=monkeypatch)
+
+
+def test_capability_notes_reach_the_outcome(active):
+    """PR #31 audit F5: the outcome's notes begin with check_capability's notes for the stored scope (here
+    the composed scope's own note, the 'no intervention ground truth' note of 2b.2)."""
+    from twin import scenario_actions as sa
+    from twin.scenario_request import parse_request
+    raw = _raw([_off()])
+    capability = sa.check_capability(parse_request(raw), active["scope"])
+    assert capability.notes == (sa.NO_GROUND_TRUTH,)
+    out = se.run_scenario(raw, active["pairing_id"])
+    assert out.notes[:len(capability.notes)] == capability.notes
+    assert sa.NO_GROUND_TRUTH not in (*out.inputs.notes, *out.baseline.notes, se.ENGINE_NOTE, se.NOT_APPLIED)
+
+
+@pytest.mark.parametrize("pairing_id", [None, 1, b"id", uuid.UUID(int=1)])
+def test_the_engine_checks_the_pairing_id_type_first(active, monkeypatch, pairing_id):
+    """PR #31 audit F6: run_scenario's own type check, isolated. The request is malformed (parsing would
+    raise ApiError VALIDATION_FAILED) and the guard is forbidden, so only the engine's first check can
+    raise this TypeError with its own message."""
+    _forbid_guard(monkeypatch)
+    with pytest.raises(TypeError, match="^pairing_id must be a str$"):
+        se.run_scenario("not a request", pairing_id)
 
 
 def test_production_manifest_is_still_empty():
