@@ -331,6 +331,123 @@ Before these rules were written, persistence alone was also scored on the valida
 - **ROBOD evidence:** whole validation days are resampled. It is weak, and is called weak.
 - **A forecast is not a what-if.** The models learn from past operation, in which HVAC reacts to temperature. They say nothing about what a setpoint change would do; that is S4's task.
 
+### Addition of 2026-12-26: design of the energy study (Phase 4)
+
+Fixed before any simulation result of Phase 4 exists. The rules above are unchanged, H5 included.
+
+**Disclosure**
+
+> Before Phase 4, a rough prototype was run outside the repository on ROBOD: 61 complete room-days from the validation period, a two-node room model, setpoint 26 degC, air speed 0.2 m/s, constant efficiency, sensible cooling only, one parameter set per room type. Test-period occupancy and weather were not used. The same review also printed whole-file averages of ROBOD's cooling meter, which include December; no choice was based on them. Results for the medium-weight room:
+>
+> | Strategy | Energy, kWh | Occupied hours too warm |
+> | --- | --- | --- |
+> | Always on | 727 | 0.0 |
+> | Timetable, 08:00 to 18:00 | 447 | 50.8 |
+> | Rule: 5 people or more | 336 | 173.8 |
+> | Current occupancy | 507 | 0.8 |
+> | S2 forecast, 30 min ahead | 520 | 0.5 |
+> | S2 forecast, 60 min ahead | 541 | 0.2 |
+> | Perfect, 30 min ahead | 520 | 0.0 |
+>
+> Occupancy information saved about 30% against always on. Forecasting did not save energy against current occupancy: it used slightly more, because it cools before people arrive, and it slightly reduced the time too warm. Perfect forecasts showed the same. ROBOD's occupied periods are long (median about 10 hours), which leaves little to anticipate.
+
+Also seen before this design was written: occupancy statistics, outdoor weather ranges and ROBOD's cooling meter, training and validation days only for the first two, training days only for the meter.
+
+**Hypotheses.** H5 stays as written, and may well fail on ROBOD. Added:
+
+| | Hypothesis |
+| --- | --- |
+| H9 | Control using occupancy information (current or predicted) uses less energy than a fixed setpoint, at equal comfort |
+| H10 | The benefit of forecasting over current occupancy grows when the room or its equipment reacts more slowly |
+| H11 | Anticipating departures (easing off before the room empties) saves energy without breaking the comfort limit |
+
+**Data**
+
+- **ROBOD:** validation days with complete occupancy and outdoor temperature: 5 for rooms 1 to 3, 23 for rooms 4 and 5; 61 room-days on 23 dates. Gaps split them into separate periods.
+- **SolAce:** the validation year. Only days on which presence was measured all day (288) are scored; the other days are simulated but not scored. Settings are chosen on the last training year (2020-07-01 to 2021-07-01).
+- **Warm-up, not scored:** the first day of each ROBOD period repeated 5 times; the 14 days before each SolAce period.
+
+**Room model.** The conductances of the simple hourly method of ISO 13790 (5R1C), with one addition: a heat capacity for air and furniture. Without it the air would follow every control step at once, which matters for a study of switching. Time step 5 min, implicit. All quantities per m² of floor.
+
+| Parameter | Value | Source |
+| --- | --- | --- |
+| Internal surfaces | 4.5 m²/m², 3.45 W/m²K to the air; 9.1 W/m²K to the mass | ISO 13790, as implemented in RC_BuildingSimulator (ETH Zurich) |
+| Heat capacity light / medium / heavy | 110 / 165 / 260 kJ/m²K; mass area 2.5 / 2.5 / 3.0 m²/m² | ISO 13790, 12.3.1.2. The implementation confirms the medium class; light and heavy are cited from memory of the standard |
+| Air and furniture | 10 kJ/m²K | ISO 52016-1 Table B.17, quoted in the UK Home Energy Model paper HEM-TP-07 |
+| Split of internal gains | half to the air, the rest to surfaces and mass | ISO 13790 C.2, same implementation |
+| SolAce floor area, height | 94.3 m², 2.52 m, half per zone | Florio et al., Energies 2022, 15, 793; the split is assumed |
+| SolAce heat loss | opaque 0.41, windows 0.28 W/K per m² | From the monitored losses in the same paper (15.8 and 10.6 kWh/day in the heating season) at an assumed mean difference of 17 K |
+| SolAce solar gains | 62.4 kWh/m² a year, spread in proportion to measured irradiance | Same paper (monitored) |
+| SolAce ventilation | 0.15 m³/h m² infiltration, 0.43 m³/h m² plus 36 m³/h per person, 40% heat recovery | Same paper |
+| SolAce people, lights, equipment | 2 people in the living zone, 1 in the office when present (assumed; the paper gives 3 for the unit); 9 W/m² lights when occupied, 1.6 W/m² always | Same paper |
+| ROBOD floor area, height | **100 m² per room, 3 m: assumed.** The dataset gives no size | Also run with 200 m² |
+| ROBOD envelope | window 0.2 m²/m², 2.8 W/m²K; wall 0.2 m²/m², 0.5 W/m²K; solar gain 0.024 m²/m² (g 0.4, vertical share 0.5, shading 0.6); infiltration 0.2 per hour; 36 m³/h per person | **Assumed**, typical of a shaded office |
+| ROBOD people, lights, equipment | measured counts, lighting and plug power | ROBOD |
+| Sensible heat per person | 75 W | ASHRAE Handbook Fundamentals, office work |
+
+- **Equipment, sizing rule for every room:** the steady load at the 99% outdoor temperature, irradiance, people and internal gains of the training period with 24 °C inside, plus 15%; heating the same way at the 1% temperature without gains at 22 °C, plus 25% (oversizing of ASHRAE 90.1, Appendix G). ROBOD has no heating. SolAce's documented peak power (43 W/m² heating, 22 W/m² cooling) is run as a sensitivity.
+- **Fast equipment:** heat goes to the air at once; the thermostat gives what is needed, up to the limit.
+- **Slow equipment:** heat passes through a store with a time constant of 2 h (95% after 6 h; embedded surface systems take 1 to 9 h, Ning et al. 2017), then is split like internal gains. A proportional controller reaches full power at the setpoint and zero 1 K inside it.
+- **Electricity:** cooling COP 4.0, heating COP 3.5, constant (assumed). Air: 1.5 kW per m³/s (EN 16798-3, category SFP 4) at 10 K, flow at least 30% of design while the room is conditioned, 0 to 100% otherwise. Water: 2% of the heat as pump power, same minimum. These minimum flows cost energy in every conditioned hour, so heat and electricity are both reported.
+- **Humidity:** the measured moisture content (SolAce: 50% at the measured temperature) is kept for every strategy; relative humidity follows from the simulated temperature. **Moisture removal is left out for every strategy.** In Singapore it is a large part of the cooling load, so ROBOD's energy is sensible cooling only.
+- **Room types:** light, medium, heavy, each fast and slow. **Main configuration:** ROBOD medium and fast, SolAce light (timber) and slow (radiant).
+
+**Control.** One decision per 15-minute step, on completed steps only. Three states: comfort, ease, setback.
+
+| Strategy | Decision |
+| --- | --- |
+| ALWAYS_ON | comfort always |
+| TIMETABLE | comfort 08:00 to 18:00 local time, Monday to Friday |
+| RULE_5 | setback below 5 people in the last step. "Reduce HVAC" has no size in Student 5's design; setback is assumed. Not for SolAce, which has no counts |
+| CURRENT | comfort if occupied in the last completed step |
+| CURRENT_HOLD | also for 1 hour after the last occupied step |
+| S2_ARRIVALS | CURRENT, or presence predicted at any S2 horizon up to the lead |
+| S2_FULL | setback if no horizon up to the lead predicts presence; ease if someone is predicted now but nobody at the lead; otherwise comfort |
+| PERSISTENCE_FORECAST | S2_FULL's logic with "occupancy stays the same" |
+| PERFECT_ARRIVALS, PERFECT_FULL | the same logic with the true future; upper bounds for this logic, not for every controller |
+
+- **Setpoints** come from `comfort_range.comfortable_temperatures` and the bands of `constraints.py`, with the weather and moisture of the last completed step: warm end minus the margin for cooling, cool end plus the margin for heating. If the two do not overlap, the nearest end of the band is used. If the range is narrower than twice the margin, both setpoints move to its middle. **Ease** uses the ends without a margin. **Setback** is the 16 to 30 °C band.
+- **Margin 0.5 K**, varied over 0, 0.25, 0.5, 0.75, 1.0 and 1.5 K.
+- **Lead 30 min**, varied over 15, 30, 60. S2's 15-minute horizon is about the step that is starting (lead time 0). **Threshold 0.5** (`constraints.LIKELY`), varied over 0.3, 0.5, 0.7. All are reported.
+- **Switching:** each state lasts at least 30 minutes, for every strategy.
+- **Forecasts** are out of sample: `forward_presence` with the READY models' configuration. Validation uses models fitted on training data; the SolAce training year uses three-month blocks, each predicted by a model fitted on earlier data.
+- **Comfort cases** of section 10: main (ROBOD 0.2 m/s, SolAce defaults), warmer (0.1 m/s; 0.7 clo), cooler (0.3 m/s; 1.1 met). The case applies to the setpoints and to the score.
+
+**Metrics.** HVAC electricity (primary) and heat; occupied zone-hours with |PMV| > 0.5 as in the zone score (mean radiant equals air temperature), split into too warm and too cool; person-hours of discomfort (people × PPD / 100; for SolAce, occupied hours × PPD / 100); peak electric load; number of state changes. Also reported: the same hours with the model's operative temperature, since walls stay warm after a setback.
+
+**Equal comfort**
+
+- **Strict rule, which decides:** violation hours and discomfort hours are both no higher than the reference's.
+- **Practical reading, reported beside it:** each is higher by at most 1% of the occupied hours (person-hours).
+- **SolAce:** the candidate's margin is the one with the lowest energy that meets the strict rule on the training year, against the reference at 0.5 K; it is then scored on validation, where the rule must hold again. If no margin meets it, the strategy cannot match the reference, and the fixed settings are reported.
+- **ROBOD** is too short to choose settings: fixed settings decide. The lowest matching energy on the validation days is shown as a description only.
+
+**Planned tests**, for each building in its main configuration and main case, lead 30 min, threshold 0.5:
+
+| | Comparison | Outcome |
+| --- | --- | --- |
+| H5 | S2_FULL against CURRENT | electricity |
+| H9 | CURRENT against ALWAYS_ON | electricity |
+| H10a | S2_ARRIVALS against CURRENT: violation hours avoided, slow minus fast equipment | hours |
+| H10b | the same, heavy minus light room | hours |
+| H11 | S2_FULL against S2_ARRIVALS | electricity |
+
+- That is 10 tests. Whole days (ROBOD, 23 dates with all rooms of a date together) and whole ISO weeks (SolAce) are resampled 10,000 times; 95% intervals; two-sided bootstrap p-values, at least 1/10,000; Holm over the 10.
+- **H5, H9, H11 are supported** only if electricity is lower with Holm p < 0.05 **and** the strict comfort rule holds. A significant saving that meets only the practical reading is called exactly that.
+- **H10 is supported** if one of its tests is significant in the expected direction and the other is not significantly reversed.
+- ROBOD evidence is weak whatever the p-value. More room types are not more evidence.
+
+**Also reported, not tested:** every room type, equipment, case, lead and threshold; seasons for SolAce; the share of the possible gain, (S2 − CURRENT) / (PERFECT − CURRENT), or "no forecast could have helped here" if the perfect forecast gains nothing.
+
+**Independent check.** EnergyPlus is not available as a package for this machine. A second model is written separately (one node, on/off equipment with hysteresis, 1-minute steps) and the ranking of the strategies is compared.
+
+**Expected, written before any run**
+
+1. CURRENT saves 20 to 40% against ALWAYS_ON on ROBOD and more on SolAce, where rooms are mostly empty, but has a little more discomfort at arrivals. So H9 probably fails the strict rule and meets the practical one on ROBOD.
+2. H5 fails on both: preheating or precooling costs energy.
+3. H10 holds for slow equipment. SolAce, with short visits and slow equipment, gains most from arrivals.
+4. H11 saves very little: easing only uses the 0.5 K margin for half an hour.
+
 ## 9. Phase 2 results
 
 **All numbers here are validation results (2026-12-25). Nothing was scored on test and no model was activated.** Defaults were used throughout, nothing was tuned. The models are in `ml.model`; the backtest with every scored prediction is in the artefact folder under `occupancy-comfort/backtests/`.
