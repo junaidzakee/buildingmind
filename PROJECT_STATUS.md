@@ -83,7 +83,7 @@ Last updated: 2026-12-26
   - To deploy: apply V13 and rebuild S2 and the ML worker together.
   - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 263, anomaly-detection 69, digital-twin 2556 (3 skipped), backend 28, contracts 0 failures.
 
-- **S2 phase 4 — simulated energy study** (branch `feat/s2-phase4-energy-study`, not merged; research code only: service, contract, endpoints and stored models unchanged). Research doc section 8 (design, fixed before any result) and section 12 (results). Test period not read.
+- **S2 phase 4 — simulated energy study** (PR #49, merged into `main`; research code only: service, contract, endpoints and stored models unchanged). Research doc section 8 (design, fixed before any result) and section 12 (results). Test period not read.
   - Ten control strategies on the same simulated rooms, driven by real occupancy and weather: ROBOD 61 validation room-days, SolAce 288 validation days. **All savings are simulated.**
   - Control by current occupancy uses 22% (ROBOD) and 53% (SolAce) less electricity than a setpoint kept day and night, but not at equal comfort: 18 of 766 and 698 of 1,592 occupied hours fall outside PMV ±0.5. ROBOD's 22% is mostly the assumed fan (about 6% without its minimum flow).
   - H5 (forecasting saves energy at equal comfort) is **not supported**; forecasts improve comfort at arrivals for 0.6 to 2.5% more electricity. H9 saves but is less comfortable. H10 is not supported (reversed for slow equipment on SolAce). H11: nothing on ROBOD, 3% on SolAce at practically equal comfort.
