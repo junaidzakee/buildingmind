@@ -36,6 +36,8 @@ GET /v1/comfort/zones/z-robod-room1/score?start=2021-09-29T00:00:00Z&end=2021-09
 → {"comfort_score":0.8417,"violation_zone_h":6.75,"mean_pmv":0.434,"assessed_h":11.0,"unknown_occupancy_h":0.0,…}
 ```
 
+In the zone score, `unknown_occupancy_h` is the part of `assessed_h` in which nobody knows whether people were there: no reading, or a value filled in over a gap. These hours are scored as occupied. Only measured empty steps are left out. If this part is large, read the score with care.
+
 ## Time
 
 - A 15-minute step is named by its start. Pass the **last completed step** as `issue_time`: at 09:17 pass 09:00.

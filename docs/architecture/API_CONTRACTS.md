@@ -318,7 +318,7 @@ Pure calculation plus learned comfort class. Accepts many zone conditions in one
 | 0 | `UNOCCUPIED` | `false` |
 | null or absent | `UNKNOWN_ASSUMED_OCCUPIED` | `not within_limits` |
 
-A caller that knows only presence sends 1 or 0. Counting the violating 15-minute steps gives the same hours as `violation_zone_h` of the zone score.
+A caller that knows only presence sends 1 or 0. Counting the violating 15-minute steps gives the same hours as `violation_zone_h` of the zone score, if steps filled in over a gap are sent without occupancy.
 
 Why 24 °C is "cool" here: at 29.5 °C outdoors the service assumes light summer clothing (0.46 clo). A test compares this example, and the one in the contract file, with what the service returns.
 
@@ -344,7 +344,7 @@ Only a **measured** empty step gets the wide `UNOCCUPIED` limits. An empty step 
 
 ### `GET /v1/comfort/zones/{zone_id}/score?window=…`
 
-Zone-level comfort score over a window: `{ "comfort_score": 0.91, "violation_zone_h": 0.75, "mean_pmv": 0.12 }`.
+Zone-level comfort score over a window: `{ "comfort_score": 0.91, "violation_zone_h": 0.75, "mean_pmv": 0.12 }`. Occupancy filled in over a gap counts as unknown: such steps are scored and reported in `unknown_occupancy_h`. Only measured empty steps are left out.
 
 ---
 

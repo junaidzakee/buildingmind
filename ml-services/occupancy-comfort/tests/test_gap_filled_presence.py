@@ -103,6 +103,21 @@ def test_a_filled_occupied_step_is_never_looser_than_a_measured_one(env, count, 
             assert predict.comfort_constraints("z-a", None, at)["strictness"] == level
 
 
+@pytest.mark.parametrize("count", [0.0, None])
+def test_the_zone_score_treats_a_filled_step_as_unknown_occupancy(env, count):
+    """A filled "empty" step may have had people in it: it is scored. Every filled step is reported as unknown."""
+    start = pd.Timestamp("2022-02-14T00:00:00Z")
+
+    def score(presence, quality):
+        with occupancy_at_issue(env, "z-a", count if presence == 0 else 5.0, presence, quality):
+            return predict.zone_score("z-a", start, start + pd.Timedelta(days=1))
+    occupied, empty = score(1.0, 0), score(0.0, 0)
+    assert occupied["unknown_occupancy_h"] == empty["unknown_occupancy_h"] == 0
+    assert empty["assessed_h"] == occupied["assessed_h"] - 0.25          # a measured empty step is left out
+    for filled_step in (score(0.0, 1), score(1.0, 1)):                   # filled "empty", filled "occupied"
+        assert filled_step == {**occupied, "unknown_occupancy_h": 0.25}
+
+
 def test_consumers_that_do_not_know_the_field_keep_working():
     spec = yaml.safe_load((REPO / "contracts/openapi/occupancy-comfort.v1.yaml").read_text())["components"]["schemas"]["OccupancyNow"]
     assert spec["properties"]["measured"]["type"] == "boolean" and "measured" not in spec["required"]

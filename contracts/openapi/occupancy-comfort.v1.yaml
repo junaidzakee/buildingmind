@@ -642,9 +642,11 @@ components:
           type: number
           minimum: 0
           description: >
-            Hours scored: steps with an indoor temperature that are not known to be unoccupied.
+            Hours scored: steps with an indoor temperature that were not measured as unoccupied.
             0 means nothing was assessed (comfort_score 1 and mean_pmv null are then not a result).
         unknown_occupancy_h:
           type: number
           minimum: 0
-          description: Part of assessed_h with unknown occupancy (scored as occupied).
+          description: >
+            Part of assessed_h with unknown occupancy (scored as occupied). Occupancy filled in over a
+            gap, as empty or as occupied, counts as unknown; only a measured empty step is not scored.

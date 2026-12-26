@@ -188,7 +188,18 @@ So the database applied relative air speed but not the dynamic clothing correcti
 4. **Defaults drive PMV when inputs are missing,** especially met, clothing and air speed. Most building data lack them, so served PMV relies on those defaults. Section 10 measures how much.
 5. **The adaptive model uses the outdoor temperature as the running mean** and applies only to spaces without mechanical cooling.
 6. **The comfort class is the PMV class.** The learned class did not meet the activation rule.
-7. **Current presence can be gap-filled.** On SolAce, "current" presence may be a gap-filled value (quality 1) but is labelled MEASURED_PRESENCE. Targets use measured values only. *(Since 2026-12-26, `current.measured` is false in that case, and `comfort/constraints` gives a filled empty step the limits of unknown occupancy, not the empty-zone limits. The zone score still leaves such steps out as empty.)*
+7. **Current presence can be gap-filled.** On SolAce, "current" presence may be a gap-filled value (quality 1) but is labelled MEASURED_PRESENCE. Targets use measured values only. *(Since 2026-12-26, `current.measured` is false in that case, and `comfort/constraints` gives a filled empty step the limits of unknown occupancy, not the empty-zone limits. The zone score counts every filled step as unknown occupancy: it is scored and reported in `unknown_occupancy_h`; only a measured empty step is left out.)*
+
+   Effect on SolAce's zone scores for the validation year (2021-07-01 to 2022-07-01 UTC), for information only. The scores rise although more hours are outside the limit, because the added hours are milder on average:
+
+   | Zone | | Score | Hours outside | Mean PMV | Hours scored | Unknown hours |
+   | --- | --- | --- | --- | --- | --- | --- |
+   | `z-solace-living` | before | 0.7116 | 1,328.75 | −0.841 | 1,615 | 0 |
+   | | after | 0.7225 | 1,377.75 | −0.808 | 1,755 | 173 |
+   | `z-solace-office` | before | 0.7402 | 267.5 | −0.740 | 355.25 | 0 |
+   | | after | 0.7611 | 361.5 | −0.683 | 524.5 | 173 |
+
+   The energy study and the test results do not use this function and are unchanged.
 8. **Single split and seed** for the served models. SolAce's main comparisons were repeated over four origins and three seeds (section 9); ROBOD is too short for that.
 9. **The comfort-class model is trained by CLI** (`occupancy.experiments comfort`). The job API's `TrainRequest` requires a `building_id`, which survey data lack.
 10. ~~Not done yet: service-account tokens for backend → S2 calls.~~ *(Built on 2026-12-26; see section 16.)*
@@ -1235,7 +1246,7 @@ Checked on 2026-12-26 against the original specification for Student 2.
 | **Research question:** how can occupancy information reduce HVAC energy within the comfort range? | **Answered in simulation:** mostly by letting empty rooms drift. At equal comfort no planned saving was shown, on validation or on test | sections 12 to 14 |
 | **Deliverable 1:** occupancy prediction model | Built, chosen and scored on test. Presence beats persistence in both buildings, counts do not. Not active | `ml.model` `050545f5…`, `701dc31e…` |
 | **Deliverable 2:** comfort prediction and calculation | Built, chosen and scored on test. Better than persistence in SolAce; in ROBOD only up to one hour. Not active | `33af2550…`, `bbaea95e…` |
-| **Deliverable 3:** zone-level comfort score | Yes | `GET /v1/comfort/zones/{zone_id}/score` |
+| **Deliverable 3:** zone-level comfort score | Yes; occupancy filled in over a gap counts as unknown | `GET /v1/comfort/zones/{zone_id}/score` |
 | **Deliverable 4:** occupancy and comfort API | Yes, and three routes through the backend | contract 1.4.0; backend contract 1.2.0; `OccupancyComfortFacadeTest`, `test_backend_routes.py` |
 | **Deliverable 5:** interface for Student 5 | Yes | [guide](../integration/S2_FOR_STUDENT_5.md), example client, service account `bm-agentic-ai` |
 
@@ -1243,6 +1254,5 @@ Checked on 2026-12-26 against the original specification for Student 2.
 
 - Nothing of this phase is deployed or activated ([runbook](../integration/S2_DEPLOYMENT.md)).
 - No strategy has run in a real building. ROBOD is small, and its simulated saving depends on an assumed fan.
-- The zone score treats a step filled in as empty as really empty and does not score it. In SolAce's data before the test period that is about 4% of all steps. A decision is needed.
 - An earlier start for slow equipment, based on the one-day forecast, was not studied.
 - The paper is a first draft ([S2_PAPER_DRAFT.md](S2_PAPER_DRAFT.md)); five references are still needed, and two were read only as abstracts.

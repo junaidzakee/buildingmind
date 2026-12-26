@@ -301,7 +301,8 @@ def comfort_constraints(zone_id: str, count: float | None, at: pd.Timestamp | No
 def zone_score(zone_id: str, start: pd.Timestamp, end: pd.Timestamp) -> dict[str, Any]:
     """ISO 7730 PMV at each 15-min step with an indoor temperature, except steps known to be
     unoccupied. Steps with unknown occupancy are scored (as for the constraints, unknown is
-    treated as occupied); a zone without occupancy data has every step scored.
+    treated as occupied); a zone without occupancy data has every step scored. Occupancy filled in
+    over a gap is a guess and counts as unknown, so only a measured empty step is left out.
     violation_zone_h counts the hours with |PMV| > 0.5; assessed_h is the hours scored and
     unknown_occupancy_h the part of them with unknown occupancy. With nothing to assess,
     assessed_h is 0 and mean_pmv null (comfort_score 1, no violation)."""
@@ -312,7 +313,8 @@ def zone_score(zone_id: str, start: pd.Timestamp, end: pd.Timestamp) -> dict[str
         raise ApiError("CAPABILITY_MISSING", f"Zone '{zone_id}' has no air temperature in the window",
                        missing=["zone_air_temperature"])
     f = f[f["zone_air_temperature"].notna()]
-    presence = features.occupied(f)[0]
+    presence, measured = features.occupied(f)
+    presence = presence.where(measured)
     f, presence = f[presence != 0], presence[presence != 0]   # NaN != 0: unknown is kept
     hours = STEP_MIN / 60
     if f.empty:
