@@ -86,10 +86,28 @@ Last updated: 2026-12-26
 - **S2 phase 4 — simulated energy study** (PR #49, merged into `main`; research code only: service, contract, endpoints and stored models unchanged). Research doc section 8 (design, fixed before any result) and section 12 (results). Test period not read.
   - Ten control strategies on the same simulated rooms, driven by real occupancy and weather: ROBOD 61 validation room-days, SolAce 288 validation days. **All savings are simulated.**
   - Control by current occupancy uses 22% (ROBOD) and 53% (SolAce) less electricity than a setpoint kept day and night, but not at equal comfort: 18 of 766 and 698 of 1,592 occupied hours fall outside PMV ±0.5. ROBOD's 22% is mostly the assumed fan (about 6% without its minimum flow).
-  - H5 (forecasting saves energy at equal comfort) is **not supported**; forecasts improve comfort at arrivals for 0.6 to 2.5% more electricity. H9 saves but is less comfortable. H10 is not supported (reversed for slow equipment on SolAce). H11: nothing on ROBOD, 3% on SolAce at practically equal comfort.
+  - H5 (forecasting saves energy at equal comfort) is **not supported**. ROBOD: the forecast uses 0.6% more, for more comfort. SolAce: no demonstrated saving; 2.2% more at the planned margin, 0.7% less (interval −0.3 to 1.8) at the same margin for both, with 44 fewer hours outside. Adding arrivals alone (S2_ARRIVALS) costs 0.6 and 2.5% and improves comfort. H9 saves but is less comfortable. H10 is not supported (reversed for slow equipment on SolAce). H11: nothing on ROBOD, 3% on SolAce at practically equal comfort.
   - A second, separately written room model confirms the ranking of the occupancy-based strategies, but not the size on ROBOD nor the place of the timetable.
   - Recreate: `./infrastructure/scripts/run-ml.sh occupancy occupancy.energy_study`.
   - Tests: occupancy-comfort 344 (263 before); all other suites unchanged.
+- **S2 phase 5 — finish** (pull request #51, not merged; service 0.5.0, S2 contract 1.4.0, backend contract 1.2.0, additions only). The test period was scored once on 2026-12-26. **The deployment with activation waits for the owner;** nothing is activated or deployed.
+  - Energy study, exploratory additions (research doc section 13), all simulated: against a timetable fitted to past use, control by current occupancy saves 12% (ROBOD) and 43% (SolAce), with less comfort. ROBOD's whole saving arises at night. A setback of 20 to 27 °C keeps every occupied hour of ROBOD inside the limit and still saves 16%.
+  - `current.measured` tells a measured presence from a gap-filled one.
+  - Service accounts for the backend, S5, the optimiser and the twin, with only the scopes they need; checked on a throw-away Keycloak (`tests/e2e/service-clients.sh`).
+  - Backend routes for users: `POST /api/v1/occupancy/predict`, `POST /api/v1/comfort/forecast`, `GET /api/v1/comfort/zones/{id}/score`.
+  - For Student 5: guide `docs/integration/S2_FOR_STUDENT_5.md` and a tested example client.
+  - **Test beside validation** (section 14; rules published before scoring; model / persistence, mean over the horizons):
+    - ROBOD presence, Brier score: 0.0499 / 0.0594 on test, 0.0486 / 0.0666 on validation. Better.
+    - ROBOD count, MAE: 0.654 / 0.610 on test, 0.804 / 0.897 on validation. **Not better on test.**
+    - ROBOD comfort, PMV error: 0.0733 / 0.0734 on test, 0.0547 / 0.0600 on validation. **Not better on test**; better up to one hour, worse at one day.
+    - SolAce presence, Brier score: 0.0733 / 0.1072 on test, 0.0488 / 0.0871 on validation. Better.
+    - SolAce comfort, PMV error: 0.1157 / 0.1240 on test, 0.0934 / 0.1097 on validation. Better.
+    - Energy study (simulated), SolAce, 260 days: current occupancy saves 47.5% against always on (validation 52.9%), with less comfort; the forecast adds no saving (+0.1%, not significant). ROBOD has 9 complete days, below the fixed minimum of 10: totals only, no test.
+  - Fixed: `comfort/constraints` gave the empty-zone limits for a step that was only filled in as empty over a gap; it now gives the limits of unknown occupancy.
+  - Fixed: the zone score left such steps out as empty; it now scores every filled step and counts it in `unknown_occupancy_h`. Only measured empty steps are left out. Effect on SolAce: research doc section 6.
+  - `occupancy.final_run` refuses a second run. Deployment runbook `docs/integration/S2_DEPLOYMENT.md`, every command rehearsed on a temporary stack.
+  - Paper draft `docs/research/S2_PAPER_DRAFT.md`; completion table in section 16. ROBOD and NEST SolAce are CC BY 4.0 (section 15).
+  - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 399 (344 before), anomaly-detection 69, digital-twin 2556 (3 skipped), backend 57 (28 before), contracts 0 failures; both images build.
 - **Build step 4c — S3 anomaly and waste detection** (PR #3, merged into `main` on 2026-12-09 as `8ecc31b`); method and all numbers in [`docs/research/S3_ANOMALY_DETECTION.md`](docs/research/S3_ANOMALY_DETECTION.md):
   - `ml-services/anomaly-detection`: five detectors (statistical threshold, Isolation Forest, One-Class SVM, PyTorch autoencoder and LSTM autoencoder), each with context-aware or energy-only features; context baseline (expected load from weather, time, occupancy or schedule; HVAC state deliberately excluded); waste, HVAC and sensor rules (empty-room load, simultaneous heating and cooling, setpoint unmet with a saturated valve, season mismatch, implausible and frozen readings); events with type, severity, waste estimate and explanation; storage without duplicates, outbox event, status workflow; all contract endpoints, train/evaluate/detect jobs, Docker image (CPU PyTorch) and compose services; optional S1 expected consumption with stated fallback. S1 and S2 unchanged.
   - Labelled (LBNL fan-coil unit, simulated; fitted on fault-free weeks, selected on validation weeks, test weeks scored once): context-aware autoencoder selected, test mean per-run AUC 0.70 at 1.3% false alarms. An ablation shows the gain over energy-only features (+0.04 to +0.18 AUC) comes from the HVAC-state channels, not from weather/schedule context (HVAC state alone: 0.69–0.73). Valve, control and damper faults are detected; coil fouling and filter faults are not (AUC ≈ 0.5).
@@ -189,7 +207,7 @@ Read-only review using training and validation data only. No model, result, migr
 - PMV relies on defaults for met, clothing and air speed where data lack them, and these decide whether ROBOD looks too warm (76% of occupied steps at 0.1 m/s, 32% at 0.3 m/s); adaptive model uses outdoor temperature as running mean.
 - The comfort forecast knows no future weather and says nothing about setpoint changes (S4's task). SolAce has no humidity sensor, so 50% is assumed. ROBOD evidence is weak (23 validation days).
 - Comfort-forecast models are trained by CLI only, and a model that uses predicted occupancy cannot be scored through `/v1/evaluate`. Neither chosen model does.
-- SolAce "current" presence can be a gap-filled value; comfort-class model is trained by CLI only (TrainRequest requires a building).
+- SolAce "current" presence can be a gap-filled value (marked by `current.measured` since phase 5); comfort-class model is trained by CLI only (TrainRequest requires a building).
 
 ### S1 limitations still open
 
@@ -395,7 +413,7 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
 
 ## Open items
 
-- Backend gaps to close in later steps: `Idempotency-Key` is accepted but not yet enforced; the SSE event stream, outbox relay and module facades (forecasts, anomalies, twin, agent, experiments) come with their modules; the backend does not yet call ingestion's `/v1/mappings:validate` for deep (file-level) validation — it validates against the schema and the worker re-validates before ingesting.
+- Backend gaps to close in later steps: `Idempotency-Key` is accepted but not yet enforced; the SSE event stream, outbox relay and module facades (anomalies, twin, agent, experiments; forecasts, occupancy and comfort exist) come with their modules; the backend does not yet call ingestion's `/v1/mappings:validate` for deep (file-level) validation — it validates against the schema and the worker re-validates before ingesting.
 
 - Carbon: Electricity Maps free CSVs were discontinued (Mar 2026); using the UNIGE typical-year hourly Swiss CO2 file in `data/raw/carbon/` instead. Optional: apply for Electricity Maps academic access for dated hourly series.
 - Confirm licences for NEST raw data and ROBOD.

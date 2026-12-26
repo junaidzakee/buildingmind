@@ -128,10 +128,10 @@ AIR_T, OPERATIVE_T, MASS_T, STORE, HEAT_IN, COOL_OUT, ELECTRIC, DELIVERED = rang
 
 
 @njit(cache=True)
-def setpoints(state, low, high, margin):
-    """Heating and cooling setpoint. The setback band is constraints.py's band for an empty zone."""
+def setpoints(state, low, high, margin, setback_low=16.0, setback_high=30.0):
+    """Heating and cooling setpoint. The planned setback band is constraints.py's band for an empty zone."""
     if state == SETBACK:
-        return 16.0, 30.0
+        return setback_low, setback_high
     if state == EASE:
         margin = 0.0
     if high - low < 2 * margin:
@@ -140,7 +140,7 @@ def setpoints(state, low, high, margin):
 
 
 @njit(cache=True)
-def simulate(p, outdoor, solar, internal, h_air, state, low, high, margin, start_c, substeps):
+def simulate(p, outdoor, solar, internal, h_air, state, low, high, margin, start_c, substeps, setback_low, setback_high):
     """The trace of one room under one series of control states. low and high: ends of the allowed range as
     known when each step's decision is made. Temperatures are means over the step, MASS_T and STORE its end;
     HEAT_IN, COOL_OUT (supplied by the plant), ELECTRIC and DELIVERED (into the room, signed) are mean W/m2."""
@@ -155,7 +155,7 @@ def simulate(p, outdoor, solar, internal, h_air, state, low, high, margin, start
     design = max(p.cool_max, p.heat_max)
     for i in range(n):
         to = outdoor[i]
-        heat_at, cool_at = setpoints(state[i], low[i], high[i], margin)
+        heat_at, cool_at = setpoints(state[i], low[i], high[i], margin, setback_low, setback_high)
         band = min(1.0, max((cool_at - heat_at) / 2, 0.25))
         rest = 0.5 * internal[i] + solar[i]
         a11 = ca + p.h_is + h_air[i] - p.h_is ** 2 / s
@@ -196,11 +196,12 @@ def simulate(p, outdoor, solar, internal, h_air, state, low, high, margin, start
     return out
 
 
-def run(p: Parameters, d: Drivers, state, low, high, margin: float = 0.5, start_c: float = 25.0, substeps: int = SUBSTEPS) -> np.ndarray:
+def run(p: Parameters, d: Drivers, state, low, high, margin: float = 0.5, start_c: float = 25.0, substeps: int = SUBSTEPS,
+        setback: tuple[float, float] = (16.0, 30.0)) -> np.ndarray:
     n = len(d.outdoor)
     return simulate(p, d.outdoor, d.solar, d.internal, d.h_air, np.broadcast_to(np.asarray(state, dtype=np.int8), n).copy(),
                     np.broadcast_to(np.asarray(low, dtype=float), n).copy(), np.broadcast_to(np.asarray(high, dtype=float), n).copy(),
-                    float(margin), float(start_c), substeps)
+                    float(margin), float(start_c), substeps, float(setback[0]), float(setback[1]))
 
 
 def insulated(room: Room, factor: float) -> Room:

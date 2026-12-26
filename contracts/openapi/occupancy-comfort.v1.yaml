@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S2 Occupancy and Comfort
-  version: 1.3.0
+  version: 1.4.0
   description: |
     Zone occupancy prediction, PMV/PPD comfort evaluation, comfort scores and
     occupancy-dependent comfort constraints. Consumers: backend, agentic-ai
@@ -62,8 +62,8 @@ paths:
               robod:
                 value:
                   building_id: b-robod
-                  zone_ids: [z-room1, z-room4]
-                  issue_time: '2021-10-05T09:00:00Z'
+                  zone_ids: [z-robod-room1]
+                  issue_time: '2021-09-29T04:00:00Z'
                   horizons_min: [15, 30, 60]
       responses:
         '200':
@@ -73,16 +73,18 @@ paths:
               schema: { $ref: '#/components/schemas/OccupancyResponse' }
               examples:
                 robod:
+                  summary: A real answer for a ROBOD classroom in its validation period
                   value:
-                    data_through: '2021-10-05T09:15:00Z'
+                    data_through: '2021-09-29T04:15:00Z'
                     predictions:
-                      - zone_id: z-room1
-                        current: { count: 35, presence: true, source: MEASURED_COUNT }
+                      - zone_id: z-robod-room1
+                        current: { count: 19.0, presence: true, source: MEASURED_COUNT, measured: true }
                         forecast:
-                          - { horizon_min: 30, lead_time_min: 15, target_time: '2021-10-05T09:30:00Z', count: 12, count_lower: 6, count_upper: 19, count_method: MODEL, presence_prob: 0.93 }
-                        assumptions:
-                          - { field: occupancy_yesterday, value: null, unit: null, reason: 'no value one day before the target time; affects horizons 30 min; filled with the training median' }
-                    provenance: { module: occupancy-comfort, model_version: rf-2026.12.1, contract_version: 1.3.0 }
+                          - { horizon_min: 15, lead_time_min: 0, target_time: '2021-09-29T04:15:00Z', presence_prob: 0.9942, count: 19.0, count_lower: 18.0, count_upper: 20.0, count_method: MODEL }
+                          - { horizon_min: 30, lead_time_min: 15, target_time: '2021-09-29T04:30:00Z', presence_prob: 0.9818, count: 19.0, count_lower: 17.0, count_upper: 21.0, count_method: MODEL }
+                          - { horizon_min: 60, lead_time_min: 45, target_time: '2021-09-29T05:00:00Z', presence_prob: 0.9665, count: 14.87, count_lower: 12.19, count_upper: 17.43, count_method: MODEL }
+                        assumptions: []
+                    provenance: { module: occupancy-comfort, contract_version: 1.4.0, model_id: 050545f5-e809-4131-84c7-71967d8de879, model_version: random_forest-20261225154201-53fb09ad, dataset_id: robod }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
         '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
         '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
@@ -127,7 +129,7 @@ paths:
                     forecasts:
                       - zone_id: "z-robod-room1"
                         current:
-                          occupancy: {"count": 19.0, "presence": true, "source": "MEASURED_COUNT"}
+                          occupancy: {"count": 19.0, "presence": true, "source": "MEASURED_COUNT", "measured": true}
                           air_temperature_degc: 25.37
                           relative_humidity_pct: 77.82
                           outdoor_temperature_degc: 30.43
@@ -136,9 +138,9 @@ paths:
                             lead_time_min: 45
                             target_time: "2021-09-29T05:00:00Z"
                             presence_prob: 0.9665
-                            count: 12.49
-                            count_lower: 9.3
-                            count_upper: 14.76
+                            count: 14.87
+                            count_lower: 12.19
+                            count_upper: 17.43
                             count_method: "MODEL"
                             forecast_method: "MODEL"
                             air_temperature_degc: 25.55
@@ -161,7 +163,7 @@ paths:
                               hard_t_min_degc: 18.0
                               hard_t_max_degc: 28.0
                               strictness: "OCCUPIED_LOW"
-                              basis: "occupancy_count=12.49 < 20 (predicted for 2021-09-29T05:00:00Z)"
+                              basis: "occupancy_count=14.87 < 20 (predicted for 2021-09-29T05:00:00Z)"
                             allowed_range:
                               t_min_degc: 24.15
                               t_max_degc: 26.86
@@ -169,7 +171,7 @@ paths:
                               room_to_raise_k: 1.31
                               room_to_lower_k: 1.4
                               reason: "lower end from the comfort limit, upper end from the comfort limit"
-                            expected_dissatisfied: 0.62
+                            expected_dissatisfied: 0.74
                             expected_dissatisfied_reason: null
                             assumptions:
                               - {"field": "mean_radiant_temperature", "value": 25.55, "unit": "degC", "reason": "set equal to air temperature"}
@@ -183,13 +185,13 @@ paths:
                           - {"field": "comfort_forecast.supply_air_temperature_1", "value": null, "unit": null, "reason": "no value for part of this input; affects horizons 60 min; filled with the training median"}
                     occupancy_provenance:
                       module: "occupancy-comfort"
-                      contract_version: "1.3.0"
-                      model_id: "3d777237-297f-4dd8-87f4-9d62241c67fb"
-                      model_version: "random_forest-20261206183116"
+                      contract_version: "1.4.0"
+                      model_id: "050545f5-e809-4131-84c7-71967d8de879"
+                      model_version: "random_forest-20261225154201-53fb09ad"
                       dataset_id: "robod"
                     comfort_provenance:
                       module: "occupancy-comfort"
-                      contract_version: "1.3.0"
+                      contract_version: "1.4.0"
                       model_id: "33af2550-5236-4b39-bf2d-cde61f86d499"
                       model_version: "random_forest-20261225192002-79ffb7c2"
                       dataset_id: "robod"
@@ -253,7 +255,7 @@ paths:
                           - { field: air_velocity, value: 0.1, unit: m/s, reason: not provided; dataset nest-solace-prepared has no air_velocity }
                           - { field: metabolic_rate, value: 1.2, unit: met, reason: not provided; seated office work assumed }
                           - { field: clothing, value: 0.46, unit: clo, reason: not provided; Schiavon and Lee (2013) model from outdoor temperature }
-                    provenance: { module: occupancy-comfort, contract_version: 1.3.0 }
+                    provenance: { module: occupancy-comfort, contract_version: 1.4.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
 
   /v1/comfort/constraints:
@@ -266,6 +268,9 @@ paths:
         Without occupancy_count, the measured value at the requested time is used, else the last
         forecast for it. A forecast zone counts as occupied if either its presence probability is at
         least 0.5 or its count is above 0; basis says so when the two disagree.
+        Only a measured empty step relaxes the limits: a step filled in over a gap as empty gets the
+        limits of unknown occupancy (OCCUPIED_HIGH). A step filled in as occupied keeps the limits of
+        that value. basis names the filled step.
       security: [ { serviceAuth: [comfort:evaluate] } ]
       parameters:
         - name: zone_id
@@ -325,7 +330,9 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ZoneComfortScore' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
         '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
 
 components:
   schemas:
@@ -352,7 +359,15 @@ components:
       properties:
         count: { type: [number, 'null'], minimum: 0 }
         presence: { type: [boolean, 'null'] }
-        source: { $ref: 'common.v1.yaml#/components/schemas/OccupancySource' }
+        source:
+          $ref: 'common.v1.yaml#/components/schemas/OccupancySource'
+          description: Which series the value comes from. It does not say that this step was measured; see measured.
+        measured:
+          type: boolean
+          description: >
+            True when this step was really measured. False when ingestion filled it in over a gap in the
+            data: count and presence are then a guess, and must not be used as proof that a zone is empty.
+            Since 1.4.0. A consumer that does not know the field reads the answer as before.
 
     OccupancyForecastPoint:
       type: object
@@ -627,9 +642,11 @@ components:
           type: number
           minimum: 0
           description: >
-            Hours scored: steps with an indoor temperature that are not known to be unoccupied.
+            Hours scored: steps with an indoor temperature that were not measured as unoccupied.
             0 means nothing was assessed (comfort_score 1 and mean_pmv null are then not a result).
         unknown_occupancy_h:
           type: number
           minimum: 0
-          description: Part of assessed_h with unknown occupancy (scored as occupied).
+          description: >
+            Part of assessed_h with unknown occupancy (scored as occupied). Occupancy filled in over a
+            gap, as empty or as occupied, counts as unknown; only a measured empty step is not scored.

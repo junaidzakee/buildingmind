@@ -8,7 +8,8 @@ hard limit the action guard enforces. Bands (degC):
 | OCCUPIED_LOW  | 0 < count < 20 or presence | -0.5..0.5  | 19..27    | 18..28    |
 | UNOCCUPIED    | count 0 / no presence      | -1.0..1.0  | 16..30    | 16..30    |
 
-Unknown occupancy gets the strictest band. The unoccupied PMV band is nominal: nobody is
+Unknown occupancy gets the strictest band, and so does an empty step that was not measured but
+filled in over a gap (for_filled). The unoccupied PMV band is nominal: nobody is
 there to feel it, and the setback band protects the building and the recovery time.
 
 A measured count decides alone. A forecast has two separate predictions, a presence probability
@@ -63,6 +64,15 @@ def for_prediction(zone_id: str, count: float | None, presence_prob: float | Non
 
 def constraints(zone_id: str, count: float | None, presence: bool | None, source: str | None = None) -> dict[str, Any]:
     return _limits(zone_id, *strictness(count, presence), source)
+
+
+def for_filled(zone_id: str, count: float | None, presence: bool, source: str) -> dict[str, Any]:
+    """Occupancy filled in over a gap is a guess: "occupied" keeps its limits, "empty" counts as unknown."""
+    level, basis = strictness(count, presence)
+    if level == "UNOCCUPIED":
+        level, unknown = strictness(None, None)
+        basis = f"{unknown}: {basis} is a guess"
+    return _limits(zone_id, level, basis, source)
 
 
 def _limits(zone_id: str, level: str, basis: str, source: str | None) -> dict[str, Any]:

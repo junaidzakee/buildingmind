@@ -7,7 +7,7 @@ dataset:
   name: NEST SolAce (prepared, 15 min)
   source: data/raw/SOLACE_ROBOD_SmartBuilding_Common_ThermalComfort_15min_plus_HVAC_targets.csv
   derived_from: https://doi.org/10.1038/s41597-024-03292-2
-  licence: TO_CONFIRM
+  licence: CC-BY-4.0
   timezone: Europe/Zurich
 adapter:
   type: wide_csv

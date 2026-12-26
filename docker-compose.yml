@@ -83,6 +83,7 @@ services:
       BM_TOKEN_URI: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/token
       BM_BACKEND_CLIENT_SECRET: ${BM_BACKEND_CLIENT_SECRET:-}
       BM_FORECASTING_URL: http://forecasting:8101
+      BM_OCCUPANCY_URL: http://occupancy-comfort:8102
     volumes:
       - uploads:/var/lib/buildingmind/uploads
     ports:

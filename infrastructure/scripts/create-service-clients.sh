@@ -20,7 +20,16 @@ cd "$(dirname "$0")/../.."
 SCOPES="forecast:read occupancy:read comfort:evaluate anomaly:read anomaly:write twin:read twin:simulate optimize:run ml:train ingest:run agent:run agent:recommend jobs:read"
 
 # client id | .env variable with its secret | allowed scopes (comma-separated)
-CLIENTS="bm-backend|BM_BACKEND_CLIENT_SECRET|forecast:read bm-anomaly-detection|BM_ANOMALY_CLIENT_SECRET|forecast:read"
+# Who may call what: docs/architecture/ARCHITECTURE.md section 1. The last three services are not built
+# yet and can only call S2; the step that builds one adds the scopes of its other calls. No client may
+# ask for ml:train: activating a model stays a deliberate manual step.
+CLIENTS="
+bm-backend|BM_BACKEND_CLIENT_SECRET|forecast:read,occupancy:read,comfort:evaluate
+bm-anomaly-detection|BM_ANOMALY_CLIENT_SECRET|forecast:read
+bm-agentic-ai|BM_AGENTIC_CLIENT_SECRET|occupancy:read,comfort:evaluate
+bm-optimization|BM_OPTIMIZATION_CLIENT_SECRET|comfort:evaluate
+bm-digital-twin|BM_TWIN_CLIENT_SECRET|comfort:evaluate
+"
 
 rand() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; }
 

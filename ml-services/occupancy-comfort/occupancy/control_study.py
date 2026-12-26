@@ -6,7 +6,7 @@ plus what a controller may know. Every strategy gets the same scenes. Decision k
 starts, so it may use the step labelled k - 1 and forecasts issued on it, and nothing later. Only the
 strategies named PERFECT read the future (Scene.present from k on).
 
-The test period is never loaded.
+The test period is not loaded, unless load() is told to for the one confirmation run (final_run.py).
 """
 
 from __future__ import annotations
@@ -47,6 +47,11 @@ class Strategy(NamedTuple):
     threshold: float = THRESHOLD
 
 
+# Exploratory additions of Phase 5 (research doc, section 13): not part of the planned study.
+TRAINED = ("TIMETABLE_7_22", "TIMETABLE_TRAINED", "TIMETABLE_TYPICAL")
+EARLY_START = 30              # minutes before the first occupied step seen in training
+TYPICAL = (0.05, 0.95)        # of the occupied weekday steps
+SETBACK_BAND = (16.0, 30.0)   # the planned setback, constraints.py's band for an empty zone
 PLAIN = ("ALWAYS_ON", "TIMETABLE", "RULE_5", "CURRENT", "CURRENT_HOLD")
 FORECASTING = ("PERSISTENCE_FORECAST", "S2_ARRIVALS", "S2_FULL", "PERFECT_ARRIVALS", "PERFECT_FULL")
 
@@ -72,6 +77,7 @@ class Scene:
     moisture: np.ndarray       # kg/kg
     forecast: dict[int, np.ndarray]   # horizon -> probability known when step k starts, for step k - 1 + horizon
     ranges: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)   # allowed(), kept per comfort case
+    hours: dict[str, tuple[int, int]] = field(default_factory=dict)   # timetables learned in training, minutes of the local day
 
     @property
     def days(self) -> np.ndarray:
@@ -106,12 +112,13 @@ def _signal(conn, building_id: str, point_type: str, index: pd.DatetimeIndex) ->
     return d.pivot(index="ts", columns="zone", values="value").reindex(index)
 
 
-def forecasts(data: cf.Loaded) -> dict[int, pd.Series]:
-    """Out-of-sample presence forecasts with the READY model's configuration, indexed by (zone, issue)."""
+def forecasts(data: cf.Loaded, until: str = "validation") -> dict[int, pd.Series]:
+    """Out-of-sample presence forecasts with the READY model's configuration, indexed by (zone, issue). Steps
+    after the training period are always predicted by models fitted on training data only."""
     building = data.info.building_id
     with db.connect() as conn:
         spec, inputs = cf.occupancy_inputs(conn, OCCUPANCY_MODELS[building], building)
-    train, end = window(data.info.split, "train"), window(data.info.split, "validation")[1]
+    train, end = window(data.info.split, "train"), window(data.info.split, until)[1]
     cuts = cf.forward_cuts(data.info) or [train[1]]
     return {h: cf.forward_presence(data.frames, data.info, data.holidays, spec, inputs, cuts, end, h) for h in HORIZONS}
 
@@ -124,12 +131,28 @@ class Building:
     room: rm.Room
     limits: dict[str, tuple[float, float]]
     forecast: dict[int, pd.Series]
+    hours: dict[str, dict[str, tuple[int, int]]] = field(default_factory=dict)
 
 
-def load(building_id: str, forecast: dict[int, pd.Series] | None = None, area_m2: float | None = None) -> Building:
-    data = cf.load(building_id)
+def trained_hours(z: pd.DataFrame, timezone: str, train_end: pd.Timestamp) -> dict[str, tuple[int, int]]:
+    """Working hours of one zone from its measured training weekdays only: from 30 minutes before the first
+    (or 5th percentile) to the end of the last (95th) occupied step. Minutes of the local day, never across
+    midnight. A zone used around the clock, or never seen in use, gets the whole day: with no pattern to
+    trust, a timetable cannot switch off without leaving people uncomfortable."""
+    t = z[(z.index < train_end) & z["measured"] & (z["presence"] > 0)]
+    local = t.index.tz_convert(timezone)
+    local = local[local.day_of_week < 5]
+    if not len(local):
+        return {name: (0, 1440) for name in TRAINED[1:]}
+    minute = np.asarray(local.hour * 60 + local.minute)
+    return {name: (max(0, int(np.quantile(minute, a, method="lower")) - EARLY_START), int(np.quantile(minute, b, method="higher")) + STEP_MIN)
+            for name, (a, b) in zip(TRAINED[1:], ((0, 1), TYPICAL))}
+
+
+def load(building_id: str, forecast: dict[int, pd.Series] | None = None, area_m2: float | None = None, until: str = "validation") -> Building:
+    data = cf.load(building_id, until)
     start, train_end = window(data.info.split, "train")
-    end = window(data.info.split, "validation")[1]
+    end = window(data.info.split, until)[1]
     index = pd.date_range(start, end, freq=f"{STEP_MIN}min", inclusive="left")
     with db.connect() as conn:
         sun = _signal(conn, building_id, "solar_irradiance", index)[""]
@@ -153,7 +176,8 @@ def load(building_id: str, forecast: dict[int, pd.Series] | None = None, area_m2
         zones[zone] = z
         t = z[(index < train_end) & z[["presence", "outdoor", "sun", "electric"]].notna().all(axis=1)]
         limits[zone] = rm.size(room, rm.drivers(room, t["outdoor"], t["sun"], t["people"], t["electric"]))
-    return Building(data, zones, room, limits, forecasts(data) if forecast is None else forecast)
+    return Building(data, zones, room, limits, forecasts(data, until) if forecast is None else forecast,
+                    {zone: trained_hours(z, data.info.timezone, train_end) for zone, z in zones.items()})
 
 
 def _usable(z: pd.DataFrame, local: pd.DatetimeIndex, robod: bool) -> pd.Series:
@@ -196,7 +220,7 @@ def _scene(b: Building, zone: str, z: pd.DataFrame, scored: np.ndarray) -> Scene
         forecast[h] = np.where(np.isnan(p), known, p)      # no forecast: the last completed step
     return Scene(b.data.info.building_id, zone, b.room, z.index, z.index.tz_convert(b.data.info.timezone), scored, present, z["people"].to_numpy(dtype=float),
                  z["count"].to_numpy(dtype=float), rm.drivers(b.room, z["outdoor"], z["sun"], z["people"], z["electric"]), b.limits[zone],
-                 moisture_content(z["indoor"], z["rh"]), forecast)
+                 moisture_content(z["indoor"], z["rh"]), forecast, hours=b.hours.get(zone, {}))
 
 
 # ---------------------------------------------------------------------------- comfort
@@ -256,6 +280,10 @@ def wanted(s: Scene, strategy: Strategy) -> np.ndarray:
         return np.full(n, rm.COMFORT, np.int8)
     if name == "TIMETABLE":
         on = (s.local.hour >= 8) & (s.local.hour < 18) & (s.local.day_of_week < 5)
+    elif name in TRAINED:
+        start, end = (7 * 60, 22 * 60) if name == "TIMETABLE_7_22" else s.hours[name]
+        minute = s.local.hour * 60 + s.local.minute
+        on = (minute >= start) & (minute < end) & (s.local.day_of_week < 5)
     elif name == "RULE_5":
         on = last(s.count) >= RULE_COUNT
     elif name == "CURRENT":
@@ -341,18 +369,20 @@ class Prepared:
         self.day, self.dates = pd.factorize(s.days)
         self.people = np.where(np.isnan(s.count), 1.0, s.people)
 
-    def run(self, strategy: Strategy, mass: str, equipment: str, margin: float = MARGIN, limits: tuple[float, float] | None = None) -> pd.DataFrame:
-        return self.score(*self.trace(strategy, mass, equipment, margin, limits))
+    def run(self, strategy: Strategy, mass: str, equipment: str, margin: float = MARGIN, limits: tuple[float, float] | None = None,
+            setback: tuple[float, float] = SETBACK_BAND) -> pd.DataFrame:
+        return self.score(*self.trace(strategy, mass, equipment, margin, limits, setback))
 
     def trace(self, strategy: Strategy, mass: str, equipment: str, margin: float = MARGIN,
-              limits: tuple[float, float] | None = None) -> tuple[np.ndarray, np.ndarray]:
+              limits: tuple[float, float] | None = None, setback: tuple[float, float] = SETBACK_BAND) -> tuple[np.ndarray, np.ndarray]:
         s = self.scene
         state = decide(s, strategy)
         p = rm.parameters(s.room, mass, equipment, *(limits or s.limits))
-        return rm.run(p, s.drivers, state, self.low, self.high, margin), state
+        return rm.run(p, s.drivers, state, self.low, self.high, margin, setback=setback), state
 
-    def score(self, trace: np.ndarray, state: np.ndarray) -> pd.DataFrame:
+    def score(self, trace: np.ndarray, state: np.ndarray, part: np.ndarray | None = None) -> pd.DataFrame:
+        """part: only these steps count, for example the night. Every scored day keeps its row."""
         s = self.scene
-        rows = score(trace, state, s.scored, s.present, self.people, self.table, self.day, len(self.dates), s.room.area_m2)
+        rows = score(trace, state, s.scored if part is None else s.scored & part, s.present, self.people, self.table, self.day, len(self.dates), s.room.area_m2)
         d = pd.DataFrame(rows, columns=list(METRICS), index=pd.Index(self.dates, name="day"))
         return d[np.bincount(self.day, weights=s.scored) > 0]

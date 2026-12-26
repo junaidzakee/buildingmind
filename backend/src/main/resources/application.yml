@@ -36,6 +36,12 @@ spring:
             client-secret: ${BM_BACKEND_CLIENT_SECRET:}
             authorization-grant-type: client_credentials
             scope: forecast:read
+          occupancy-comfort:
+            provider: keycloak
+            client-id: ${BM_SERVICE_CLIENT_ID:bm-backend}
+            client-secret: ${BM_BACKEND_CLIENT_SECRET:}
+            authorization-grant-type: client_credentials
+            scope: occupancy:read,comfort:evaluate
         provider:
           keycloak:
             token-uri: ${BM_TOKEN_URI:http://localhost:8081/realms/buildingmind/protocol/openid-connect/token}
@@ -81,6 +87,12 @@ bm:
       connect-timeout: 2s
       # Deep models predict in a helper process; a cold start can take tens of seconds.
       read-timeout: ${BM_FORECASTING_READ_TIMEOUT:120s}
+    occupancy-comfort:
+      url: ${BM_OCCUPANCY_URL:http://localhost:8102}
+      connect-timeout: 2s
+      # S2's slowest answer, a comfort forecast for 5 zones and 4 horizons with cold models, took 0.9 s on
+      # the development laptop; 30 s leaves room for a busy machine or a network model's cold start.
+      read-timeout: ${BM_OCCUPANCY_READ_TIMEOUT:30s}
 
 logging:
   pattern:

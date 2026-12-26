@@ -206,7 +206,8 @@ backend/src/main/java/ai/buildingmind/
   dataset/          dataset registry, uploads, mappings, capability manifests, ingestion jobs
   telemetry/        observation queries, aggregation, downsampling for charts
   forecasting/      facade over S1: request, cache, persist forecasts shown in UI
-  occupancy/        facade over S2
+  occupancy/        facade over S2: occupancy, comfort forecast, zone score
+  remote/           shared HTTP client for the Python services: service token, timeouts, error mapping
   anomaly/          facade over S3; consumes anomaly events; alert lifecycle (ack, resolve)
   twin/             facade over S4: scenarios requested from the UI
   optimization/     facade over the optimisation service

@@ -96,12 +96,12 @@ def _occupancy(req: dict[str, Any], signals: list[Signal] | None = None) -> tupl
     for zone in zone_ids:
         f = frames[zone]
         count = f.at[issue, "occupancy_count"] if has_count and "occupancy_count" in f else np.nan
-        presence = features.occupied(f)[0].at[issue]  # the same definition the model was trained on
+        presence, measured = (s.at[issue] for s in features.occupied(f))  # the same definition the model was trained on
         if np.isnan(presence):
             continue
         out[zone] = {"zone_id": zone, "forecast": [], "current": {
             "count": None if np.isnan(count) else float(count), "presence": bool(presence > 0),
-            "source": "MEASURED_COUNT" if not np.isnan(count) else "MEASURED_PRESENCE"}}
+            "source": "MEASURED_COUNT" if not np.isnan(count) else "MEASURED_PRESENCE", "measured": bool(measured)}}
     absent = [z for z in zone_ids if z not in out]
     if absent:
         raise ApiError("VALIDATION_FAILED", f"no measured occupancy at issue_time {_iso(issue)} for zones {absent}",
@@ -283,10 +283,12 @@ def comfort_constraints(zone_id: str, count: float | None, at: pd.Timestamp | No
         t = at.floor(f"{STEP_MIN}min")
         f = load_zones(conn, zone["building_id"], [zone_id], t, t + pd.Timedelta(minutes=STEP_MIN))[zone_id]
         c = f["occupancy_count"].iloc[0] if "occupancy_count" in f else np.nan
-        p = features.occupied(f)[0].iloc[0]
+        p, measured = (s.iloc[0] for s in features.occupied(f))
         if not np.isnan(p):
-            return constraints.constraints(zone_id, None if np.isnan(c) else float(c), bool(p > 0),
-                                           f"measured at {_iso(t)}")
+            count_now = None if np.isnan(c) else float(c)
+            if measured:
+                return constraints.constraints(zone_id, count_now, bool(p > 0), f"measured at {_iso(t)}")
+            return constraints.for_filled(zone_id, count_now, bool(p > 0), f"filled in over a gap at {_iso(t)}")
         # the forecast issued last before the target time (issued_at is the forecast's issue time)
         pred = conn.execute("""SELECT count, presence_prob FROM occ.prediction WHERE zone_id = %s AND target_ts = %s
                                  AND issued_at <= %s ORDER BY issued_at DESC, target_ts LIMIT 1""",
@@ -299,7 +301,8 @@ def comfort_constraints(zone_id: str, count: float | None, at: pd.Timestamp | No
 def zone_score(zone_id: str, start: pd.Timestamp, end: pd.Timestamp) -> dict[str, Any]:
     """ISO 7730 PMV at each 15-min step with an indoor temperature, except steps known to be
     unoccupied. Steps with unknown occupancy are scored (as for the constraints, unknown is
-    treated as occupied); a zone without occupancy data has every step scored.
+    treated as occupied); a zone without occupancy data has every step scored. Occupancy filled in
+    over a gap is a guess and counts as unknown, so only a measured empty step is left out.
     violation_zone_h counts the hours with |PMV| > 0.5; assessed_h is the hours scored and
     unknown_occupancy_h the part of them with unknown occupancy. With nothing to assess,
     assessed_h is 0 and mean_pmv null (comfort_score 1, no violation)."""
@@ -310,7 +313,8 @@ def zone_score(zone_id: str, start: pd.Timestamp, end: pd.Timestamp) -> dict[str
         raise ApiError("CAPABILITY_MISSING", f"Zone '{zone_id}' has no air temperature in the window",
                        missing=["zone_air_temperature"])
     f = f[f["zone_air_temperature"].notna()]
-    presence = features.occupied(f)[0]
+    presence, measured = features.occupied(f)
+    presence = presence.where(measured)
     f, presence = f[presence != 0], presence[presence != 0]   # NaN != 0: unknown is kept
     hours = STEP_MIN / 60
     if f.empty:

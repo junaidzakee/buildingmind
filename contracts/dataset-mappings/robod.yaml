@@ -14,7 +14,7 @@ dataset:
   id: robod
   name: ROBOD, Room-level Occupancy and Building Operation Dataset
   source: https://doi.org/10.6084/m9.figshare.19234530.v7
-  licence: TO_CONFIRM
+  licence: CC-BY-4.0
   version: figshare v7
   timezone: Asia/Singapore
 adapter:
