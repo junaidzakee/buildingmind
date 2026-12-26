@@ -52,7 +52,7 @@ GET /v1/comfort/zones/z-robod-room1/score?start=2021-09-29T00:00:00Z&end=2021-09
 | 503, 5xx, timeout, no token | S2 or Keycloak is down | UNKNOWN, try again next cycle |
 | 401, 403 | Your token or its scope | Get a new token; then check the Keycloak client |
 
-**UNKNOWN is not "empty".** Treat the zone as occupied and do not set it back. The same holds for `current.measured = false` (the value was filled in over a gap) and for old data. `comfort/constraints` without `time` and count gives the strictest band.
+**UNKNOWN is not "empty".** Treat the zone as occupied and do not set it back. The same holds for `current.measured = false` (the value was filled in over a gap) and for old data. `comfort/constraints` without `time` and count gives the strictest band. With `time` it gives the same band when an empty step was only filled in over a gap; `basis` then says "occupancy unknown … filled in over a gap". Only a measured empty step gets 16 to 30 °C.
 
 ## Who enforces the limits
 

@@ -285,8 +285,10 @@ def comfort_constraints(zone_id: str, count: float | None, at: pd.Timestamp | No
         c = f["occupancy_count"].iloc[0] if "occupancy_count" in f else np.nan
         p, measured = (s.iloc[0] for s in features.occupied(f))
         if not np.isnan(p):
-            return constraints.constraints(zone_id, None if np.isnan(c) else float(c), bool(p > 0),
-                                           f"{'measured' if measured else 'filled in over a gap'} at {_iso(t)}")
+            count_now = None if np.isnan(c) else float(c)
+            if measured:
+                return constraints.constraints(zone_id, count_now, bool(p > 0), f"measured at {_iso(t)}")
+            return constraints.for_filled(zone_id, count_now, bool(p > 0), f"filled in over a gap at {_iso(t)}")
         # the forecast issued last before the target time (issued_at is the forecast's issue time)
         pred = conn.execute("""SELECT count, presence_prob FROM occ.prediction WHERE zone_id = %s AND target_ts = %s
                                  AND issued_at <= %s ORDER BY issued_at DESC, target_ts LIMIT 1""",

@@ -340,6 +340,8 @@ Occupancy-dependent limits used by the agent's comfort check and the optimiser (
 }
 ```
 
+Only a **measured** empty step gets the wide `UNOCCUPIED` limits. An empty step that was filled in over a gap is a guess: it gets the limits of unknown occupancy (`OCCUPIED_HIGH`), and `basis` gives the reason. A step filled in as occupied keeps the limits of that value.
+
 ### `GET /v1/comfort/zones/{zone_id}/score?window=…`
 
 Zone-level comfort score over a window: `{ "comfort_score": 0.91, "violation_zone_h": 0.75, "mean_pmv": 0.12 }`.

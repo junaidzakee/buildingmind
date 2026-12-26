@@ -268,6 +268,9 @@ paths:
         Without occupancy_count, the measured value at the requested time is used, else the last
         forecast for it. A forecast zone counts as occupied if either its presence probability is at
         least 0.5 or its count is above 0; basis says so when the two disagree.
+        Only a measured empty step relaxes the limits: a step filled in over a gap as empty gets the
+        limits of unknown occupancy (OCCUPIED_HIGH). A step filled in as occupied keeps the limits of
+        that value. basis names the filled step.
       security: [ { serviceAuth: [comfort:evaluate] } ]
       parameters:
         - name: zone_id

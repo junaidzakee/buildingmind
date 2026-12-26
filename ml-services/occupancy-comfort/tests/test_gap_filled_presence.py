@@ -44,14 +44,63 @@ def test_the_flag_follows_the_series_that_gave_the_value(env, linear_with_sensor
         assert ask()["predictions"][0]["current"]["measured"] is True
 
 
+@contextmanager
+def occupancy_at_issue(admin, zone: str, count: float | None, presence: float, quality: int):
+    """Another occupancy at the issue time, with its quality; count None removes the count. Restored afterwards."""
+    kept = admin.execute("""SELECT o.point_id, p.point_type, o.value, o.quality FROM ts.observation o JOIN core.point p ON p.id = o.point_id
+                            WHERE p.zone_id = %s AND p.point_type IN ('occupancy_count', 'occupancy_presence') AND o.ts = %s""", (zone, ISSUE)).fetchall()
+    assert len(kept) == 2
+
+    def put(point_id, value, q):
+        admin.execute("UPDATE ts.observation SET value = %s, quality = %s WHERE point_id = %s AND ts = %s", (value, q, point_id, ISSUE))
+    for point_id, point_type, value, _ in kept:
+        if point_type == "occupancy_presence":
+            put(point_id, presence, quality)
+        else:      # quality 4 (out of range) reads as no value
+            put(point_id, value if count is None else count, 4 if count is None else quality)
+    try:
+        yield
+    finally:
+        for point_id, _, value, q in kept:
+            put(point_id, value, q)
+
+
+def limits(c: dict) -> dict:
+    return {k: v for k, v in c.items() if k != "basis"}
+
+
 def test_the_basis_of_the_limits_says_so_too(env):
+    """A filled "occupied" keeps the limits of the same measured value; only the reason differs."""
     at = pd.Timestamp(ISSUE)
     measured = predict.comfort_constraints("z-a", None, at)
     with filled(env, "z-a"):
         gap = predict.comfort_constraints("z-a", None, at)
+    assert measured["strictness"] != "UNOCCUPIED"
     assert "measured at 2022-02-14T03:00:00Z" in measured["basis"]
     assert "measured" not in gap["basis"] and "filled in over a gap at 2022-02-14T03:00:00Z" in gap["basis"]
-    assert {k: v for k, v in measured.items() if k != "basis"} == {k: v for k, v in gap.items() if k != "basis"}
+    assert limits(measured) == limits(gap)
+
+
+@pytest.mark.parametrize("count", [0.0, None])
+def test_a_filled_empty_step_gets_the_limits_of_unknown_occupancy(env, count):
+    """A guess must not relax the limits: only a measured empty step may."""
+    at = pd.Timestamp(ISSUE)
+    unknown = predict.comfort_constraints("z-a", None, None)
+    with occupancy_at_issue(env, "z-a", count, 0.0, quality=1):
+        guess = predict.comfort_constraints("z-a", None, at)
+    with occupancy_at_issue(env, "z-a", count, 0.0, quality=0):
+        empty = predict.comfort_constraints("z-a", None, at)
+    assert limits(guess) == limits(unknown) and guess["strictness"] == "OCCUPIED_HIGH"
+    assert "filled in over a gap at 2022-02-14T03:00:00Z" in guess["basis"] and "unknown" in guess["basis"]
+    assert empty["strictness"] == "UNOCCUPIED" and "measured at 2022-02-14T03:00:00Z" in empty["basis"]
+
+
+@pytest.mark.parametrize("count, level", [(1.0, "OCCUPIED_LOW"), (19.0, "OCCUPIED_LOW"), (20.0, "OCCUPIED_HIGH"), (None, "OCCUPIED_LOW")])
+def test_a_filled_occupied_step_is_never_looser_than_a_measured_one(env, count, level):
+    at = pd.Timestamp(ISSUE)
+    for quality in (0, 1):
+        with occupancy_at_issue(env, "z-a", count, 1.0, quality):
+            assert predict.comfort_constraints("z-a", None, at)["strictness"] == level
 
 
 def test_consumers_that_do_not_know_the_field_keep_working():
