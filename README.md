@@ -10,7 +10,7 @@ An agentic AI system for autonomous energy optimisation in smart buildings. Five
 | S4 | Data-driven digital twin and what-if simulation | `ml-services/digital-twin` |
 | S5 | Agentic AI (LangGraph) and optimisation (SciPy, PuLP) | `agentic-ai`, `ml-services/optimization` |
 
-**Status:** contracts, backend foundation and data ingestion built; all datasets loaded. S1 forecasting, S2 occupancy/comfort and S3 anomaly detection built and evaluated on real data (S3 also on the labelled LBNL fault benchmark); S2's occupancy and comfort answers are also served to users by the backend. S4 digital twin in progress. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+**Status:** contracts, backend foundation and data ingestion built; all datasets loaded. S1 forecasting, S2 occupancy/comfort and S3 anomaly detection built and evaluated on real data (S3 also on the labelled LBNL fault benchmark); S2 is complete for now: its four chosen models are active on the local stack, and the backend serves its occupancy and comfort answers to users. S4 digital twin in progress. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ## Documentation
 

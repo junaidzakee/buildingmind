@@ -62,7 +62,7 @@ Last updated: 2026-12-26
   - The contract's comfort example was wrong (PMV 0.42; the service gives −0.756); corrected, and a test now runs that example through the service.
   - "Occupied" is defined once (`contracts/README.md`) with shared test cases (`contracts/test-fixtures/occupied.v1.json`) run by S2 and S3. S3 differs in one case, which today's data do not contain; its behaviour is unchanged.
   - S1 (0.5.1) loads only the building's own holiday region; features of the three NEST buildings are identical.
-  - Shared `bm_common.jobs`: a background heartbeat, and recovery of jobs whose worker died (after 15 min; `BM_JOB_STALE_AFTER_SECONDS`). **Workers built before this send no background heartbeat, so rebuild and restart all worker images together.** The local stack still runs the old images.
+  - Shared `bm_common.jobs`: a background heartbeat, and recovery of jobs whose worker died (after 15 min; `BM_JOB_STALE_AFTER_SECONDS`). **Workers built before this send no background heartbeat, so rebuild and restart all worker images together.** On the local stack, the S1 and S2 workers were rebuilt on 2026-12-26; the S3 and ingestion workers were not.
   - Python images install within `ml-services/constraints.txt`, as CI does; all four built, no version differences, `/health` 200.
   - Evaluation protocol for S2 phases 2–5 fixed before any new result (research doc section 8).
   - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 101, anomaly-detection 69, digital-twin 2556 (3 skipped), contracts 0 failures.
@@ -71,7 +71,7 @@ Last updated: 2026-12-26
   - Experiments no longer touch the test period; a test guards this.
   - Presence: random forest with `CALENDAR_LAGS` stays best on both buildings. Deep models, holidays, temperature and recalibration bring no gain (SolAce rolling-origin backtest).
   - Counts (ROBOD): a linear two-stage median model beats persistence on mean validation MAE (0.804 against 0.897 people; weak evidence, 23 days), but not at 15 and 30 min.
-  - READY, waiting for a decision: ROBOD `050545f5`, SolAce `701dc31e`.
+  - Chosen models: ROBOD `050545f5`, SolAce `701dc31e`; active since phase 5.
   - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 180, anomaly-detection 69, digital-twin 2556 (3 skipped), contracts 0 failures.
 - **S2 phase 3 — thermal comfort** (PR #47, merged into `main`; service 0.4.0, contract 1.3.0, additions only). All results are on validation data (research doc sections 10 and 11). **Nothing scored on test, nothing activated**; stored models, `comfort/evaluate`, `comfort/constraints` and the zone score give the same values as before.
   - `POST /v1/comfort/forecast`: per zone and horizon, predicted occupancy, temperature and humidity with an error range, PMV and PPD, the limits, the allowed temperature range, the room to raise and to lower, and the people affected. Without an active comfort-forecast model it serves "conditions stay the same", labelled `PERSISTENCE`. It is a forecast, not a what-if.
@@ -79,8 +79,7 @@ Last updated: 2026-12-26
   - PMV depends more on assumed air speed, clothing and activity than on any model (section 10, with a proposed main case for Phase 4).
   - Fixed: a zone that is likely occupied but has a predicted count of 0 no longer gets the empty-zone limits. A model can be scored on test only once, through every route; `/v1/evaluate` now scores on validation unless test is asked for.
   - Migration `V13`: one active S2 model per building **and kind**, so an occupancy and a comfort-forecast model can both be active. Other modules keep one per building.
-  - READY, waiting for a decision: ROBOD `33af2550`, SolAce `bbaea95e`.
-  - To deploy: apply V13 and rebuild S2 and the ML worker together.
+  - Chosen models: ROBOD `33af2550`, SolAce `bbaea95e`; active since phase 5.
   - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 263, anomaly-detection 69, digital-twin 2556 (3 skipped), backend 28, contracts 0 failures.
 
 - **S2 phase 4 — simulated energy study** (PR #49, merged into `main`; research code only: service, contract, endpoints and stored models unchanged). Research doc section 8 (design, fixed before any result) and section 12 (results). Test period not read.
@@ -90,7 +89,7 @@ Last updated: 2026-12-26
   - A second, separately written room model confirms the ranking of the occupancy-based strategies, but not the size on ROBOD nor the place of the timetable.
   - Recreate: `./infrastructure/scripts/run-ml.sh occupancy occupancy.energy_study`.
   - Tests: occupancy-comfort 344 (263 before); all other suites unchanged.
-- **S2 phase 5 — finish** (pull request #51, not merged; service 0.5.0, S2 contract 1.4.0, backend contract 1.2.0, additions only). The test period was scored once on 2026-12-26. **The deployment with activation waits for the owner;** nothing is activated or deployed.
+- **S2 phase 5 — finish** (PR #51, merged into `main` as `8526916`; service 0.5.0, S2 contract 1.4.0, backend contract 1.2.0, additions only). The test period was scored once on 2026-12-26. **Deployed on the local stack the same day by the runbook, all checks passed:** migration V13, S2 0.5.0, S1 0.5.1, the new backend, Singapore holidays, and the four chosen models active (ROBOD `050545f5`, `33af2550`; SolAce `701dc31e`, `bbaea95e`). The active S1 and twin models are unchanged. S3 and the ingestion service still run their earlier images.
   - Energy study, exploratory additions (research doc section 13), all simulated: against a timetable fitted to past use, control by current occupancy saves 12% (ROBOD) and 43% (SolAce), with less comfort. ROBOD's whole saving arises at night. A setback of 20 to 27 °C keeps every occupied hour of ROBOD inside the limit and still saves 16%.
   - `current.measured` tells a measured presence from a gap-filled one.
   - Service accounts for the backend, S5, the optimiser and the twin, with only the scopes they need; checked on a throw-away Keycloak (`tests/e2e/service-clients.sh`).

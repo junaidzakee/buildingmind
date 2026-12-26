@@ -1210,7 +1210,7 @@ By horizon, on test, model / persistence. An asterisk marks a 95% interval that 
 - **The comfort gained by forecast arrivals is much smaller on test.** SolAce: 10 of 782 hours avoided (validation 54 of 698), for 0.6% more electricity. ROBOD: 3 of 17.5 hours (validation 6.8 of 17.8), for 0.4% more.
 - **ROBOD's larger percentages are no evidence of a larger saving.** They come from nine December days with fewer occupied hours.
 
-**Activation.** Scoring revealed no defect: no crash, no value that validation did not also lack, none outside its possible range. By the rule above the four models remain the ones to activate. This is not done yet; it waits for the deployment.
+**Activation.** Scoring revealed no defect: no crash, no value that validation did not also lack, none outside its possible range. By the rule above the four models were the ones to activate. That was done on the local stack on 2026-12-26 (section 16).
 
 ## 15. Licences
 
@@ -1244,15 +1244,16 @@ Checked on 2026-12-26 against the original specification for Student 2.
 | Comfort and discomfort level | Yes: class from COLD to HOT, score, PPD, violation, people affected | `comfort/evaluate`, `comfort/forecast` |
 | Limits become stricter with more people | Partly. The temperature band is narrower from 20 people; the PMV limit is ±0.5 for any number of people, a project decision | `comfort/constraints`; section 4 |
 | **Research question:** how can occupancy information reduce HVAC energy within the comfort range? | **Answered in simulation:** mostly by letting empty rooms drift. At equal comfort no planned saving was shown, on validation or on test | sections 12 to 14 |
-| **Deliverable 1:** occupancy prediction model | Built, chosen and scored on test. Presence beats persistence in both buildings, counts do not. Not active | `ml.model` `050545f5…`, `701dc31e…` |
-| **Deliverable 2:** comfort prediction and calculation | Built, chosen and scored on test. Better than persistence in SolAce; in ROBOD only up to one hour. Not active | `33af2550…`, `bbaea95e…` |
+| **Deliverable 1:** occupancy prediction model | Built, chosen and scored on test. Presence beats persistence in both buildings, counts do not. Active since 2026-12-26 | `ml.model` `050545f5…`, `701dc31e…` |
+| **Deliverable 2:** comfort prediction and calculation | Built, chosen and scored on test. Better than persistence in SolAce; in ROBOD only up to one hour. Active since 2026-12-26 | `33af2550…`, `bbaea95e…` |
 | **Deliverable 3:** zone-level comfort score | Yes; occupancy filled in over a gap counts as unknown | `GET /v1/comfort/zones/{zone_id}/score` |
 | **Deliverable 4:** occupancy and comfort API | Yes, and three routes through the backend | contract 1.4.0; backend contract 1.2.0; `OccupancyComfortFacadeTest`, `test_backend_routes.py` |
 | **Deliverable 5:** interface for Student 5 | Yes | [guide](../integration/S2_FOR_STUDENT_5.md), example client, service account `bm-agentic-ai` |
 
+**Deployed on the local stack on 2026-12-26**, from `main` at `8526916` (pull request #51), by the [runbook](../integration/S2_DEPLOYMENT.md). All eight steps passed, and the end-to-end check had 0 failures. S2 0.5.0, S1 0.5.1 and the new backend run on migration V13. The four chosen models replaced the two earlier S2 models; S1 and S3 answer as before. Sections 6, 9 and 11 describe the time before this, where they call these models not active.
+
 **Still open**
 
-- Nothing of this phase is deployed or activated ([runbook](../integration/S2_DEPLOYMENT.md)).
 - No strategy has run in a real building. ROBOD is small, and its simulated saving depends on an assumed fan.
 - An earlier start for slow equipment, based on the one-day forecast, was not studied.
 - The paper is a first draft ([S2_PAPER_DRAFT.md](S2_PAPER_DRAFT.md)); five references are still needed, and two were read only as abstracts.
