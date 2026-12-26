@@ -30,5 +30,8 @@ BM_TWIN_DB_PASSWORD=$(rand)
 # Keycloak service-account secrets (set in Keycloak by create-service-clients.sh)
 BM_BACKEND_CLIENT_SECRET=$(rand)
 BM_ANOMALY_CLIENT_SECRET=$(rand)
+BM_AGENTIC_CLIENT_SECRET=$(rand)
+BM_OPTIMIZATION_CLIENT_SECRET=$(rand)
+BM_TWIN_CLIENT_SECRET=$(rand)
 EOF
 echo "Created .env (permissions 600)."

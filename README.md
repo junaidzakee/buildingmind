@@ -43,7 +43,7 @@ docker compose up -d postgres keycloak
 ./infrastructure/scripts/create-dev-users.sh
 ```
 
-Service accounts for service-to-service calls (Keycloak clients `bm-backend` and `bm-anomaly-detection`; secrets are added to `.env`):
+Service accounts for service-to-service calls (Keycloak clients `bm-backend`, `bm-anomaly-detection`, `bm-agentic-ai`, `bm-optimization` and `bm-digital-twin`; secrets are added to `.env`; `./tests/e2e/service-clients.sh` checks the script on a throw-away Keycloak):
 
 ```bash
 ./infrastructure/scripts/create-service-clients.sh
