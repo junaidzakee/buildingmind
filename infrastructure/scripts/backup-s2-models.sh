@@ -2,7 +2,7 @@
 # Saves S2's part of the model registry (rows of ml.model and ml.training_run, checksums of the model
 # files), or puts status and metrics back to what they were.
 #
-#   ./infrastructure/scripts/backup-s2-models.sh                      # writes data/derived/backups/s2-models-<time>/
+#   ./infrastructure/scripts/backup-s2-models.sh [folder]             # default: data/derived/backups/s2-models-<time>/
 #   ./infrastructure/scripts/backup-s2-models.sh --restore <folder>   # asks nothing; other modules are not touched
 #
 # A restore also brings back rows that were deleted since. It removes no row, and it does not make a test
@@ -32,7 +32,8 @@ if [ "${1:-}" = "--restore" ]; then
   exit
 fi
 
-to="data/derived/backups/s2-models-$(date -u +%Y%m%d%H%M%S)"
+to="${1:-data/derived/backups/s2-models-$(date -u +%Y%m%d%H%M%S)}"
+[ ! -e "$to/model.tsv" ] || { echo "$to already holds a backup" >&2; exit 1; }
 mkdir -p "$to"
 sql -c "COPY (SELECT * FROM ml.model WHERE $MINE ORDER BY id) TO STDOUT" > "$to/model.tsv"
 sql -c "COPY (SELECT r.* FROM ml.training_run r JOIN ml.model m ON m.id = r.model_id WHERE m.$MINE ORDER BY r.id) TO STDOUT" > "$to/training_run.tsv"
