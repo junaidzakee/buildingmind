@@ -1,6 +1,6 @@
 # S2 — Occupancy and thermal comfort: method and evaluation
 
-Status: service `occupancy-comfort` 0.5.0, contract 1.4.0. Version 0.5.0 marks gap-filled presence (`current.measured`) and adds the energy-study additions and the one-time test scoring (sections 13 and 14); section 16 lists what is complete. Version 0.4.0 adds the comfort forecast (`/v1/comfort/forecast`), the allowed temperature range, and occupied limits for zones that are likely occupied but have a predicted count of 0; results are in section 11. Version 0.3.0 added holiday and temperature inputs, LSTM and GRU, count methods and the count serving rule; results are in section 9. Version 0.2.0 changed what responses say about themselves (filled inputs, end of the data and real lead time, occupied-hour violations), not any prediction or PMV value. The numbers in sections 3 to 5 come from models stored in `ml.model`, retrained and evaluated on 2026-12-07 after the PR #2 review fixes (section 7).
+Status: service `occupancy-comfort` 0.5.0, contract 1.4.0. Version 0.5.0 marks gap-filled presence (`current.measured`) and adds the energy-study additions and the one-time test scoring (sections 13 and 14, scored on 2026-12-26); section 16 lists what is complete. Version 0.4.0 adds the comfort forecast (`/v1/comfort/forecast`), the allowed temperature range, and occupied limits for zones that are likely occupied but have a predicted count of 0; results are in section 11. Version 0.3.0 added holiday and temperature inputs, LSTM and GRU, count methods and the count serving rule; results are in section 9. Version 0.2.0 changed what responses say about themselves (filled inputs, end of the data and real lead time, occupied-hour violations), not any prediction or PMV value. The numbers in sections 3 to 5 come from models stored in `ml.model`, retrained and evaluated on 2026-12-07 after the PR #2 review fixes (section 7).
 
 ## 1. Scope
 
@@ -183,12 +183,12 @@ So the database applied relative air speed but not the dynamic clothing correcti
 ## 6. Limitations (S2)
 
 1. **ROBOD is small and short:** 13 training days, rooms 1–3 have only 5 validation days, and the test weeks are the semester break. There are no Singapore public holidays in the calendar; Deepavali, 2021-11-04, is in the validation data.
-2. **The active count model does not beat persistence on MAE** on ROBOD test. Phase 2 found one that does on validation, except at 15 and 30 min; it is not active and not scored on test (section 9). Static count intervals over-cover (92–96%) and are wide.
+2. **The active count model does not beat persistence on MAE** on ROBOD test. Phase 2 found one that does on validation, except at 15 and 30 min; it is not active, and on test it did not beat persistence either (sections 9 and 14). Static count intervals over-cover (92–96%) and are wide.
 3. **SolAce occupancy changed between years.** Presence probabilities are not recalibrated (tried in Phase 2, no gain on validation); F1 at 0.5 is below persistence at 60 min and day-ahead.
 4. **Defaults drive PMV when inputs are missing,** especially met, clothing and air speed. Most building data lack them, so served PMV relies on those defaults. Section 10 measures how much.
 5. **The adaptive model uses the outdoor temperature as the running mean** and applies only to spaces without mechanical cooling.
 6. **The comfort class is the PMV class.** The learned class did not meet the activation rule.
-7. **Current presence can be gap-filled.** On SolAce, "current" presence may be a gap-filled value (quality 1) but is labelled MEASURED_PRESENCE. Targets use measured values only. *(Since 2026-12-26, `current.measured` is false in that case.)*
+7. **Current presence can be gap-filled.** On SolAce, "current" presence may be a gap-filled value (quality 1) but is labelled MEASURED_PRESENCE. Targets use measured values only. *(Since 2026-12-26, `current.measured` is false in that case, and `comfort/constraints` gives a filled empty step the limits of unknown occupancy, not the empty-zone limits. The zone score still leaves such steps out as empty.)*
 8. **Single split and seed** for the served models. SolAce's main comparisons were repeated over four origins and three seeds (section 9); ROBOD is too short for that.
 9. **The comfort-class model is trained by CLI** (`occupancy.experiments comfort`). The job API's `TrainRequest` requires a `building_id`, which survey data lack.
 10. ~~Not done yet: service-account tokens for backend → S2 calls.~~ *(Built on 2026-12-26; see section 16.)*
@@ -1140,6 +1140,67 @@ Sections 8 and 12 are unchanged. This section says what will be read, reported a
 
 Commands (without `--final-test` they rehearse on validation): `./infrastructure/scripts/run-ml.sh occupancy occupancy.final_run models --final-test`, then the same with `energy`. A second run is refused.
 
+### Results, 2026-12-26
+
+The rules above were pushed to GitHub in pull request #51 (commit `b71a35b`) before scoring began. Each command ran once, without a crash. Runs: `final-run/models-test` and `final-run/energy-test`. No model, setting or rule was changed because of what follows.
+
+**Models.** Mean over the four horizons. The difference is model minus persistence, so negative is better.
+
+| | Validation: model / persistence | Difference | Test: model / persistence | Difference [95%] | Better than persistence on test? |
+| --- | --- | --- | --- | --- | --- |
+| ROBOD presence, Brier score | 0.0486 / 0.0666 | −0.0179 | 0.0499 / 0.0594 | −0.0095 [−0.0147, −0.0037] | **Yes** |
+| ROBOD count, MAE in people | 0.804 / 0.897 | −0.093 | 0.654 / 0.610 | +0.044 [−0.011, +0.101] | **No** |
+| ROBOD comfort, PMV error | 0.0547 / 0.0600 | −0.0053 | 0.0733 / 0.0734 | −0.0001 [−0.0040, +0.0045] | **No** |
+| ROBOD temperature error, K | 0.154 / 0.165 | −0.012 | 0.204 / 0.203 | +0.001 [−0.011, +0.016] | **No** |
+| SolAce presence, Brier score | 0.0488 / 0.0871 | −0.0383 | 0.0733 / 0.1072 | −0.0340 [−0.0365, −0.0315] | **Yes** |
+| SolAce comfort, PMV error | 0.0934 / 0.1097 | −0.0163 | 0.1157 / 0.1240 | −0.0083 [−0.0144, −0.0021] | **Yes** |
+| SolAce temperature error, K | 0.285 / 0.343 | −0.059 | 0.363 / 0.399 | −0.036 [−0.061, −0.011] | **Yes** |
+
+By horizon, on test, model / persistence. An asterisk marks a 95% interval that excludes zero, for better or worse:
+
+| | 15 min | 30 min | 60 min | 1 day |
+| --- | --- | --- | --- | --- |
+| ROBOD presence | 0.0233 / 0.0236 | 0.0380 / 0.0419 | 0.0634 / 0.0743 * | 0.0749 / 0.0977 * |
+| ROBOD count | 0.277 / 0.278 | 0.485 / 0.484 | 0.801 / 0.819 | 1.051 / 0.858 |
+| ROBOD comfort | 0.0177 / 0.0211 * | 0.0346 / 0.0382 * | 0.0599 / 0.0676 * | 0.1811 / 0.1669 * (worse) |
+| SolAce presence | 0.0483 / 0.0592 * | 0.0642 / 0.0872 * | 0.0759 / 0.1076 * | 0.1046 / 0.1749 * |
+| SolAce comfort | 0.0391 / 0.0435 * | 0.0620 / 0.0701 * | 0.0958 / 0.1109 * | 0.2658 / 0.2714 |
+
+- **ROBOD's count model did not hold up.** Its gain on validation came from the one-day horizon; on test it is worse there, though the interval includes zero.
+- **ROBOD's comfort forecast helps up to one hour and is worse than persistence at one day.** Validation showed the same direction without certainty.
+- **SolAce's errors are larger than on validation,** in a year with presence in 18.9% instead of 11.3% of the steps. The gain over persistence remains.
+- **As a yes/no answer at 0.5, SolAce's presence model has a lower F1 than persistence at every horizon on test:** 0.833 / 0.843, 0.749 / 0.769, 0.655 / 0.715, 0.482 / 0.535. On validation it was higher from 30 minutes on. The probabilities are better than persistence; the threshold misses people more often in a busier year.
+- **Count intervals** (nominal 90%) covered 95, 96, 94 and 94% on test, against 90, 93, 90 and 90% on other days in validation.
+- **ROBOD rests on 11 days,** and on 8 for the one-day horizon.
+
+**Energy study (simulated).** Complete test days: **ROBOD 9** (44 room-days, 9 to 23 December 2021), **SolAce 260** in 47 ISO weeks (4 July 2022 to 30 June 2023). Nine is below the fixed minimum of 10, so ROBOD gets totals and no test. The Holm correction covers SolAce's five tests.
+
+| SolAce, planned tests | Validation | Test [95%] | Holm p | Answer on test |
+| --- | --- | --- | --- | --- |
+| H5: full forecast against CURRENT, equal comfort | −2.2% | +0.1% [−0.8, +1.0]; 32 h more outside | 0.83 | not supported |
+| H9: CURRENT against ALWAYS_ON | 52.9% | 47.5% [43.3, 51.7]; 782 h more outside | 0.0005 | saves, but less comfortable |
+| H11: easing off before departures | 3.1% | 3.8% [2.8, 4.9]; 45 h more outside | 0.0005 | saves, but less comfortable (validation: practically equal comfort) |
+| H10a: slow against fast equipment, hours avoided | −43 h | −20 h [−28, −13] | 0.0005 | reversed |
+| H10b: heavy against light building, hours avoided | +22 h | +3 h [−3, +8] | 0.73 | not shown |
+
+| Totals, main case | ROBOD validation | ROBOD test (no test made) | SolAce validation | SolAce test |
+| --- | --- | --- | --- | --- |
+| Occupied hours | 766 | 329 | 1,593 | 2,419 |
+| ALWAYS_ON | 1,194 kWh; 0 h outside | 879 kWh; 0.3 h | 2,328 kWh; 0.5 h | 2,090 kWh; 1 h |
+| Trained timetable (exploratory) | −10.9%; 0.2 h | −13.2%; 0.3 h | −17.2%; 57 h | −16.3%; 140 h |
+| CURRENT | −21.6%; 17.8 h | −31.4%; 17.5 h | −52.9%; 698 h | −47.5%; 782 h |
+| S2_ARRIVALS | −21.2%; 11 h | −31.1%; 14.5 h | −51.7%; 645 h | −47.2%; 772 h |
+| S2_FULL (margin 0.5 K) | −21.1%; 11 h | −31.1%; 14.5 h | −53.2%; 655 h | −49.2%; 817 h |
+| PERFECT_ARRIVALS | −20.8%; 0 h | −30.7%; 1 h | −48.7%; 538 h | −42.6%; 614 h |
+| CURRENT against the trained timetable (exploratory) | 12.1% | 21.0% | 43.1% | 37.3% [32.8, 41.7] |
+| S2_ARRIVALS against the trained timetable (exploratory) | 11.5% | 20.6% | 41.7% | 36.9% [32.4, 41.3] |
+
+- **The main answer stands:** control by current occupancy saves simulated energy at lower comfort, and forecasts add no saving at equal comfort.
+- **The comfort gained by forecast arrivals is much smaller on test.** SolAce: 10 of 782 hours avoided (validation 54 of 698), for 0.6% more electricity. ROBOD: 3 of 17.5 hours (validation 6.8 of 17.8), for 0.4% more.
+- **ROBOD's larger percentages are no evidence of a larger saving.** They come from nine December days with fewer occupied hours.
+
+**Activation.** Scoring revealed no defect: no crash, no value that validation did not also lack, none outside its possible range. By the rule above the four models remain the ones to activate. This is not done yet; it waits for the deployment.
+
 ## 15. Licences
 
 Checked on 2026-12-26 on the official dataset pages. Figshare's API leaves the licence empty for all of them; the page itself states it.
@@ -1164,23 +1225,24 @@ Checked on 2026-12-26 against the original specification for Student 2.
 | Input: temperature | Yes, tried; no gain, so the chosen models do not use it | `WITH_TEMPERATURE`; section 9, H4 |
 | Input: sensor information | Yes, tried; no gain | `WITH_SENSORS`; sections 3 and 9 |
 | Models: random forest, XGBoost, LSTM, GRU | Yes, all four, plus linear; random forest chosen for presence | `occupancy/training.py`, `deep.py`; section 9 |
-| Example: 35 people now, 12 in 30 minutes | Yes in form. On ROBOD the count model is not better than "nothing changes" at 15 and 30 minutes | contract example of `occupancy/predict`; section 9 |
+| Example: 35 people now, 12 in 30 minutes | Yes in form. On ROBOD the count model did not beat "nothing changes" on test | contract example of `occupancy/predict`; sections 9 and 14 |
 | **Part B, comfort.** Inputs temperature, humidity, HVAC state | Yes | `occupancy/comfort_forecast.py`; section 11. SolAce has no humidity sensor (50% assumed) |
 | Input: occupancy | Partly. Tried as an input, no gain (H8); it sets the limits and says which hours count | section 11; `constraints.py` |
 | Input: air velocity, if available | Accepted by `comfort/evaluate`; no building dataset measures it, so 0.1 m/s is assumed | sections 4 and 10 |
 | PMV and PPD | Yes | `occupancy/comfort.py`; checked against ISO 7730 reference values |
 | Comfort and discomfort level | Yes: class from COLD to HOT, score, PPD, violation, people affected | `comfort/evaluate`, `comfort/forecast` |
 | Limits become stricter with more people | Partly. The temperature band is narrower from 20 people; the PMV limit is ±0.5 for any number of people, a project decision | `comfort/constraints`; section 4 |
-| **Research question:** how can occupancy information reduce HVAC energy within the comfort range? | **Answered in simulation:** mostly by letting empty rooms drift. At equal comfort no planned saving was shown | sections 12 and 13 |
-| **Deliverable 1:** occupancy prediction model | Built and chosen; not scored on test, not active | `ml.model` `050545f5…`, `701dc31e…` |
-| **Deliverable 2:** comfort prediction and calculation | Built and chosen; not scored on test, not active | `33af2550…`, `bbaea95e…` |
+| **Research question:** how can occupancy information reduce HVAC energy within the comfort range? | **Answered in simulation:** mostly by letting empty rooms drift. At equal comfort no planned saving was shown, on validation or on test | sections 12 to 14 |
+| **Deliverable 1:** occupancy prediction model | Built, chosen and scored on test. Presence beats persistence in both buildings, counts do not. Not active | `ml.model` `050545f5…`, `701dc31e…` |
+| **Deliverable 2:** comfort prediction and calculation | Built, chosen and scored on test. Better than persistence in SolAce; in ROBOD only up to one hour. Not active | `33af2550…`, `bbaea95e…` |
 | **Deliverable 3:** zone-level comfort score | Yes | `GET /v1/comfort/zones/{zone_id}/score` |
 | **Deliverable 4:** occupancy and comfort API | Yes, and three routes through the backend | contract 1.4.0; backend contract 1.2.0; `OccupancyComfortFacadeTest`, `test_backend_routes.py` |
 | **Deliverable 5:** interface for Student 5 | Yes | [guide](../integration/S2_FOR_STUDENT_5.md), example client, service account `bm-agentic-ai` |
 
 **Still open**
 
-- The four chosen models and the energy study have not been scored on test (section 14), and nothing of this phase is deployed ([runbook](../integration/S2_DEPLOYMENT.md)).
+- Nothing of this phase is deployed or activated ([runbook](../integration/S2_DEPLOYMENT.md)).
 - No strategy has run in a real building. ROBOD is small, and its simulated saving depends on an assumed fan.
+- The zone score treats a step filled in as empty as really empty and does not score it. In SolAce's data before the test period that is about 4% of all steps. A decision is needed.
 - An earlier start for slow equipment, based on the one-day forecast, was not studied.
 - The paper is a first draft ([S2_PAPER_DRAFT.md](S2_PAPER_DRAFT.md)); five references are still needed, and two were read only as abstracts.

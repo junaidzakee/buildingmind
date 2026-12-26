@@ -1,10 +1,10 @@
 # Occupancy-Aware Thermal Comfort Prediction for Energy-Efficient Smart Buildings
 
-*First draft, 2026-12-26. Authors and affiliations: to be added. Every result below is from **validation** data; the test period has not been scored for these models (research document, section 14). Places for test results are marked **[TEST: …]**. Every energy number is **simulated**; no real building saved energy. The source of each number is listed in the appendix.*
+*First draft, 2026-12-26. Authors and affiliations: to be added. Results are from **validation** data unless marked as test. The test period was scored once, on 2026-12-26, after the rules for it had been published (research document, section 14). Every energy number is **simulated**; no real building saved energy. The source of each number is listed in the appendix.*
 
 ## Abstract
 
-Heating and cooling often run for rooms that nobody uses. We ask how much a building can save if its control knows who is present now, and whether it helps to predict who will be present. We predict room occupancy from 15 minutes to one day ahead, predict thermal comfort (PMV) over the same horizons, and compare control strategies in a room simulator with measured occupancy and weather from two buildings: five university rooms in Singapore (ROBOD) and two office zones in Switzerland (NEST SolAce). A random forest predicts presence better than assuming that nothing changes (Brier score 0.049 against 0.087 in SolAce, 0.049 against 0.067 in ROBOD). LSTM and GRU networks, holidays and temperature did not improve it. In simulation, control by current occupancy used 22% less electricity than a constant setpoint in ROBOD and 53% less in SolAce, but people who arrived found rooms that were still recovering, so neither saving came at equal comfort. Against a timetable fitted to past use, the ROBOD saving was 12%. All of ROBOD's saving arose at night, when the rooms were empty. Adding the occupancy forecast did not save further energy. It reduced discomfort at arrivals: from 18 to 11 hours outside the comfort limit in ROBOD, for 0.6% more electricity. The evidence covers 23 dates in one building and one year in the other, and the size of the ROBOD saving depends strongly on an assumed fan.
+Heating and cooling often run for rooms that nobody uses. We ask how much a building can save if its control knows who is present now, and whether it helps to predict who will be present. We predict room occupancy from 15 minutes to one day ahead, predict thermal comfort (PMV) over the same horizons, and compare control strategies in a room simulator with measured occupancy and weather from two buildings: five university rooms in Singapore (ROBOD) and two zones in Switzerland, one office and one living/meeting zone (NEST SolAce). A random forest predicts presence better than assuming that nothing changes (Brier score on the test period 0.073 against 0.107 in SolAce, 0.050 against 0.059 in ROBOD). The comfort forecast was better on test in SolAce only, and the forecast of people counts was not better. LSTM and GRU networks, holidays and temperature did not improve it. In simulation on validation data, control by current occupancy used 22% less electricity than a constant setpoint in ROBOD and 53% less in SolAce, but people who arrived found rooms that were still recovering, so neither saving came at equal comfort. Against a timetable fitted to past use, the ROBOD saving was 12%. All of ROBOD's saving arose at night, when the rooms were empty. Adding the occupancy forecast did not save further energy. It reduced discomfort at arrivals: from 18 to 11 hours outside the comfort limit in ROBOD, for 0.6% more electricity. On the test period the SolAce saving was 48%, again with less comfort, the forecast again saved nothing, and its gain in comfort was much smaller. ROBOD had too few test days for a statistical test of energy. The evidence covers 23 validation dates in one building and one validation and one test year in the other, and the size of the ROBOD saving depends strongly on an assumed fan.
 
 *Index terms:* occupancy prediction, thermal comfort, PMV, HVAC control, building simulation.
 
@@ -86,7 +86,15 @@ The rules, metrics and tests of the energy study were written down before the fi
 | ROBOD, presence, Brier score | 0.0486 | 0.0666 | −0.0179 (−0.0239 to −0.0091) |
 | ROBOD, count, error in people | 0.804 | 0.897 | −0.093 (−0.145 to −0.029) |
 
-**[TEST: the same table for the test period]**
+| Mean over four horizons, test | Model | Persistence | Difference (95% interval) |
+| --- | --- | --- | --- |
+| SolAce, presence, Brier score | 0.0733 | 0.1072 | −0.0340 (−0.0365 to −0.0315) |
+| ROBOD, presence, Brier score | 0.0499 | 0.0594 | −0.0095 (−0.0147 to −0.0037) |
+| ROBOD, count, error in people | 0.654 | 0.610 | +0.044 (−0.011 to +0.101) |
+
+**On test, presence prediction kept its advantage in both buildings; count prediction did not.** SolAce's errors grew in the test year, when its zones were occupied in 18.9% of the steps instead of 11.3%. As a yes/no answer at a threshold of 0.5, its presence model had a lower F1 score than persistence at every horizon. ROBOD's test rests on 11 days.
+
+The following points are from validation.
 
 - **A random forest with occupancy history and calendar was best for presence in both buildings.** In a backtest with four starting points in SolAce, the GRU was slightly worse at all three horizons tested, significantly so at 15 minutes.
 - **Holidays and temperature made the SolAce predictions slightly worse.**
@@ -99,7 +107,14 @@ The rules, metrics and tests of the energy study were written down before the fi
 | SolAce | 0.0934 | 0.1097 | −0.0163 (−0.0220 to −0.0117) |
 | ROBOD | 0.0547 | 0.0600 | −0.0053 (−0.0090 to −0.0004) |
 
-**[TEST: the same table for the test period]**
+| Mean PMV error, occupied steps, test | Model | Persistence | Difference (95% interval) |
+| --- | --- | --- | --- |
+| SolAce | 0.1157 | 0.1240 | −0.0083 (−0.0144 to −0.0021) |
+| ROBOD | 0.0733 | 0.0734 | −0.0001 (−0.0040 to +0.0045) |
+
+**On test the advantage remained in SolAce, at half the size, and disappeared in ROBOD.** Up to one hour ahead the model was better in both buildings. One day ahead it was worse than persistence in ROBOD (0.181 against 0.167) and not distinguishable from it in SolAce.
+
+The following points are from validation, unless they name another source.
 
 - **The gain is clear up to one hour, not at one day.** In ROBOD the model was slightly worse than persistence one day ahead.
 - **The state of the HVAC helped a little in SolAce; predicted occupancy did not.** Even the true future occupancy gave no gain with the chosen algorithms.
@@ -117,7 +132,20 @@ The rules, metrics and tests of the energy study were written down before the fi
 | Full forecast | −21.1% | 11.0 | −53.2% | 655 |
 | Perfect arrivals | −20.8% | 0 | −48.7% | 538 |
 
-**[TEST: planned tests and trained timetable for the test period, or a note that there were too few complete days]**
+The table shows validation. The same strategies on the test period, each run once:
+
+| Against always on, test | ROBOD: electricity | hours outside, of 329 | SolAce: electricity | hours outside, of 2,419 |
+| --- | --- | --- | --- | --- |
+| Always on | 879 kWh | 0.3 | 2,090 kWh | 1 |
+| Trained timetable | −13.2% | 0.3 | −16.3% | 140 |
+| Current occupancy | −31.4% | 17.5 | −47.5% | 782 |
+| Forecast arrivals | −31.1% | 14.5 | −47.2% | 772 |
+| Full forecast | −31.1% | 14.5 | −49.2% | 817 |
+| Perfect arrivals | −30.7% | 1.0 | −42.6% | 614 |
+
+**ROBOD had only nine complete test days, fewer than the ten we had fixed as the minimum, so its test column shows totals without a statistical test.** In SolAce (260 days in 47 weeks) the planned tests gave the same main answers as validation. Current occupancy saved 47.5% (43.3 to 51.7) against always on, with less comfort. The full forecast saved nothing against current occupancy: +0.1% (−0.8 to 1.0). Easing off before departures saved 3.8% (2.8 to 4.9), now with clearly less comfort. Against the trained timetable, current occupancy saved 37.3% (32.8 to 41.7), with less comfort. **The comfort gained by forecast arrivals was much smaller than on validation:** 10 of 782 hours in SolAce and 3 of 17.5 hours in ROBOD.
+
+The numbers in the rest of this section are from validation.
 
 **Knowing who is present saves simulated energy, mostly while rooms are empty.** The saving of current occupancy against always on is 21.7% (18.2 to 25.3) in ROBOD and 52.9% (48.4 to 57.5) in SolAce. The hypothesis was a saving *at equal comfort*, and it **failed** in both buildings. Against the trained timetable the saving is 12.1% (8.9 to 15.9) in ROBOD and 43.1% (38.5 to 47.9) in SolAce, again with less comfort. In ROBOD, control by occupancy saved 75% at night and 0.1% between 07:00 and 22:00, so all of its saving arose at night. In SolAce, about half arose by day.
 
@@ -135,7 +163,7 @@ The energy balance closes, and a steady state agrees with a hand calculation. Si
 
 For a building operator the order of steps is clear. First stop conditioning rooms that stay empty for hours, above all at night. A good timetable does a part of this, and a presence sensor does more. Next limit how far the rooms drift. A forecast comes last, where people must find a comfortable room on arrival and the days are regular. In SolAce the forecast rarely announced arrivals after a long absence, which are those that matter most.
 
-This does not make prediction useless. The comfort it buys costs little energy in ROBOD. It does mean that a saving reported for "predictive" control should be compared with control by current occupancy, not only with a constant setpoint; otherwise the forecast gets credit that belongs to a presence sensor.
+This does not make prediction useless. The comfort it buys costs little energy in ROBOD, though on test it bought less of it. It does mean that a saving reported for "predictive" control should be compared with control by current occupancy, not only with a constant setpoint; otherwise the forecast gets credit that belongs to a presence sensor.
 
 The difference between 22 and 12% in ROBOD shows how much the reference matters. The field trial in [8] warns in the same direction: measured savings were smaller than modelled ones, and largest when the building was nearly empty.
 
@@ -148,12 +176,12 @@ The difference between 22 and 12% in ROBOD shows how much the reference matters.
 - **Comfort is scored with air temperature as radiant temperature.** With the simulator's own operative temperature, ROBOD would have 78.5 hours too warm even when always on, and 241.5 under current occupancy.
 - **SolAce's emitters are known only in kind.** The dataset paper lists ceiling heating and cooling [1], not how fast it responds. We assumed a delay of 2 hours. With fast equipment the saving is about 62%.
 - **Air speed, clothing and activity are assumed,** and PMV fits individuals poorly.
-- **The occupancy algorithm was chosen on the same validation year** in which the energy study ran. **[TEST: this limit is addressed by the one run on the test period]**
+- **The occupancy algorithm was chosen on the same validation year** in which the energy study ran. The one run on the test period addresses this: SolAce's saving was 47.5% there instead of 52.9%. ROBOD's nine test days are too few to say. The test periods had been scored for earlier models, so they were not unseen.
 - **One building per climate, constant efficiency, no predictive optimisation.** The perfect forecast is an upper bound for our rules, not for every controller.
 
 ## VIII. Conclusion
 
-Occupancy information lowered simulated HVAC electricity in both buildings, mostly by letting empty rooms drift, and at a price in comfort for those who arrive. A sensor for current presence gives that saving. Our forecasts, although clearly better than persistence, did not add to it; they made arrivals more comfortable for little energy in one building and helped less in the other. Next steps are a field trial, a longer dataset with people counts, and an earlier start for slow equipment based on the one-day forecast.
+Occupancy information lowered simulated HVAC electricity in both buildings, mostly by letting empty rooms drift, and at a price in comfort for those who arrive. A sensor for current presence gives that saving. Our presence forecasts, although better than persistence on test in both buildings, did not add to it. On validation they made arrivals more comfortable for little energy in one building and helped less in the other; on test this gain was small in both. Next steps are a field trial, a longer dataset with people counts, and an earlier start for slow equipment based on the one-day forecast.
 
 ## References
 
@@ -161,7 +189,7 @@ Opened for this draft on 2026-12-26. Where only the abstract could be opened, th
 
 [1] P. Heer, C. Derungs, B. Huber, F. Bünning, R. Fricker, S. Stoller, and B. Niesen, "Comprehensive energy demand and usage data for building automation," *Scientific Data*, vol. 11, 469, 2024, doi: 10.1038/s41597-024-03292-2.
 [2] Z. D. Tekler *et al.*, "ROBOD, room-level occupancy and building operation dataset," *Building Simulation*, vol. 15, no. 12, pp. 2127–2137, 2022, doi: 10.1007/s12273-022-0925-9. *(Abstract only.)*
-[3] Z. D. Tekler, E. Ono, Y. Peng, S. Zhang, B. Lasternas, and A. Chong, "ROBOD, Room-level Occupancy and Building Operation Dataset," figshare, version 7, 2022, doi: 10.6084/m9.figshare.19234530.v7.
+[3] Z. D. Tekler, E. Ono, Y. Peng, S. Zhang, B. Lasternas, and A. Chong, "ROBOD, Room-level Occupancy and Building Operation Dataset," figshare, version 7, 2022, doi: 10.6084/m9.figshare.19234530.v7. *(Author names as on the dataset page. The article [2] spells the fourth author S. Zhan.)*
 [4] V. Földváry Ličina *et al.*, "Development of the ASHRAE Global Thermal Comfort Database II," 2018, doi: 10.1016/j.buildenv.2018.06.022. *(Abstract only.)*
 [5] T. Cheung, S. Schiavon, T. Parkinson, P. Li, and G. Brager, "Analysis of the accuracy on PMV – PPD model using the ASHRAE Global Thermal Comfort Database II," *Building and Environment*, 2019, doi: 10.1016/j.buildenv.2019.01.055.
 [6] S. Schiavon and K. H. Lee, "Dynamic predictive clothing insulation models based on outdoor air and indoor operative temperatures," *Building and Environment*, 2012, doi: 10.1016/j.buildenv.2012.08.024.
@@ -181,6 +209,8 @@ Still needed: a review of occupancy-based HVAC control; a study of the value of 
 | Numbers | Section | Run or model |
 | --- | --- | --- |
 | Presence Brier scores, count errors, intervals (V-A table) | 9; rehearsal in 14 | `final-run/models-validation-20261226102505`; models `701dc31e…` (SolAce), `050545f5…` (ROBOD) |
+| All test results of the models (V-A, V-B) | 14, results | `final-run/models-test` |
+| All test results of the energy study (V-C) | 14, results | `final-run/energy-test` |
 | GRU, holidays and temperature against the random forest | 9, SolAce backtest | `backtests/b-solace-20261225164129` |
 | Counts at 15 and 30 minutes | 9, ROBOD counts | model `050545f5…` |
 | Comfort forecast errors and intervals (V-B table) | 11; rehearsal in 14 | `final-run/models-validation-20261226102505`; models `bbaea95e…` (SolAce), `33af2550…` (ROBOD) |
