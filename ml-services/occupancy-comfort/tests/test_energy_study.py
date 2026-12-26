@@ -84,3 +84,17 @@ def test_only_validation_and_the_last_training_year_are_simulated():
     valid, tuning = es.periods(cs.SOLACE, split)
     assert [str(t.date()) for t in (*valid, *tuning)] == ["2021-07-01", "2022-07-01", "2020-07-01", "2021-07-01"]
     assert es.periods(cs.ROBOD, split)[1] is None
+
+
+def test_arrivals_are_grouped_by_the_absence_before_them():
+    from tests.test_control_study import scene
+    present = np.zeros(96 * 12, bool)
+    for day in range(2, 6):
+        present[96 * day + 36:96 * day + 44] = True          # 09:00 to 11:00, empty for 21.5 h (from the visit below)
+        present[96 * day + 46:96 * day + 50] = True          # 11:30 to 12:30, empty for 0.5 h
+    s = scene(present, forecast={h: np.zeros(96 * 12) for h in cs.HORIZONS})
+    r = es.arrivals([s], CONFIG)
+    assert [(x["empty_for_h"], x["arrivals"]) for x in r] == [("0 to 1", 4), ("over 12", 3)]       # the first arrival has no known absence
+    night = r[1]
+    assert night["outside_h CURRENT"] == night["outside_h S2_ARRIVALS 30"] > night["outside_h PERFECT_ARRIVALS 60"]
+    assert night["expected S2_ARRIVALS 30"] == 0.0

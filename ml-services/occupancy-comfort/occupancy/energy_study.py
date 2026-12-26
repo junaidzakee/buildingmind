@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 
 from bm_common.settings import get_settings
-from occupancy import SERVICE, control_study as cs, room_model as rm
+from occupancy import SERVICE, control_study as cs, room_model as rm, second_model, study_figures
 from occupancy.backtest import holm
 from occupancy.control_study import LEAD, MARGIN, MARGINS, ROBOD, SOLACE, THRESHOLD, Strategy
 from occupancy.data import window
@@ -35,7 +35,6 @@ DRAWS = 10_000
 PRACTICAL = 0.01               # of the occupied hours, or person-hours
 TUNING_DAYS = 365              # SolAce: the last training year chooses the margin
 SOLACE_PEAK = (22.0, 43.0)     # W/m2, documented cooling and heating peak
-KEY = ["case", "mass", "equipment", "margin", "strategy", "lead", "threshold"]
 
 
 # ---------------------------------------------------------------------------- simulate
@@ -68,7 +67,8 @@ def _case(work: tuple[list[cs.Scene], str, tuple[float, float] | None]) -> pd.Da
 def simulate(scenes: list[cs.Scene], limits: tuple[float, float] | None = None, cases: tuple[str, ...] = tuple(cs.CASES)) -> pd.DataFrame:
     """One row per zone, day and configuration."""
     with ProcessPoolExecutor(max_workers=3) as pool:
-        return pd.concat(pool.map(_case, [(scenes, c, limits) for c in cases]), ignore_index=True)
+        runs = pd.concat(pool.map(_case, [(scenes, c, limits) for c in cases]), ignore_index=True)
+    return runs.astype({c: "category" for c in ("case", "mass", "equipment", "strategy")})      # fast to select
 
 
 # ---------------------------------------------------------------------------- compare
@@ -81,7 +81,7 @@ def pick(runs: pd.DataFrame, strategy: str, case: str = "main", mass: str = "med
     if r.empty:
         raise KeyError((strategy, case, mass, equipment, margin, lead, threshold))
     d = r.groupby("day")[list(cs.METRICS)].sum()
-    d.attrs["peak_kw"] = float(r.groupby("zone")["peak_kw"].max().mean())
+    d.attrs["peak_kw"] = float(r.groupby("zone", observed=True)["peak_kw"].max().mean())
     return d
 
 
@@ -223,6 +223,60 @@ def share_of_possible(runs: pd.DataFrame, config: dict[str, str], lead: int = LE
     return out
 
 
+ABSENCES = ((0, 1), (1, 4), (4, 12), (12, 1e9))   # hours empty before an arrival
+
+
+def arrivals(scenes: list[cs.Scene], config: dict[str, str]) -> list[dict[str, Any]]:
+    """When a forecast helps: every arrival on a scored day, by how long the zone had been empty. Hours outside
+    the limit are those of the visit's first 2 hours; expected is the share S2 announced before the arrival."""
+    rows = []
+    for s in scenes:
+        p = cs.Prepared(s, config["case"])
+        starts = np.flatnonzero(s.present & ~cs.last(s.present))
+        starts = starts[s.scored[starts]]
+        ends = np.flatnonzero(~s.present & cs.last(s.present))
+        empty = [(k - ends[ends < k].max()) / 4 if (ends < k).any() else np.nan for k in starts]
+        found = {"absence_h": empty}
+        for name, st in {"CURRENT": Strategy("CURRENT"), **{f"{n} {lead}": Strategy(n, lead) for n in ("S2_ARRIVALS", "PERFECT_ARRIVALS") for lead in cs.LEADS}}.items():
+            trace, state = p.trace(st, config["mass"], config["equipment"])
+            bad = _outside(trace[:, rm.AIR_T], p.table)
+            visit = [bad[k:k + 8][np.cumprod(s.present[k:k + 8]).astype(bool)].sum() / 4 for k in starts]
+            found[f"outside_h {name}"] = visit
+            if name.startswith("S2"):
+                found[f"expected {name}"] = state[starts] == rm.COMFORT
+        rows.append(pd.DataFrame(found))
+    d = pd.concat(rows, ignore_index=True)
+    out = []
+    for low, high in ABSENCES:
+        g = d[(d["absence_h"] >= low) & (d["absence_h"] < high)]
+        if len(g):
+            out.append({**config, "empty_for_h": f"{low} to {high}" if high < 1e9 else f"over {low}", "arrivals": len(g), **g.drop(columns="absence_h").mean().to_dict()})
+    return out
+
+
+def _outside(t: np.ndarray, pmv: np.ndarray) -> np.ndarray:
+    x = np.clip((t - cs.GRID[0]) / 0.25, 0, len(cs.GRID) - 1.001)
+    j = x.astype(int)
+    k = np.arange(len(t))
+    v = pmv[k, j] + (x - j) * (pmv[k, j + 1] - pmv[k, j])
+    return np.abs(v) > 0.5      # NaN (empty or not scored) is not outside
+
+
+def independent_check(scenes: list[cs.Scene], runs: pd.DataFrame, building_id: str) -> list[dict[str, Any]]:
+    """Do the two room models rank the strategies the same way? Main case, every room type and equipment."""
+    out = []
+    for mass, equipment in product(rm.MASS, ("fast", "slow")):
+        config = {"case": "main", "mass": mass, "equipment": equipment}
+        first = pd.DataFrame({s.name: pick(runs, s.name, **config).sum() for s in cs.strategies(building_id)}).T
+        first["violation_h"] = first["warm_h"] + first["cool_h"]
+        other = second_model.ranking(scenes, "main", mass, equipment)
+        out.append({**config, "table": pd.concat({"main_model": first[["electric_kwh", "violation_h", "discomfort_h"]],
+                                                  "second_model": other[["electric_kwh", "violation_h", "discomfort_h"]]}, axis=1).pipe(
+                        lambda d: d.set_axis([" ".join(c) for c in d.columns], axis=1)).rename_axis("strategy").reset_index().to_dict("records"),
+                    **{m: second_model.agreement(first[m], other[m], 0.01) for m in ("electric_kwh", "violation_h", "discomfort_h")}})
+    return out
+
+
 SEASONS = {12: "winter", 1: "winter", 2: "winter", 3: "spring", 4: "spring", 5: "spring", 6: "summer", 7: "summer", 8: "summer"}
 
 
@@ -271,7 +325,7 @@ def run(folder=None, forecast: dict[str, Any] | None = None) -> dict[str, Any]:
     started = time.time()
     folder = folder or get_settings().artefact_root / SERVICE / "energy-study" / f"{datetime.now(timezone.utc):%Y%m%d%H%M%S}"
     folder.mkdir(parents=True)
-    runs, tuning, extra, about = {}, {}, {}, {}
+    runs, tuning, extra, about, why, check, per_zone = {}, {}, {}, {}, {}, {}, {}
     for b in (ROBOD, SOLACE):
         data = cs.load(b, None if forecast is None else forecast[b])
         valid, train_year = periods(b, data.data.info.split)
@@ -288,6 +342,9 @@ def run(folder=None, forecast: dict[str, Any] | None = None) -> dict[str, Any]:
             other = simulate(scenes, SOLACE_PEAK, cases=("main",))
             extra[b] = {"documented peak power": table(other, b, config).to_dict("records"),
                         **{f"season: {s}": table(in_season(runs[b], s), b, config).to_dict("records") for s in ("winter", "spring", "summer", "autumn")}}
+        why[b] = [a for e in ("fast", "slow") for a in arrivals(scenes, {**config, "equipment": e})]
+        check[b] = independent_check(scenes, runs[b], b)
+        per_zone[b] = [{"zone": z, **row} for z, part in runs[b].groupby("zone") for row in table(part, b, config).to_dict("records")]
         about[b] = {"zone_days": int(len(runs[b][["zone", "day"]].drop_duplicates())), "days": int(runs[b]["day"].nunique()),
                     "groups_resampled": int(len(set(cluster(pd.Index(runs[b]["day"].unique()), b)))), "limits_w_m2": data.limits,
                     "first_day": min(runs[b]["day"]), "last_day": max(runs[b]["day"])}
@@ -296,9 +353,11 @@ def run(folder=None, forecast: dict[str, Any] | None = None) -> dict[str, Any]:
             tuning[b].to_csv(folder / f"{b}-training-year-daily.csv.gz", index=False)
         log.info("%s simulated: %s", b, about[b])
     out = {"protocol": PROTOCOL, "note": "simulated savings; no real building saved energy", "created": datetime.now(timezone.utc).isoformat(), "data": about,
-           "planned_tests": planned_tests(runs, tuning), "buildings": {b: answer(b, runs[b], tuning[b]) for b in runs}, "sensitivity": extra}
+           "planned_tests": planned_tests(runs, tuning), "buildings": {b: answer(b, runs[b], tuning[b]) for b in runs}, "sensitivity": extra,
+           "arrivals": why, "independent_check": check, "per_zone": per_zone}
     out["seconds"] = round(time.time() - started, 1)
     (folder / "results.json").write_text(json.dumps(out, indent=1, default=float))
+    study_figures.draw(out, folder)
     log.info("saved in %s (%s s)", folder, out["seconds"])
     return out
 

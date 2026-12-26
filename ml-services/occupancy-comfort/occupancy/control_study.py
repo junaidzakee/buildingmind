@@ -11,7 +11,7 @@ The test period is never loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import numpy as np
@@ -71,6 +71,7 @@ class Scene:
     limits: tuple[float, float]
     moisture: np.ndarray       # kg/kg
     forecast: dict[int, np.ndarray]   # horizon -> probability known when step k starts, for step k - 1 + horizon
+    ranges: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)   # allowed(), kept per comfort case
 
     @property
     def days(self) -> np.ndarray:
@@ -215,6 +216,8 @@ def person(building_id: str, case: str, outdoor: np.ndarray, t: np.ndarray, w: n
 def allowed(s: Scene, case: str) -> tuple[np.ndarray, np.ndarray]:
     """Ends of the allowed range for an occupied zone, from what is known when each step starts: S2's
     comfortable temperatures inside S2's band. Humidity belongs to the temperature at each end."""
+    if case in s.ranges:
+        return s.ranges[case]
     out, w, count = last(s.drivers.outdoor), last(s.moisture), last(s.count)
     ends = []
     for side in (0, 1):
@@ -227,7 +230,8 @@ def allowed(s: Scene, case: str) -> tuple[np.ndarray, np.ndarray]:
     high_band, low_band = constraints.BANDS["OCCUPIED_HIGH"], constraints.BANDS["OCCUPIED_LOW"]
     floor = np.where(many, high_band["t_min_degc"], low_band["t_min_degc"])
     ceiling = np.where(many, high_band["t_max_degc"], low_band["t_max_degc"])
-    return np.clip(ends[0], floor, ceiling), np.clip(ends[1], floor, ceiling)
+    s.ranges[case] = np.clip(ends[0], floor, ceiling), np.clip(ends[1], floor, ceiling)
+    return s.ranges[case]
 
 
 def pmv_table(s: Scene, case: str) -> np.ndarray:
