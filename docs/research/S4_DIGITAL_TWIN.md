@@ -2177,7 +2177,12 @@ protocol; none exists, and there is no intervention ground truth.
 **Method** (`twin/scenario_kpis.py`, pure). For each zone of the control model's power model, the valve
 heat of the *simulated* delivered valve, `q_z = u_z (c_z + d_z Trm_z)` (the frozen thermal model's term);
 modelled HVAC thermal power `P = control.predict_power(fit, q, structure)`; energy
-`control.thermal_energy_kwh(P)` (heat delivered plus heat removed, `Σ|P| Δt`); peak `max |P|` (the R1
+`control.thermal_energy_kwh(P)`: the absolute modelled power of each 15-minute step times Δt = 0.25 h,
+summed over the horizon, in kWh (`Σ_k |P[k]| · 0.25 h`; the code sums `|P|` and then multiplies by 0.25 h,
+which is the same). `P[k]` is the building's total modelled power at step k, so heating in one zone and
+cooling in another offset each other within a step before the absolute value is taken: the energy is
+"heat delivered plus heat removed" step by step, not per zone. It is a modelled quantity from simulated
+valves, not a measurement and not a saving. Peak `max |P|` (the R1
 PEAK24 definition). The arithmetic is byte-equal to the milestone-2 evaluation (`control_training`).
 Energy basis HVAC_THERMAL only with a power model; otherwise UNAVAILABLE with energy and peak null. Cost and
 CO2 are always null (thermal energy is not electricity). Models with a constant offset (`pooled`,
@@ -2332,7 +2337,7 @@ implemented here.
 | PR #30 | F1 | Low (docs) | `PROJECT_STATUS.md` still called 2b.3 in review | resolved by this status record |
 | PR #30 | F2 | Low (test gap) | the 64-zone limit in `scenario_kpis` is never tested | open (optional) |
 | PR #30 | F3 | Low (test gap) | the zero-step check is reached only together with a shape mismatch, never on its own | open (optional) |
-| PR #30 | F4 | Info | energy is the sum over steps of the absolute total power: heating and cooling in different zones cancel within a step before the absolute value; the wording in `scenario_kpis` and 13.16 could say so | open (optional wording) |
+| PR #30 | F4 | Info | energy is the sum over steps of the absolute total power: heating and cooling in different zones cancel within a step before the absolute value; the wording in `scenario_kpis` and 13.16 could say so | 13.16 and `PROJECT_STATUS.md` wording resolved (S4 audit follow-up docs PR); the `scenario_kpis.py` docstring is production code and is unchanged (open, optional) |
 | PR #30 | F5 | Info | the extended-precision (`longdouble`) check cannot run on macOS arm64 and is skipped; Linux is not tested | open (platform limitation) |
 | PR #31 | F1 | Medium | `simulate` did not check the inputs' start and zone set | resolved (`d55074b`, re-audited) |
 | PR #31 | F2 | Low (test gap) | `thermal_version` / `control_version` in the outcome are never asserted | open (optional) |
