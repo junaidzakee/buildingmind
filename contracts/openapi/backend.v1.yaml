@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind Backend public API
-  version: 1.1.0
+  version: 1.2.0
   description: |
     The only API the frontend calls (AD-1). Served behind the reverse proxy at /api/v1.
     Users authenticate with Keycloak (OIDC). Each operation lists the minimum role in
@@ -13,6 +13,8 @@ info:
     never with the user's token.
     1.1.0 (additive): POST /forecasts is implemented and also returns 400, 404 and 409, passed
     through from S1 with S1's code and detail.
+    1.2.0 (additive): POST /occupancy/predict and GET /comfort/zones/{zone_id}/score are implemented and
+    document their errors, passed through from S2; POST /comfort/forecast is new.
 servers:
   - url: /api/v1
 security:
@@ -274,6 +276,11 @@ paths:
       operationId: requestOccupancy
       tags: [occupancy-comfort]
       x-roles: [VIEWER]
+      description: |
+        Calls S2 POST /v1/occupancy/predict with the backend's service token (scopes `occupancy:read`
+        and `comfort:evaluate`). S2's 400, 404, 409 and 422 problems are returned with S2's code and
+        detail. S2 being unreachable, too slow, failing, or refusing the backend's token, and Keycloak
+        refusing to issue one, are 503 DEPENDENCY_UNAVAILABLE.
       requestBody:
         required: true
         content:
@@ -285,6 +292,35 @@ paths:
           content:
             application/json:
               schema: { $ref: 'occupancy-comfort.v1.yaml#/components/schemas/OccupancyResponse' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
+
+  /comfort/forecast:
+    post:
+      operationId: requestComfortForecast
+      tags: [occupancy-comfort]
+      x-roles: [VIEWER]
+      description: |
+        Calls S2 POST /v1/comfort/forecast; errors as for /occupancy/predict. A forecast is not a
+        what-if: it does not say what a setpoint change would do (that is POST /twin/scenarios).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'occupancy-comfort.v1.yaml#/components/schemas/ComfortForecastRequest' }
+      responses:
+        '200':
+          description: Comfort forecast
+          content:
+            application/json:
+              schema: { $ref: 'occupancy-comfort.v1.yaml#/components/schemas/ComfortForecastResponse' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
         '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
 
   /comfort/zones/{zone_id}/score:
@@ -292,6 +328,9 @@ paths:
       operationId: requestZoneComfort
       tags: [occupancy-comfort]
       x-roles: [VIEWER]
+      description: |
+        Calls S2 GET /v1/comfort/zones/{zone_id}/score; errors as for /occupancy/predict. The window is
+        at most 92 days.
       parameters:
         - name: zone_id
           in: path
@@ -311,6 +350,10 @@ paths:
           content:
             application/json:
               schema: { $ref: 'occupancy-comfort.v1.yaml#/components/schemas/ZoneComfortScore' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
 
   /anomalies:
     get:

@@ -173,6 +173,8 @@ Errors: `422 CAPABILITY_MISSING` (e.g. occupancy context without `occupancy_meas
 
 Consumers: **BE**, **S5** Occupancy Agent, **S4** (comfort per scenario step), **OPT** (constraints).
 
+Callers use their own client-credentials token: `bm-backend` and `bm-agentic-ai` may ask for `occupancy:read` and `comfort:evaluate`, `bm-optimization` and `bm-digital-twin` for `comfort:evaluate`. No client may ask for `ml:train`. The backend offers three of the routes to users (backend contract 1.2.0): `POST /api/v1/occupancy/predict`, `POST /api/v1/comfort/forecast` and `GET /api/v1/comfort/zones/{zone_id}/score`; it keeps S2's code and detail for 400, 404, 409 and 422 and answers 503 when S2 or Keycloak fails.
+
 ### `POST /v1/occupancy/predict`
 
 A real answer from ROBOD's validation period (horizons 15 and 30 left out here; the full one is in the contract file):

@@ -327,7 +327,9 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ZoneComfortScore' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
         '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
 
 components:
   schemas:
