@@ -157,9 +157,15 @@ class Gemini:
             raise LlmUnavailable("Gemini's answer did not match the schema", usage) from None
 
     def _send(self, request: dict[str, Any]) -> dict[str, Any]:
+        late = False
         for pause in (*self.PAUSES_S, None):
             try:
                 r = self._http.post(self.URL, json=request, headers={"x-goog-api-key": os.environ.get(self.key, "").strip()})
+            except httpx.TimeoutException:
+                if late or pause is None:
+                    raise LlmUnavailable("the Gemini API did not answer in time") from None
+                late = True             # once more, but not again: each try can take the whole timeout
+                continue
             except httpx.HTTPError:
                 raise LlmUnavailable("the Gemini API could not be reached") from None
             try:

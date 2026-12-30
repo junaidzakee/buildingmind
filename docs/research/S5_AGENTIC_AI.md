@@ -164,8 +164,22 @@ What this shows, and what it does not:
 - The saving expected at a decision (4 hours) and the action's own effect over the day differ strongly in the February week
   (mean error 69 to 74 percentage points in SolAce, 9 to 14 in DFAB).
 - Response times were measured with four days running at once on one laptop and one twin, so they are upper values.
-- **`AGENTIC` has no result yet**: it needs real calls to a language model and no API key was set. Nothing here says that the agent is
-  better or worse than the optimiser. Its code is tested with stand-ins for Claude and Gemini only.
+- **`AGENTIC` has not been run on these four weeks.** So far there is one day, below.
+
+**First agentic day (2026-12-30, simulated).** SolAce, 2020-08-17, the first day of the first week; Gemini `gemini-3.5-flash-lite`
+on the free tier; 21 decisions, none of them fell back to the optimiser.
+
+| Policy | HVAC energy, kWh | Saving | Added comfort violation, zone-h | Actions | Decision accuracy | Response, s |
+| --- | --- | --- | --- | --- | --- | --- |
+| no action | 17.3 | | | | | |
+| `RULE_BASED` | 9.5 | 45.0% | 0 | 21 | 100% | 0.36 |
+| `OPTIMISATION` | 9.5 | 45.0% | 0 | 21 | 100% | 1.00 |
+| `AGENTIC` | 9.5 | 45.0% | 0 | 21 | 100% | 13.11 |
+
+All three acted at every hour and reached the same result, so this day cannot tell them apart; it shows only that the agent works
+with a real language model and is slower. The first live decision showed two things to watch: `gemini-3.8-flash` and
+`gemini-3.6-flash` were overloaded (HTTP 503 or no answer), and the model once called two empty rooms occupied in its assessment.
+Such a sentence changes no number, because the twin and the optimiser use the measured data.
 
 ### 4.2 DQN and PPO (2026-12-30, simulated)
 
@@ -190,6 +204,6 @@ would then no longer be a fair test.
 
 ### 4.3 Open
 
-- The agentic row. All four weeks for both buildings are about 1,130 decisions, each with
+- The agentic row for the four weeks. They are, for both buildings, about 1,130 decisions, each with
   at most one call to the language model; one day of one building is 21.
 - `GET /internal/telemetry/series` is in the contract but not built; the agent takes the measured state from the digital twin.

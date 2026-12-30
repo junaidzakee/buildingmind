@@ -73,6 +73,7 @@ class FakeTools:
         self.uncomfortable: set[str] = set()        # zones where acting adds violations
         self.rebound = 0.0                          # share of the saving used again later in the day
         self.incomplete_days: set[str] = set()
+        self.no_setpoints = False
         self.agent_policy = {"building_id": "b-x", "kill_switch": False, "unnecessary_action_threshold_pct": 2.0, "zones": [
             {"zone_id": z, "autonomy_mode": "RECOMMEND", "allowed_actions": ["HVAC_REDUCE", "SET_SETPOINT", "NO_ACTION"],
              "hard_t_min_degc": 18.0, "hard_t_max_degc": 28.0, "max_actions_per_hour": 2} for z in ZONES]}
@@ -128,6 +129,8 @@ class FakeTools:
         for c in candidates:
             if any(a["zone_id"] not in ZONES for a in c["actions"]):
                 raise ApiError("VALIDATION_FAILED", "zone not in the pairing's scope")
+            if self.no_setpoints and any(a["action_type"] == "SET_SETPOINT" for a in c["actions"]):     # as SolAce's twin
+                raise ApiError("CAPABILITY_MISSING", "Scenario request needs a capability the twin does not have")
             saved = sum(ZONES[a["zone_id"]] * 0.25 * (1 - self.kept(a)) for a in c["actions"])
             saved *= 1 - self.rebound if horizon_min > 240 else 1
             added = self.added + 0.25 * sum(a["zone_id"] in self.uncomfortable for a in c["actions"])

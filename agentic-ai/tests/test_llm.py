@@ -141,6 +141,24 @@ def test_gemini_is_given_the_time_it_asks_for(pauses):
     assert pauses == [34, 60]
 
 
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_late_gemini_gets_one_more_try(times):
+    calls = []
+
+    def handle(request):
+        calls.append(1)
+        if len(calls) <= times:
+            raise httpx.ReadTimeout("late")
+        return httpx.Response(200, json=interaction(GOOD)[1])
+    model = Llm(Gemini(httpx.Client(transport=httpx.MockTransport(handle))))
+    if times == 1:
+        assert model.plan({})[0].candidates
+    else:
+        with pytest.raises(LlmUnavailable, match="did not answer in time"):
+            model.plan({})
+    assert len(calls) == 2
+
+
 def test_an_unreachable_gemini_is_unavailable():
     def gone(request):
         raise httpx.ConnectError("no route")

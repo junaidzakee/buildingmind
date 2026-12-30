@@ -69,6 +69,16 @@ def test_a_proposal_outside_the_catalogue_never_reaches_the_twin(tools, bad):
     assert s["status"] == "COMPLETED" and "1 refused" in step(s, "plan")["summary"]
 
 
+def test_a_candidate_the_twin_has_no_model_for_does_not_stop_the_others(tools):
+    tools.no_setpoints = True
+    setpoint, reduce = [("z-a", "SET_SETPOINT", 23.0, 60)], [("z-a", "HVAC_REDUCE", 0.6, 60)]
+    s = run(tools, FakeLlm(setpoint, reduce))
+    assert s["status"] == "COMPLETED" and "1 of 2 candidates simulated" in step(s, "simulate")["summary"]
+    assert {a["action_type"] for a in s["decision"]["actions"]} == {"HVAC_REDUCE"}
+    s = run(tools, FakeLlm(setpoint))
+    assert s["status"] == "NO_ACTION" and "none of the candidates" in s["no_action_reason"]
+
+
 @pytest.mark.parametrize("why", ["no Gemini API key is configured", "Claude gave no usable answer (stop reason refusal)"])
 def test_without_a_language_model_the_optimiser_decides_and_the_cycle_says_so(tools, why):
     s = run(tools, FakeLlm(fail=why))

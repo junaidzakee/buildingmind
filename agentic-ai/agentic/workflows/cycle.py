@@ -219,6 +219,7 @@ class CycleGraph:
     def simulate(self, s: CycleState) -> Result:
         """Every candidate on the twin. One the twin refuses is left out; the others go on."""
         building = s["request"]["building_id"]
+        refused = ("VALIDATION_FAILED", "CAPABILITY_MISSING")       # e.g. SolAce's twin cannot simulate setpoints
 
         def run(candidates):
             return self.tools.simulate(building, s["at"], cat.WINDOW_MIN, candidates, store=s["mode"] == "LIVE")["results"]
@@ -227,14 +228,14 @@ class CycleGraph:
             try:
                 results = run(s["candidates"])
             except ApiError as exc:
-                if exc.code != "VALIDATION_FAILED":
+                if exc.code not in refused:
                     raise
                 results = []
                 for c in s["candidates"]:
                     try:
                         results += run([c])
                     except ApiError as one:
-                        if one.code != "VALIDATION_FAILED":
+                        if one.code not in refused:
                             raise
         except ApiError as exc:
             return _stop(f"the digital twin cannot simulate this moment: {exc.detail}", error=_problem(exc))
