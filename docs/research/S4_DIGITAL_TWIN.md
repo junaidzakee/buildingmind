@@ -2488,3 +2488,14 @@ the test year, then list it in `twin/manifest.py` and activate its pairing. Unti
 scored once and every number is reported. Going live is recommended for a building only if, on the test year, what the
 candidate adds beats its simple reference: power below weather-only (SolAce, UMAR), daily estimate below yesterday's
 energy (DFAB, UMAR). Nothing is refitted afterwards. Activation is a separate owner decision.
+
+**Test results (July 2022 to June 2023, scored once on 2026-12-30; RMSE, simple reference in brackets).**
+
+| Building | 15-min power (weather-only), kW | Energy of 24 h: daily estimate (yesterday), kWh | Twin's own day, kWh; bias | Metered mean, kWh | Rule |
+| --- | --- | --- | --- | --- | --- |
+| DFAB | 0.943 (1.012), as before | 8.67 (9.80) | 13.77; +2.5 | 25.2 | passed: 12% better than yesterday |
+| SolAce | 0.401 (0.461) | none (5.77) | 7.43; -2.0 | 13.0 | passed: 13% better than weather-only |
+| UMAR | 1.064 (0.972) | 10.16 (11.08) | 16.66; -9.8 | 22.2 | **failed**: power 9% worse than weather-only, although the daily estimate is 8% better |
+
+DFAB's gain is smaller than on validation (29%), and its estimate runs 2.9 kWh too high. Going live is recommended for
+DFAB and SolAce, not for UMAR. For SolAce the energy of a whole day stays worse than yesterday's meter.

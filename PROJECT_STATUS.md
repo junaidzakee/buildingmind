@@ -241,7 +241,7 @@ Everything the project document lists for the digital twin; decisions, numbers a
 - **Tests**: digital-twin 2,623 passed, 3 skipped; backend 84; contracts 0 failures; `tests/e2e/check-digital-twin.py`, `tests/e2e/service-clients.sh` and the backend smoke test 0 failures.
 - **Limits**: scenario dates only July 2019 to June 2021; energy and setpoints only for DFAB; ROBOD state only; DFAB's day-ahead energy is worse than yesterday's value; the effect of a setpoint on temperature is understated; no intervention ground truth, so no saving is proven. Open: R4 to R7, stored heat, the 6-hour switch-off rule, BOPTEST.
 
-**Stronger results (amendment 9, research doc 13.21).** Built and checked on the validation year, not live: energy for SolAce and UMAR from their own meters, and a daily energy estimate for DFAB (7.1 kWh error against 10.0 for yesterday's energy) and UMAR (9.1 against 10.9). A better setpoint effect on temperature was tried and failed. Next, owner decision: score the three candidate models once on the test year, approve and activate them.
+**Stronger results (amendment 9, research doc 13.21).** Three candidate models, scored once on the test year, not live. DFAB passed: daily energy error 8.7 kWh against 9.8 for yesterday's energy. SolAce passed: power error 0.40 kW against 0.46 for weather only. UMAR failed: power 1.06 kW against 0.97. A better setpoint effect on temperature was tried and failed. Next, owner decision: approve and activate DFAB and SolAce.
 
 ### S4 milestone 3 (design approved 2026-12-10; built in stages)
 
