@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 
+from agentic.agents import specialists
 from agentic.settings import get_settings
 from agentic.workflows import catalogue as cat
 from agentic.workflows.cycle import CycleGraph, realised
@@ -230,3 +231,11 @@ def test_catalogue_values_snap_to_the_step(tools):
     assert cat.check([{**act, "value": 0.6}], c, [60])[0][0]["value"] == 0.5
     assert cat.check([{**act, "value": 0.6}, {**act, "value": 0.7}], c, [60])[1] == "two actions for zone z-a"
     assert "duration" in cat.check([{**act, "value": 0.6, "duration_min": 90}], c, [60])[1]
+
+
+@pytest.mark.parametrize("building, kw", [({"hvac_power_kw": -1.07}, 1.07), ({"hvac_power_kw": 2.9}, 2.9), ({"hvac_power_kw": 0.0}, 0.0), ({"hvac_power_kw": None}, None),
+                                          ({"heating_power_kw": 0.0, "cooling_power_kw": 0.9, "hvac_power_kw": None}, 0.9)])
+def test_cooling_on_a_signed_meter_is_not_taken_for_off(building, kw):
+    o = specialists.summarise_state({"at": AT, "freshness_s": 0, "building": building, "zones": [
+        {"zone_id": z, "valve_position": v} for z, v in (("z-a", 1.0), ("z-b", 0.0), ("z-c", None))]})
+    assert o["hvac_kw"] == kw and specialists.running_zones(o) == (set() if kw == 0 else {"z-a", "z-c"})

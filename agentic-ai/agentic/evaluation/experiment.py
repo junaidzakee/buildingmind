@@ -2,7 +2,8 @@
 
 Every hour of a day each policy decides from the same measured state. Afterwards all actions of a policy's day are
 simulated together over the 24 hours, which gives its energy, peak and comfort; the same day without one of the actions
-gives that action's own effect. An exhaustive search at every decision time says how good each decision was.
+gives that action's own effect. An action counts only in the zones where heating or cooling was measured as running during
+it, because the simulated day can have it on when it was off (scoring 2). An exhaustive search at every decision time says how good each decision was.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from typing import Any
 
 import pandas as pd
 
+from agentic.agents import specialists
 from agentic.tools.llm import Llm
 from agentic.tools.services import Tools
 from agentic.workflows import catalogue as cat
@@ -30,12 +32,15 @@ POLICIES = ("RULE_BASED", "OPTIMISATION", "AGENTIC")
 MAX_COMBINATIONS = 200                  # of the exhaustive reference
 STEPS = (0.1, 0.25, 0.5)
 ACTION_MIN = 60
+STEP_MIN = 15
+SCORING = 2                             # 1 counted every action (until 2026-12-30)
 PARALLEL_DAYS = 4
 MAX_FALLBACK_SHARE = 0.05
 NOTES = ["Simulated with the digital twin; nothing was measured or controlled.",
          "The twin understates how fast rooms react (safety factor 5 on temperature changes), so savings are optimistic.",
          "Weather of the hours ahead is the measured weather, for every policy.",
-         "An action is one decision, whichever zones it covers."]
+         "An action is one decision, whichever zones it covers.",
+         "An action counts only in zones where heating or cooling was measured as running during it (scoring 2)."]
 
 
 @dataclass
@@ -57,6 +62,7 @@ class PolicyDay:
     decisions: list[Decision]
     kpis: dict[str, float] = field(default_factory=dict)
     own_pct: list[float] = field(default_factory=list)          # own effect of every action
+    while_off: int = 0                                          # actions of which no zone counts
 
 
 def reduce_step(zones: int) -> float:
@@ -134,22 +140,35 @@ class Experiment:
             self.judge(at, weights, setup, decisions)
             for p, d in decisions.items():
                 out[p].decisions.append(d)
+        running = {o: self.running(day + pd.Timedelta(minutes=o)) for o in self.offsets if any(d.actions for r in out.values() for d in r.decisions if d.offset_min == o)}
         for p, result in out.items():
-            self.whole_day(day, result)
+            self.whole_day(day, result, running)
         return out
 
-    def whole_day(self, day: pd.Timestamp, result: PolicyDay) -> None:
+    def running(self, at: pd.Timestamp) -> set[str]:
+        """Zones whose heating or cooling was measured as running at some time during an action that starts at `at`."""
+        zones: set[str] = set()
+        for minute in range(0, ACTION_MIN, STEP_MIN):
+            state = self.tools.building_state(self.r["building_id"], iso(at + pd.Timedelta(minutes=minute)))
+            zones |= specialists.running_zones(specialists.summarise_state(state))
+        return zones
+
+    def whole_day(self, day: pd.Timestamp, result: PolicyDay, running: dict[int, set[str]]) -> None:
         acts = [d for d in result.decisions if d.actions]
+        counted = {id(d): [a for a in d.actions if a["zone_id"] in running[d.offset_min]] for d in acts}
+        result.while_off = sum(not c for c in counted.values())
 
         def together(leave_out: Decision | None) -> list[dict[str, Any]]:
-            return [{**a, "start_offset_min": d.offset_min} for d in acts if d is not leave_out for a in d.actions]
+            return [{**a, "start_offset_min": d.offset_min} for d in acts if d is not leave_out for a in counted[id(d)]]
 
-        candidates = [{"candidate_id": "all", "actions": together(None)}] + [{"candidate_id": f"without-{i}", "actions": together(d)} for i, d in enumerate(acts)]
-        full, *without = self.tools.simulate(self.r["building_id"], iso(day), DAY_MIN, candidates, store=False)["results"]
+        candidates = [{"candidate_id": "all", "actions": together(None)}] + [
+            {"candidate_id": f"without-{i}", "actions": together(d)} for i, d in enumerate(acts) if counted[id(d)]]
+        full, *rest = self.tools.simulate(self.r["building_id"], iso(day), DAY_MIN, candidates, store=False)["results"]
         result.kpis = {**{k: full["result"][k] for k in ("energy_kwh", "peak_kw", "comfort_violation_zone_h")},
                        "added": full["comfort"].get("added_violation_zone_h", 0.0)}
-        for d, w in zip(acts, without):
-            saved = w["result"]["energy_kwh"] - full["result"]["energy_kwh"]
+        without = {w["candidate_id"]: w["result"]["energy_kwh"] for w in rest}
+        for i, d in enumerate(acts):
+            saved = without.get(f"without-{i}", full["result"]["energy_kwh"]) - full["result"]["energy_kwh"]
             result.own_pct.append(100 * saved / d.window_kwh if d.window_kwh > 0 else 0.0)
 
     # ------------------------------------------------------------ all of it
@@ -183,7 +202,7 @@ class Experiment:
         notes = [*NOTES, f"Catalogue: HVAC_REDUCE {cat.REDUCE_MIN:g} to 1 in steps of {setup['reduce_step']:g}, {ACTION_MIN} min, {len(zones)} zones."]
         if (state.get("building") or {}).get("occupancy_synthetic") is not None:
             notes.append("Occupancy is not measured in this building; the rule uses a synthetic schedule.")
-        return {"experiment_id": self.r["experiment_id"], "environment": self.r["environment"], "period": self.r["period"],
+        return {"experiment_id": self.r["experiment_id"], "environment": self.r["environment"], "scoring": SCORING, "period": self.r["period"],
                 "baseline": {k: round(v, 3) for k, v in base.items()}, "metrics": metrics, "days_used": len(used),
                 "days_skipped": [d.date().isoformat() for d in days if baselines[d] is None], "notes": notes}
 
@@ -201,6 +220,6 @@ class Experiment:
                 "peak_demand_kw": round(max(x.kpis["peak_kw"] for x in days), 3), "unnecessary_actions": sum(p < self.threshold for p in own),
                 "decision_accuracy_pct": round(100 * sum(d.correct for d in decisions) / len(decisions), 1),
                 "mean_response_time_s": round(sum(d.seconds for d in decisions) / len(decisions), 3), "cycles": len(decisions),
-                "actions": len(own), "no_action_cycles": len(decisions) - len(own), "fallbacks": fallbacks,
+                "actions": len(own), "actions_while_off": sum(x.while_off for x in days), "no_action_cycles": len(decisions) - len(own), "fallbacks": fallbacks,
                 "mean_prediction_error_pct": round(sum(errors) / len(errors), 2) if errors else None,
                 "llm_model": ", ".join(sorted({d.model for d in decisions if d.model})) or None, "llm_input_tokens": sum(d.tokens_in for d in decisions), "llm_output_tokens": sum(d.tokens_out for d in decisions)}

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S5 Agentic AI
-  version: 1.2.0
+  version: 1.3.0
   description: |
     LangGraph decision cycles (Observe, Reason, Plan, Simulate, Decide,
     Recommend/Act, Evaluate) and the policy comparison experiments.
@@ -344,6 +344,10 @@ components:
         mean_response_time_s: { type: number, minimum: 0 }
         cycles: { type: integer }
         actions: { type: integer }
+        actions_while_off:
+          type: integer
+          minimum: 0
+          description: Actions during which heating and cooling were measured as off in every zone they cover. They have no effect in the score.
         fallbacks: { type: integer, description: Cycles where the LLM was unavailable. }
         no_action_cycles: { type: integer }
         added_comfort_violation_zone_h: { type: number, description: Against the same days without actions. }
@@ -368,6 +372,11 @@ components:
         metrics:
           type: array
           items: { $ref: '#/components/schemas/PolicyMetrics' }
+        scoring:
+          type: integer
+          description: |
+            Version of the scoring; results of different versions must not be compared. 1 (or absent) counted every action, 2
+            counts an action only in zones where heating or cooling was measured as running during it.
         days_used: { type: integer }
         days_skipped: { type: array, items: { type: string, format: date }, description: Days without complete measurements. }
         notes: { type: array, items: { type: string } }

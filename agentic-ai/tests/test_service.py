@@ -157,7 +157,7 @@ def test_bad_cycle_requests(http, change, field):
 
 def test_unknown_cycle_and_service_endpoints(http):
     assert http.get("/v1/cycles/nope").status_code == 404 == decide(http, {"cycle_id": "c-1", "recommendation": {"id": "x"}}).status_code
-    assert http.get("/ready").status_code == 200 and http.get("/v1/info").json()["contract_version"] == "1.2.0"
+    assert http.get("/ready").status_code == 200 and http.get("/v1/info").json()["contract_version"] == "1.3.0"
 
 
 # ---------------------------------------------------------------- calls to other modules
@@ -201,6 +201,29 @@ def test_the_experiment_measures_every_policy(tools):
     assert by["AGENTIC"]["unnecessary_actions"] == 0 and by["AGENTIC"]["mean_prediction_error_pct"] == 0 and by["AGENTIC"]["llm_input_tokens"] == 1200
     assert [by[p]["llm_model"] for p in ("RULE_BASED", "OPTIMISATION", "AGENTIC")] == [None, None, "stand-in"]
     assert "store_recommendation" not in tools.calls
+
+
+def test_an_action_counts_only_where_heating_was_measured_as_running(tools):
+    tools.valves = {"z-b": 0.0}
+    m = Experiment(experiment(policies=["OPTIMISATION"]), tools).run()["metrics"][0]
+    assert m["energy_kwh"] == 54.0 and m["actions"] == 12 and m["actions_while_off"] == 0           # as if only z-a had acted
+    tools.hvac_kw = 0.0
+    result = Experiment(experiment(policies=["RULE_BASED", "OPTIMISATION"]), tools).run()
+    assert_contract(result, "agentic-ai.v1.yaml#/components/schemas/ExperimentResult")
+    assert result["scoring"] == 2 and result["baseline"]["energy_kwh"] == 60
+    for m in result["metrics"]:
+        assert m["energy_savings_pct"] == 0 and m["actions"] == m["actions_while_off"] == m["unnecessary_actions"] == 12
+
+
+def test_heating_that_starts_during_the_action_counts(tools):
+    state = tools.building_state
+
+    def later(building_id, at):
+        tools.hvac_kw = 1.4 if at[14:16] == "45" else 0.0
+        return state(building_id, at)
+    tools.building_state = later
+    m = Experiment(experiment(policies=["OPTIMISATION"]), tools).run()["metrics"][0]
+    assert m["energy_kwh"] == 52.5 and m["actions_while_off"] == 0
 
 
 def test_actions_whose_saving_is_made_up_later_are_unnecessary(tools):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bm-agentic-ai"
-version = "0.3.0"
+version = "0.4.0"
 description = "BuildingMind S5: agentic decision cycles (observe, reason, plan, simulate, decide, act, evaluate)"
 requires-python = ">=3.12,<3.13"
 dependencies = [

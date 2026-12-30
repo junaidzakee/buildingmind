@@ -24,7 +24,8 @@ RULE_PEOPLE = 5                         # the specification's rule: IF occupancy
 def summarise_state(state: dict[str, Any]) -> dict[str, Any]:
     building = state.get("building", {})
     parts = [building.get(k) for k in ("heating_power_kw", "cooling_power_kw") if building.get(k) is not None]
-    hvac = sum(parts) if parts else building.get("hvac_power_kw")
+    signed = building.get("hvac_power_kw")              # one meter for both: heating positive, cooling negative
+    hvac = sum(abs(p) for p in parts) if parts else None if signed is None else abs(signed)
     zones = [{"zone_id": z["zone_id"], "air_temperature_degc": z.get("air_temperature_degc"), "setpoint_degc": z.get("setpoint_degc"),
               "hvac_mode": z.get("hvac_mode"), "valve_position": z.get("valve_position"), "occupancy": z.get("occupancy")}
              for z in state["zones"]]
@@ -40,6 +41,13 @@ def hvac_running(observation: dict[str, Any]) -> bool:
         return observation["hvac_kw"] > RUNNING_KW
     valves = [z["valve_position"] for z in observation["zones"] if z["valve_position"] is not None]
     return not valves or max(valves) > VALVE_OPEN
+
+
+def running_zones(observation: dict[str, Any]) -> set[str]:
+    """The zones heating or cooling runs in now; what is not measured counts as running."""
+    if not hvac_running(observation):
+        return set()
+    return {z["zone_id"] for z in observation["zones"] if z["valve_position"] is None or z["valve_position"] > VALVE_OPEN}
 
 
 def people(zone: dict[str, Any], synthetic: float | None) -> float | None:

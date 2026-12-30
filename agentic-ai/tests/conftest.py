@@ -74,6 +74,7 @@ class FakeTools:
         self.rebound = 0.0                          # share of the saving used again later in the day
         self.incomplete_days: set[str] = set()
         self.no_setpoints = False
+        self.valves: dict[str, float] = {}
         self.agent_policy = {"building_id": "b-x", "kill_switch": False, "unnecessary_action_threshold_pct": 2.0, "zones": [
             {"zone_id": z, "autonomy_mode": "RECOMMEND", "allowed_actions": ["HVAC_REDUCE", "SET_SETPOINT", "NO_ACTION"],
              "hard_t_min_degc": 18.0, "hard_t_max_degc": 28.0, "max_actions_per_hour": 2} for z in ZONES]}
@@ -91,7 +92,7 @@ class FakeTools:
         self._called("building_state")
         return {"building_id": building_id, "at": at or AT, "freshness_s": 0 if at else 10**8, "weather": {"outdoor_temperature_degc": 3.3},
                 "building": {"electric_power_kw": 0.29, "electric_power_gross_kw": 0.34, "heating_power_kw": self.hvac_kw, "cooling_power_kw": 0.0},
-                "zones": [{"zone_id": z, "air_temperature_degc": 21.8, "setpoint_degc": 22.5, "hvac_mode": "HEATING", "valve_position": 0.7,
+                "zones": [{"zone_id": z, "air_temperature_degc": 21.8, "setpoint_degc": 22.5, "hvac_mode": "HEATING", "valve_position": self.valves.get(z, 0.7),
                            "occupancy": {"count": None, "presence": p, "source": "MEASURED_PRESENCE"}} for z, p in self.presence.items()]}
 
     def forecast(self, building_id, target, issue_time, horizons):

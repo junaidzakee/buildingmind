@@ -8,6 +8,7 @@
 A week takes about five minutes without a language model. All numbers are simulations with the digital twin. The table adds up
 the finished comparisons of each building and policy; a period that was run twice counts once (the newest), and a day that
 is also part of a longer finished period counts with that. Every language model has its own AGENTIC row.
+Only results of the current scoring count (docs/research/S5_AGENTIC_AI.md, "Scoring 2").
 Reads BM_DEV_USER_PASSWORD from .env; prints no secret.
 """
 import json
@@ -59,6 +60,9 @@ def table():
     show(call("GET", "/experiments", token("viewer"))[1]["experiments"])
 
 
+SCORING = 2
+
+
 def once(rows):
     """{period: value} without the periods that lie inside a longer one of the same row."""
     return [v for (a, b), v in rows.items() if not any((c, d) != (a, b) and c <= a and b <= d for c, d in rows)]
@@ -68,6 +72,8 @@ def show(experiments):
     table = {}                                  # (building, policy, model) -> {(start, end): (result, metrics)}
     for e in experiments:                       # newest first
         result = e.get("result") or {}
+        if result.get("scoring", 1) != SCORING:
+            continue
         for m in result.get("metrics", []):
             if m["weights"] == {"alpha": 0.6, "beta": 0.3, "gamma": 0.1}:
                 period = result["period"]["start"], result["period"]["end"]

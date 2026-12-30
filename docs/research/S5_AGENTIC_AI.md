@@ -129,25 +129,30 @@ exhaustive search, always 0.5, never acting and the rule. Five seeds, mean and r
 ### 4.1 The three policies (2026-12-30, simulated)
 
 27 days for each building: four weeks without 2021-05-14, 567 decisions per policy. Repeat the table with
-`python3 tests/e2e/compare-policies.py table`; the runs are jobs of type `agentic-ai.experiment`.
+`python3 tests/e2e/compare-policies.py table`; the runs are jobs of type `agentic-ai.experiment`. These are the results of scoring 2,
+which counts an action only where heating or cooling was measured as running (rule and reason below).
 
 | Building | Policy | HVAC energy, kWh | Saving | Added comfort violation, zone-h | Peak, kW | Actions | Unnecessary | Decision accuracy | Response, s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | SolAce | no action | 777.3 | | (88.5 already there) | 3.51 | | | | |
-| SolAce | `RULE_BASED` | 569.6 | 26.7% | 4.50 | 3.51 | 460 | 4 | 84.3% | 0.87 |
-| SolAce | `OPTIMISATION` | 536.9 | 30.9% | 4.50 | 3.51 | 473 | 2 | 100% | 2.48 |
-| SolAce | `AGENTIC` | one week only, below | | | | | | | |
+| SolAce | `RULE_BASED` | 585.5 | 24.7% | 4.50 | 3.51 | 460 | 109 | 84.3% | 0.79 |
+| SolAce | `OPTIMISATION` | 553.0 | 28.9% | 4.50 | 3.51 | 473 | 93 | 100% | 2.26 |
+| SolAce | `AGENTIC` | no result with scoring 2 | | | | | | | |
 | DFAB | no action | 1378.7 | | (1461.75 already there) | 7.25 | | | | |
-| DFAB | `RULE_BASED` | 1046.1 | 24.1% | 84.00 | 7.25 | 409 | 11 | 75.8% | 2.35 |
-| DFAB | `OPTIMISATION` | 969.2 | 29.7% | 90.75 | 7.25 | 487 | 12 | 99.5% | 15.05 |
+| DFAB | `RULE_BASED` | 1088.2 | 21.1% | 71.25 | 7.25 | 409 | 81 | 75.8% | 2.07 |
+| DFAB | `OPTIMISATION` | 1036.9 | 24.8% | 75.75 | 7.25 | 487 | 78 | 99.5% | 13.38 |
 | DFAB | `AGENTIC` | not run | | | | | | | |
 
 Saving per week, rule / optimiser:
 
 | Building | 2020-08-17 | 2020-11-23 | 2021-02-08 | 2021-05-10 |
 | --- | --- | --- | --- | --- |
-| SolAce | 38.9 / 41.1% | 37.3 / 43.1% | 13.5 / 17.1% | 35.6 / 41.5% |
-| DFAB | 35.7 / 38.3% | 32.4 / 37.7% | 9.9 / 17.4% | 36.0 / 42.9% |
+| SolAce | 38.9 / 41.1% | 35.8 / 41.6% | 11.5 / 14.9% | 16.7 / 23.1% |
+| DFAB | 35.0 / 37.4% | 26.7 / 30.8% | 7.9 / 11.8% | 25.6 / 33.5% |
+
+The first scoring, which also credited actions while heating and cooling were off, gave (rule / optimiser) 26.7 / 30.9% in SolAce
+and 24.1 / 29.7% in DFAB; per week 38.9 / 41.1, 37.3 / 43.1, 13.5 / 17.1 and 35.6 / 41.5% in SolAce and 35.7 / 38.3, 32.4 / 37.7,
+9.9 / 17.4 and 36.0 / 42.9% in DFAB. These numbers are replaced and should not be quoted as results.
 
 What this shows, and what it does not:
 
@@ -160,13 +165,20 @@ What this shows, and what it does not:
 - The optimiser's accuracy of about 100% says that it finds the optimum of the twin it is judged with. It does not say that the
   decisions are right in a building.
 - The highest peak is unchanged in both buildings, because no policy lowered it in the February week, which has the highest
-  demand. In DFAB the peak of the August and November weeks rose (3.26 to 3.29 kW, 3.40 to 3.69 kW, optimiser).
-- The saving expected at a decision (4 hours) and the action's own effect over the day differ strongly in the February week
-  (mean error 69 to 74 percentage points in SolAce, 9 to 14 in DFAB).
+  demand. In DFAB the peak of the August and November weeks rose (3.26 to 3.28 kW, 3.40 to 3.67 kW, optimiser).
+- Many actions are unnecessary, most of them in the May week (SolAce 83 of the optimiser's 109, DFAB 66 of 110): rule and
+  optimiser act although little or no heating or cooling runs. The optimiser compares percentages, and a few percent of almost
+  nothing passes its 2% threshold. Actions with nothing running at all: rule 104 and optimiser 91 in SolAce, 59 and 55 in DFAB.
+- The saving expected at a decision (4 hours) and the action's own effect over the day still differ in SolAce's February week (mean
+  error 26 to 35 percentage points; 69 to 74 with the first scoring). In the other weeks it is at most 7.
+- Without actions the 24-hour run is not the meter either. Its energy against hourly meter readings (absolute values): SolAce 126 / 132,
+  274 / 238, 352 / 197 and 25 / 20 kWh, DFAB 361 / 312, 389 / 446, 570 / 473 and 59 / 48 kWh for the four weeks. SolAce in February
+  is far too high, so its result is the least reliable.
 - Response times were measured with four days running at once on one laptop and one twin, so they are upper values.
-- **`AGENTIC` has run on one of the four weeks, in SolAce only**, and saved less there than the other two; see below.
+- **`AGENTIC` has no result with scoring 2 and with the present agent.** The runs below used the first scoring and the agent before its
+  change; they cannot be compared with the tables above.
 
-**First agentic day (2026-12-30, simulated).** SolAce, 2020-08-17, the first day of the first week; Gemini `gemini-3.5-flash-lite`
+**First agentic day (2026-12-30, simulated, first scoring).** SolAce, 2020-08-17, the first day of the first week; Gemini `gemini-3.5-flash-lite`
 on the free tier; 21 decisions, none of them fell back to the optimiser.
 
 | Policy | HVAC energy, kWh | Saving | Added comfort violation, zone-h | Actions | Decision accuracy | Response, s |
@@ -181,7 +193,7 @@ with a real language model and is slower. The first live decision showed two thi
 `gemini-3.6-flash` were overloaded (HTTP 503 or no answer), and the model once called two empty rooms occupied in its assessment.
 Such a sentence changes no number, because the twin and the optimiser use the measured data.
 
-**First agentic week (2026-12-30, simulated).** SolAce, 2021-02-08 to 02-15, all seven days; the same model; 147 decisions, 2 of
+**First agentic week (2026-12-30, simulated, first scoring).** SolAce, 2021-02-08 to 02-15, all seven days; the same model; 147 decisions, 2 of
 them fell back to the optimiser. This week was chosen before any agentic result of it was seen, because the policies can differ
 there: acting is not always best. The rows of the rule and the optimiser are their earlier runs on the same week.
 
@@ -210,11 +222,17 @@ zones to 0.5 for an hour at each of them saves 0.34 kWh in total when the twin s
 24-hour run credits 38.9 kWh (each hour alone, so the sum counts some energy more than once). This favours a policy that acts
 at such hours. It is a likely reason for the large difference between expected saving and own effect in that week, and it means that:
 
-- the savings of all policies in the February week are too high, by an amount that is not known. The other weeks were not checked;
+- the first scoring gave savings that were too high for all policies, in seven of the eight weeks (all but SolAce in August);
 - the agent is right to do nothing at those hours, although the score counts it as a loss;
 - a triage that also looks at the next 4 hours was tried and taken out again: it scored more only through this effect.
 
-The scoring was fixed before the first run and is not changed here.
+**Scoring 2, written down on 2026-12-30 before anything was scored with it.** An action counts in a zone only if heating or cooling was
+measured as running there during the hour of the action: the building's meter above 0.05 kW and the zone's valve more than 5% open,
+in at least one of its four 15-minute steps. What is not measured counts as running. The other parts of an action are left out of
+the 24-hour run, and an action of which nothing counts has an own effect of 0, so it is unnecessary. The rule is the same for every
+policy, and the policies' decisions do not change. Decision accuracy keeps its definition: it judges the decision against the
+twin's 4-hour run, which starts from the measured state. All policies are scored again on all four weeks; results of the first
+scoring are not mixed with these. What this does not repair: the 24-hour run without actions also differs from the meter.
 
 **Changed after the first agentic week: the optimiser searches every zone.** Before, it varied only the zones that the language model
 named, and the cycle ended if no proposal was usable. Now the proposals are starting points; for a zone that is named the model's
@@ -223,6 +241,9 @@ stand-in that always names a single zone: 2020-12-14 to 16 and 2021-01-11 to 13 
 optimiser's result (47.2, 59.6 and 45.0 kWh). In a comparison the catalogue has one action type and one duration, so the language
 model can now hardly change the energy result there: a tie with the optimiser is by design and no evidence of the model's
 skill. In live use it still chooses action type and duration, and explains.
+
+**Signed meter (found 2026-12-30).** DFAB has one meter for heating (positive) and cooling (negative). The agent took cooling for "off",
+so its triage would have ended every summer cycle in DFAB. It now uses the magnitude. No agentic run of DFAB had been made.
 
 **No agentic result with this change yet.** The February week was repeated twice on 2026-12-30 and both runs failed by the rule of
 section 3 (more than 5% fallbacks): 9 of 147 decisions, reason not recorded at that time, then 34 of 147, of which 30 at a rate limit
@@ -252,7 +273,7 @@ would then no longer be a fair test.
 
 ### 4.3 Open
 
-- The agentic row for the other three weeks in SolAce and all four in DFAB: about 990 decisions, each with at most one call to the
-  language model, and the February week again with the changed agent. The free Gemini key allows 500 calls a day.
-- A scoring that does not credit actions while heating and cooling are off (section 4.1), and all policies scored again with it.
+- The agentic row, all four weeks in both buildings, with the present agent and scoring 2: about 1,130 decisions, each with at most one
+  call to the language model. The free Gemini key allows 500 calls a day.
+- The optimiser and the rule act at hours when nothing runs; a check as in the agent's triage would avoid it.
 - `GET /internal/telemetry/series` is in the contract but not built; the agent takes the measured state from the digital twin.
