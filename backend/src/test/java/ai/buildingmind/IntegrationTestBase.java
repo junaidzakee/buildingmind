@@ -25,7 +25,8 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
  * real Flyway migrations. One container is shared by all test classes; each test starts
  * from empty application tables.
  */
-@SpringBootTest
+// Test classes share one database: only the class that tests the relay runs one (a dynamic property overrides this).
+@SpringBootTest(properties = "bm.events.relay-enabled=false")
 @AutoConfigureMockMvc
 public abstract class IntegrationTestBase {
 
@@ -82,6 +83,10 @@ public abstract class IntegrationTestBase {
 
     protected static JwtRequestPostProcessor researcher() {
         return user("researcher", "RESEARCHER");
+    }
+
+    protected static JwtRequestPostProcessor operator() {
+        return user("operator", "OPERATOR");
     }
 
     protected static JwtRequestPostProcessor admin() {

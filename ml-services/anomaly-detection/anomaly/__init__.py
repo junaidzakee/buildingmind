@@ -1,7 +1,7 @@
 """BuildingMind S3: explainable, context-aware energy anomaly and waste detection."""
 
 SERVICE = "anomaly-detection"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 CONTRACT_VERSION = "1.0.0"
 STEP_MIN = 15
 TRAIN_JOB = "anomaly.train"

@@ -84,6 +84,9 @@ services:
       BM_BACKEND_CLIENT_SECRET: ${BM_BACKEND_CLIENT_SECRET:-}
       BM_FORECASTING_URL: http://forecasting:8101
       BM_OCCUPANCY_URL: http://occupancy-comfort:8102
+      BM_ANOMALY_URL: http://anomaly-detection:8103
+      # Decision cycles for HIGH and CRITICAL anomalies: off while empty; http://agentic-ai:<port> once S5 exists.
+      BM_AGENT_URL: ${BM_AGENT_URL:-}
     volumes:
       - uploads:/var/lib/buildingmind/uploads
     ports:

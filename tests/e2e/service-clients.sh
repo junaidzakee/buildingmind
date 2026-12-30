@@ -41,9 +41,9 @@ tmp = pathlib.Path(os.environ["TMP"])
 env = dict(l.split("=", 1) for l in (tmp / ".env").read_text().splitlines() if "=" in l)
 SCOPES = ("forecast:read occupancy:read comfort:evaluate anomaly:read anomaly:write twin:read twin:simulate optimize:run "
           "ml:train ingest:run agent:run agent:recommend jobs:read").split()
-ALLOWED = {"bm-backend": ("BM_BACKEND_CLIENT_SECRET", {"forecast:read", "occupancy:read", "comfort:evaluate"}),
+ALLOWED = {"bm-backend": ("BM_BACKEND_CLIENT_SECRET", {"forecast:read", "occupancy:read", "comfort:evaluate", "anomaly:read", "anomaly:write", "agent:run"}),
            "bm-anomaly-detection": ("BM_ANOMALY_CLIENT_SECRET", {"forecast:read"}),
-           "bm-agentic-ai": ("BM_AGENTIC_CLIENT_SECRET", {"occupancy:read", "comfort:evaluate"}),
+           "bm-agentic-ai": ("BM_AGENTIC_CLIENT_SECRET", {"occupancy:read", "comfort:evaluate", "anomaly:read"}),
            "bm-optimization": ("BM_OPTIMIZATION_CLIENT_SECRET", {"comfort:evaluate"}),
            "bm-digital-twin": ("BM_TWIN_CLIENT_SECRET", {"comfort:evaluate"})}
 bad = []

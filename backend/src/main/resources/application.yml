@@ -42,6 +42,18 @@ spring:
             client-secret: ${BM_BACKEND_CLIENT_SECRET:}
             authorization-grant-type: client_credentials
             scope: occupancy:read,comfort:evaluate
+          anomaly-detection:
+            provider: keycloak
+            client-id: ${BM_SERVICE_CLIENT_ID:bm-backend}
+            client-secret: ${BM_BACKEND_CLIENT_SECRET:}
+            authorization-grant-type: client_credentials
+            scope: anomaly:read,anomaly:write
+          agentic-ai:
+            provider: keycloak
+            client-id: ${BM_SERVICE_CLIENT_ID:bm-backend}
+            client-secret: ${BM_BACKEND_CLIENT_SECRET:}
+            authorization-grant-type: client_credentials
+            scope: agent:run
         provider:
           keycloak:
             token-uri: ${BM_TOKEN_URI:http://localhost:8081/realms/buildingmind/protocol/openid-connect/token}
@@ -93,6 +105,24 @@ bm:
       # S2's slowest answer, a comfort forecast for 5 zones and 4 horizons with cold models, took 0.9 s on
       # the development laptop; 30 s leaves room for a busy machine or a network model's cold start.
       read-timeout: ${BM_OCCUPANCY_READ_TIMEOUT:30s}
+    anomaly-detection:
+      url: ${BM_ANOMALY_URL:http://localhost:8103}
+      connect-timeout: 2s
+      # Detection on a 7-day window loads two extra days and scores every zone.
+      read-timeout: ${BM_ANOMALY_READ_TIMEOUT:60s}
+    agentic-ai:
+      # Empty: no decision cycles are started from anomalies.
+      url: ${BM_AGENT_URL:}
+      connect-timeout: 2s
+      read-timeout: ${BM_AGENT_READ_TIMEOUT:10s}
+  events:
+    relay-enabled: ${BM_EVENT_RELAY_ENABLED:true}
+    ticket-ttl: 60s
+    heartbeat: 15s
+  agent:
+    # Objective weights sent with cycles started from anomalies (J = alpha*E + beta*C + gamma*D).
+    weights: { alpha: 0.6, beta: 0.3, gamma: 0.1 }
+    retry-delay: 5s
 
 logging:
   pattern:

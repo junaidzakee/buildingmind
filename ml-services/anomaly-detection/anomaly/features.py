@@ -16,6 +16,9 @@ Context baseline: expected consumption given only what the building does not con
 local time, occupancy (or the operating schedule: setpoints, equipment mode). HVAC state
 (valves, temperatures) is deliberately not a baseline input, so HVAC waste is not explained
 away. One gradient-boosted regressor per energy signal, fitted on training rows only.
+More measured people never lower the expected load (MORE_PEOPLE_NEVER_LESS): with few
+training days the unconstrained fit learned the opposite in one ROBOD room, so a crowded room looked more
+anomalous than an empty one. Synthetic schedules are not constrained: they are not people.
 
 Scaling: robust (median, IQR floored at half the standard deviation) from training rows,
 clipped to +-50; missing context inputs are
@@ -39,6 +42,8 @@ HVAC_STATE = ("zone_temperature", "valve_mean", "cooling_valve", "heating_valve"
               "mixed_air_temperature", "fan_speed", "damper_position", "setpoint_error", "supply_air_flow",
               "outdoor_air_flow")
 CALENDAR = ("hour_sin", "hour_cos", "dow_sin", "dow_cos", "is_weekend")
+MORE_PEOPLE_NEVER_LESS = ("occupancy_count", "occupied")
+PEOPLE_MAY_LOWER = ("heating_power", "hvac_power")   # people heat a room; hvac_power is signed on DFAB
 CLIP = 50.0
 # input set -> (residual against the baseline, weather/calendar/occupancy/schedule, HVAC state)
 INPUT_SETS = {"CONTEXT": (True, True, True), "ENERGY_ONLY": (False, False, False),
@@ -52,6 +57,14 @@ def calendar(index: pd.DatetimeIndex, timezone: str) -> pd.DataFrame:
                          "dow_sin": np.sin(2 * np.pi * local.day_of_week / 7),
                          "dow_cos": np.cos(2 * np.pi * local.day_of_week / 7),
                          "is_weekend": (local.day_of_week >= 5).astype(float)}, index=index)
+
+
+def fit_baseline(B: pd.DataFrame, target: str, y: pd.Series) -> HistGradientBoostingRegressor:
+    """Expected value of one energy signal from context (people constraint: module docstring)."""
+    limit = [int(target not in PEOPLE_MAY_LOWER and c in MORE_PEOPLE_NEVER_LESS) for c in B.columns]
+    return HistGradientBoostingRegressor(max_iter=200, learning_rate=0.08, max_leaf_nodes=31, min_samples_leaf=40,
+                                         random_state=42, monotonic_cst=limit if any(limit) else None,
+                                         ).fit(B.to_numpy(dtype=float), y.to_numpy(dtype=float))
 
 
 def _energy(frame: pd.DataFrame, targets: list[str]) -> pd.DataFrame:
@@ -122,10 +135,7 @@ class FeatureBuilder:
             rows = train & frame[t].notna().to_numpy()
             if rows.sum() < 100:
                 raise ValueError(f"too few training rows with {t}: {int(rows.sum())}")
-            model = HistGradientBoostingRegressor(max_iter=200, learning_rate=0.08, max_leaf_nodes=31,
-                                                  min_samples_leaf=40, random_state=42)
-            self.baselines[t] = model.fit(B.loc[rows, self.baseline_inputs].to_numpy(dtype=float),
-                                          frame.loc[rows, t].to_numpy(dtype=float))
+            self.baselines[t] = fit_baseline(B.loc[rows, self.baseline_inputs], t, frame.loc[rows, t])
         _, context, hvac = self._sets()
         groups = (*((WEATHER, OCCUPANCY, SCHEDULE) if context else ()), *((HVAC_STATE,) if hvac else ()))
         self.context_columns = [c for g in groups for c in g if c in frame and frame.loc[train, c].notna().any()] + (

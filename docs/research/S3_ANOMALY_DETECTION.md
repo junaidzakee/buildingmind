@@ -1,6 +1,6 @@
 # S3 — Context-aware, explainable energy anomaly and waste detection: method and evaluation
 
-Status: service `anomaly-detection` 0.1.0, merged into `main` on 2026-12-09 (PR #3). All numbers below come from models stored in `ml.model` (module `anomaly-detection`), trained and evaluated on 2026-12-07 (LBNL) and 2026-12-09 (buildings). Figures are drawn from those stored metrics by `anomaly.experiments figures`.
+Status: service `anomaly-detection` 0.2.0 (0.1.0 merged on 2026-12-09, PR #3; what changed since is in section 9). The context-aware autoencoder is ACTIVE for all four buildings on the local stack since 2026-12-30. All numbers below come from models stored in `ml.model` (module `anomaly-detection`), trained and evaluated on 2026-12-07 (LBNL), 2026-12-09 (DFAB, UMAR) and 2026-12-30 (SolAce, ROBOD). Figures are drawn from those stored metrics by `anomaly.experiments figures`.
 
 **Labelled and unlabelled results are kept apart throughout.**
 - **Labelled:** only the LBNL fan-coil-unit fault dataset (`lbnl-fdd-fcu`) has anomaly labels. It is a **simulation**: one fault per run, labelled per run, not per step. Its results measure detection of simulated HVAC faults (section 4).
@@ -47,6 +47,7 @@ Data rules:
 
 **Context baseline.** One gradient-boosted regressor per meter. It is fitted on training rows only, from inputs the building does not control: weather (outdoor temperature, humidity, solar irradiance, dew point, where present), local time, occupancy or schedule, setpoints and equipment mode.
 - HVAC state (valves, temperatures) is **deliberately not** a baseline input. Otherwise the baseline would learn the faulty HVAC behaviour and explain HVAC waste away.
+- **More measured people never lower the expected load** (a monotone constraint on `occupancy_count` and `occupied`, for every meter except heating and signed HVAC power). Without it, ROBOD's 18 training days taught the baseline the opposite in room 5 (section 9). Synthetic schedules are not constrained.
 - Its prediction is the event's `expected_kw`.
 - When `BM_FORECASTING_URL` is set and S1 covers every step of the window, S1 `/v1/expected-consumption` replaces it for the building scope. The call carries S3's own service-account token (Keycloak client `bm-anomaly-detection`, scope `forecast:read`).
 - `explanation.expected_from` always names the source. An S1 failure is stated as evidence in the event.
@@ -149,7 +150,7 @@ Contributions are per-feature squared reconstruction errors (autoencoders), abso
 - A named detector uses the newest READY or ACTIVE model of that detector with the requested `context_aware` setting.
 - Windows over 7 days run as a job in 7-day chunks.
 
-No building model is activated by the experiments. Activation is an operator decision; section 6 gives our recommendation.
+No building model is activated by the experiments. Activation is an operator decision; section 6 gives our recommendation, which was applied on 2026-12-30.
 
 ## 3. Splits
 
@@ -261,10 +262,10 @@ None of these is accuracy. Every event below is a **candidate** for operator rev
 
 | Building | Load | Mean load (kW) | Baseline MAE (kW) |
 | --- | --- | --- | --- |
-| SolAce | Gross consumption | 0.215 | 0.054 |
+| SolAce | Gross consumption | 0.215 | 0.055 |
 | UMAR | Electric, total | 0.214 | 0.101 |
 | DFAB | Electric, **net of PV** | 0.004 | 0.353 |
-| ROBOD rooms 1–5 | Room load | 1.9–10.6 | 0.80–6.32 |
+| ROBOD rooms 1–5 | Room load | 1.9–10.6 | 0.81–6.16 |
 
 DFAB's net load averages near zero because PV export offsets consumption. With no gross meter, waste estimates on DFAB are relative to a PV-affected baseline (section 8).
 
@@ -274,9 +275,9 @@ The baseline residuals the detectors train on are in-sample. On LBNL the baselin
 
 ![Alarm rates](figures/s3/s3_buildings_alarm_rate.png)
 
-- **SolAce:** 0.35–1.35% on test, close to the nominal 1%.
+- **SolAce:** 0.37–1.35% on test, close to the nominal 1%.
 - **DFAB and UMAR:** 0.30–2.72%.
-- **ROBOD:** 2.6–3.4% for most detectors. Its test weeks are the semester break, so a distribution shift is expected (rooms cooled while nearly empty, see 5.3). Isolation Forest stays at 0.74–1.22%.
+- **ROBOD:** 2.6–3.6% for most detectors. Its test weeks are the semester break, so a distribution shift is expected (rooms cooled while nearly empty, see 5.3). Isolation Forest stays at 0.74–0.91%.
 
 Higher test alarm rates mean either a real change in operation or drift. Without labels the two cannot be separated.
 
@@ -286,19 +287,19 @@ Selected rows; all 40 models are in `ml.model`. "Detector" and "rule" events are
 
 | Building (test period) | Detector, features | Events | Detector / rule events | Unexpected consumption | Empty-room load | HVAC inefficiency | Sensor fault | Other | Severity L/M/H/C | Estimated waste (kWh) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| SolAce (1 year) | Autoencoder, context | 371 | 66 / 305 | 33 | 147 | 154 | 17 | 20 | 44/249/65/13 | 124 |
-| SolAce | Isolation Forest, context | 332 | 27 / 305 | 17 | 139 | 155 | 17 | 4 | 13/241/65/13 | 129 |
+| SolAce (1 year) | Autoencoder, context | 369 | 63 / 306 | 31 | 148 | 154 | 17 | 19 | 37/255/65/12 | 122 |
+| SolAce | Isolation Forest, context | 335 | 31 / 304 | 18 | 138 | 155 | 17 | 7 | 16/241/66/12 | 127 |
 | UMAR (1 year) | Autoencoder, context | 228 | 96 / 132 | 59 | — | 134 | 1 | 34 | 57/146/25/0 | 29 |
 | UMAR | Isolation Forest, context | 432 | 300 / 132 | 97 | — | 141 | 1 | 193 | 227/171/33/1 | 54 |
 | DFAB (1 year) | Autoencoder, context | 171 | 154 / 17 | 119 | — | 17 | 0 | 35 | 131/23/9/8 | 740 |
 | DFAB | Isolation Forest, context | 197 | 180 / 17 | 165 | — | 17 | 0 | 15 | 130/47/12/8 | 815 |
-| ROBOD (23 days, 5 rooms) | Autoencoder, context | 81 | 18 / 63 | 6 | 66 | — | — | 9 | 5/53/22/1 | 1,344 |
-| ROBOD | Isolation Forest, context | 78 | 17 / 61 | 3 | 67 | — | — | 8 | 11/46/20/1 | 1,267 |
+| ROBOD (23 days, 5 rooms) | Autoencoder, context | 83 | 22 / 61 | 7 | 65 | — | — | 11 | 8/48/26/1 | 1,340 |
+| ROBOD | Isolation Forest, context | 74 | 10 / 64 | 1 | 67 | — | — | 6 | 5/47/21/1 | 1,255 |
 
 What the events show:
 - **HVAC inefficiency on NEST** comes mostly from `setpoint_unmet` (valve ≥ 95% open with the zone > 1.5 K from setpoint for ≥ 2 h, not within 2 h of a setpoint change). Detector events are typed HVAC when a rule fires inside them, and are folded into a longer rule incident (2.5). On DFAB the condition lasts weeks at a time (17 incidents covering about 124 days of the test year): a persistent state, not short faults, resting on an unconfirmed setpoint (2.4). These incidents are the same for every DFAB model and carry most of DFAB's estimated waste (695–886 kWh across the ten models) and its 8 CRITICAL events. Without labels we cannot say how many are real faults.
 - **Empty-room load on SolAce** means "both monitored rooms showed no presence". The flat has other rooms, so these are weaker than ROBOD's room-level events.
-- **ROBOD** produces 64–69 empty-room events in 23 test days (semester break), with about 1,270–1,360 kWh above the rooms' usual empty load. Rule events are identical across detectors, and most detectors flag largely the same steps (mean Jaccard 0.50–0.61; Isolation Forest 0.11–0.21 is the exception). This is the most consistent unlabelled signal in the data: rooms cooled and ventilated while empty. It is still unconfirmed.
+- **ROBOD** produces 64–69 empty-room events in 23 test days (semester break), with about 1,250–1,360 kWh above the rooms' usual empty load. Rule events are identical across detectors, and most detectors flag largely the same steps (mean Jaccard 0.50–0.60; Isolation Forest 0.12–0.16 is the exception). This is the most consistent unlabelled signal in the data: rooms cooled and ventilated while empty. It is still unconfirmed.
 - **Sensor faults** are rare after the rule fixes in section 7. Before them, net-of-PV and signed meters, and meters idling at 0.001 kW, produced several hundred false sensor-fault events per year.
 
 ### 5.4 Operator load: detector events against rule events
@@ -320,11 +321,11 @@ Detector alarms are bounded by the 1% alarm rate set on validation. **Rules have
 
 Mean Jaccard overlap of flagged test steps with the other nine models of the same building:
 - NEST: 0.03–0.41 (DFAB 0.03–0.27, UMAR 0.07–0.35, SolAce 0.18–0.41);
-- ROBOD: 0.11–0.61.
+- ROBOD: 0.12–0.60.
 
 **The detectors mostly flag different steps.** On unlabelled data the choice of detector changes which events an operator sees. This is why the selection below uses the labelled benchmark rather than agreement.
 
-## 6. Recommendation (not applied)
+## 6. Recommendation (model applied on 2026-12-30)
 
 For the real buildings we recommend:
 - the **context-aware autoencoder** as ACTIVE model. It was selected on validation among the served sets and is the best of them on the labelled test (0.704). Its labelled advantage comes from the HVAC-state channels (4.1), not from context; context is kept because it supplies each event's expected load, deviation and waste estimate;
@@ -333,7 +334,7 @@ For the real buildings we recommend:
 
 Isolation Forest (context) is a close alternative on the labelled test (0.699) and cheaper to train.
 
-Activation is left to the operator (`POST /v1/models/{id}/activate`). The experiments activate nothing.
+Activation is left to the operator (`POST /v1/models/{id}/activate`). The experiments activate nothing. The project owner approved the recommended model on 2026-12-30; it is ACTIVE for DFAB, UMAR, SolAce and ROBOD. The review of rule events by an operator has not been done.
 
 ## 7. Fixes made during evaluation
 
@@ -397,8 +398,46 @@ Two findings are documented, not changed: DFAB's setpoint semantics (2.4), and t
 12. **Rules have no alarm budget** and their real-building false-positive rate is unknown (5.4).
 13. **The context-aware gain on the labelled data comes from HVAC channels** (4.1). No labelled data tests the value of occupancy or weather context for detection.
 14. **Detectors train on in-sample baseline residuals** (5.1). Out-of-fold residuals would give a truer "normal" for the residual features and the explanations.
-15. **Not built yet:** degradation tracking for slow faults; SHAP explanations; per-building alarm-rate tuning; CI.
+15. **Not built yet:** degradation tracking for slow faults; SHAP explanations; per-building alarm-rate tuning.
 16. **Rolling features lag a spike.** On DFAB a 3.86 kW spike at 22:15 (0.60 kW expected) scored below the threshold; its 1-h variability crossed it at 23:00, when the load was nearly normal. The event then reports the 23:00 values, not the spike's.
 17. **Hourly weather inputs.** Outdoor humidity and dew point exist on the hour only; the other three steps of each hour take the median. Test-year mean scores are 0.333 on the hour against 0.29 at other minutes; flags are 80 on the hour against 69–85 at other minutes.
 18. **Net-meter waste is ambiguous** (DFAB): more net import can be extra consumption or lower PV output (2.5).
 19. **One scored week is not a sample of a year.** The DFAB week above has 3 alarms: Poisson uncertainty alone spans roughly 1–9 per week. It covers summer cooling only, and DFAB's daytime net load is export. Weekly test alarm rates range from 0% to 6.85% (5 of 52 weeks have none); monthly rates from 0.20% (October) to 2.64% (February).
+
+## 9. Changes of 2026-12-30 (service 0.2.0)
+
+**1. Occupancy now moves the expected load the right way.** The specification's example is that a load can be normal with 1,000 people and anomalous with 50. The old baseline did the opposite in ROBOD room 5: its expected load fell from 22.9 kW (empty) to 13.5 kW (10 people). The cause is little data: 18 training days, in which load and people were weakly and negatively related in that room. The constraint in section 2.2 was chosen on validation data only; the sum of the five rooms' load errors went from 14.67 to 14.53 kW (room 1 and 5 better, rooms 2 to 4 slightly worse) and SolAce stayed at 0.055 kW. Filling the hourly weather gaps was tried as well and rejected: no lower error.
+
+Expected load by number of people (validation weeks, everything else as observed; `anomaly.experiments context`):
+
+| Room | Empty | Quarter of occupied steps | Median | 90% |
+| --- | --- | --- | --- | --- |
+| 1 | 8.2 kW | 8.6 (2 people) | 10.1 (5) | 12.4 (30) |
+| 2 | 4.7 kW | 7.0 (2) | 7.1 (3) | 8.6 (6) |
+| 3 | 2.1 kW | 2.4 (2) | 2.5 (4) | 2.6 (7) |
+| 4 | 4.8 kW | 5.3 (4) | 5.4 (6) | 6.4 (11) |
+| 5 | 9.4 kW | 10.3 (2) | 10.4 (5) | 10.4 (10) |
+
+**2. What weather and occupancy add to the expected load.** Mean absolute error on validation, kW. The same regressor and settings; `metrics.val_context_ablation` of the ACTIVE models.
+
+| Scope | Time only | + weather | + occupancy | All |
+| --- | --- | --- | --- | --- |
+| DFAB (schedule only) | 0.750 | 0.358 | 0.687 | **0.353** |
+| SolAce (measured presence) | 0.0525 | 0.0565 | **0.0507** | 0.0546 |
+| UMAR (schedule only) | **0.0990** | 0.1009 | 0.0991 | 0.1011 |
+| ROBOD room 1 | 2.69 | 2.97 | **2.57** | 2.87 |
+| ROBOD room 2 | **2.09** | 2.40 | 2.30 | 2.31 |
+| ROBOD room 3 | **0.74** | 0.81 | 0.79 | 0.81 |
+| ROBOD room 4 | 2.17 | 2.36 | **2.15** | 2.39 |
+| ROBOD room 5 | **6.09** | 6.15 | 6.11 | 6.14 |
+
+- On DFAB weather halves the error (its load is net of PV, so sunshine matters most).
+- Measured occupancy lowers the error on SolAce and in ROBOD rooms 1 and 4, by 1 to 4%, and not in rooms 2, 3 and 5.
+- Everywhere else all context together is no better than the time of day, or slightly worse. The full context is kept because each event must state what is expected for its weather and occupancy, not because it predicts better on every building.
+- This measures the expected load, not detection. No labelled data tests context for detection (limitation 13 stands).
+
+**3. Alerts are delivered.** New alerts used to stay in `ops.outbox`. The backend now relays them (contract 1.3.0): live to browsers on `/api/v1/events/stream`, and, for HIGH and CRITICAL, to S5 as the start of a decision cycle. S5 is not built, so that last step is off (`BM_AGENT_URL` is empty) and is tested against a stand-in only; S5's own account can already read the stored anomalies. The alert's `source` and `subject` did not follow the event contract; they do now. Check on a running stack: `python3 tests/e2e/check-anomaly-alerts.py b-robod 2021-10-25T00:00:00Z 2021-11-01T00:00:00Z`.
+
+**4. Models.** The 20 SolAce and ROBOD models were retrained and scored on the test period again, which has no labels and chose nothing. The previous 20 are RETIRED. DFAB, UMAR and LBNL have no measured occupancy, so their models are unchanged. The context-aware autoencoder stays the choice made on LBNL validation weeks.
+
+On the local stack S1 supplies the expected load of the NEST buildings, so an event's numbers there can differ from section 7: the two DFAB incidents of 1–8 August 2022 are both rated HIGH.
