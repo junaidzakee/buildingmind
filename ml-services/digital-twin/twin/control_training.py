@@ -59,7 +59,7 @@ import pandas as pd
 
 from bm_common import db, registry, validation
 from bm_common.problems import ApiError
-from twin import SERVICE, control, rc
+from twin import SERVICE, control, daily_energy, rc
 from twin.data import LOOKBACK, Loaded, building_info, load, meter, window
 
 log = logging.getLogger("bm.twin.control")
@@ -236,10 +236,11 @@ def weather_x(loaded: Loaded) -> np.ndarray:
 
 def score_power(loaded: Loaded, rows: np.ndarray, tbundle: dict[str, Any], power: dict[str, Any],
                 ctrls: dict[str, dict[str, float]] | None, frames: dict[str, pd.DataFrame],
-                whatif: bool = False) -> dict[str, Any]:
+                whatif: bool = False, arrays: dict[str, np.ndarray] | None = None) -> dict[str, Any]:
     """15-min thermal power errors (measured valves) and 24-h thermal energy errors for the model
     from measured valves, the model from closed-loop valves (every power zone controlled), yesterday's
-    measured energy and the weather-only regression, on the same 24-h runs."""
+    measured energy, the weather-only regression and, where fitted, the daily energy estimate, on the same
+    24-h runs. arrays, if given, receives the runs' energies and weather change (to fit that estimate)."""
     zones = power["zones"]
     P = loaded.weather["hvac_power"].to_numpy(float)
     q = zone_q(loaded, tbundle, zones)
@@ -302,6 +303,13 @@ def score_power(loaded: Loaded, rows: np.ndarray, tbundle: dict[str, Any], power
     out["energy"] = {"runs": float(len(starts)), "meter_mean_kwh": float(E_meter.mean()),
                      "model_measured_valves": err(E_measured_valves), "model_closed_loop": err(E_closed),
                      "persistence_yesterday": err(E_yesterday), "weather_linear": err(E_weather)}
+    change = daily_energy.weather_change(X[:, 0], X[:, 2], starts)
+    if arrays is not None:
+        arrays.update(twin=E_closed, yesterday=E_yesterday, change=change, metered=E_meter)
+    if power.get("daily_energy"):
+        E_daily = daily_energy.estimate(power["daily_energy"]["weights"], E_closed, E_yesterday, change)
+        known = np.isfinite(E_daily)
+        out["energy"]["daily_estimate"] = control.power_errors(E_daily[known], E_meter[known])
     if whatif:
         out["whatif_energy"] = {}
         for case in WHATIF:
@@ -309,6 +317,17 @@ def score_power(loaded: Loaded, rows: np.ndarray, tbundle: dict[str, Any], power
             out["whatif_energy"][case] = {"runs": float(len(starts)), "mean_dE_kwh": float(dE.mean()),
                                           "direction_ok_share": float(np.mean(dE <= 1e-6))}
     return out
+
+
+def with_net_meter(conn, info, loaded: Loaded) -> str | None:
+    """Fills weather['hvac_power'] with heating_power - cooling_power where the building has no hvac_power of its own
+    (amendment 9). Returns the meter's name, or None without a meter."""
+    if "hvac_power" in loaded.weather:
+        return "hvac_power"
+    net, source = meter(conn, info, loaded.grid)
+    if net is not None:
+        loaded.weather["hvac_power"] = net
+    return source
 
 
 def fit_power(loaded: Loaded, train: np.ndarray, val: np.ndarray, tbundle: dict[str, Any],
@@ -736,7 +755,7 @@ def summarise(zones: dict[str, Any], power: dict[str, Any] | None, prefix: str) 
         if "meter_mean_kwh" in en:
             out[f"{prefix}_energy_meter_mean_kwh_24h"] = en["meter_mean_kwh"]
         for name in ("model_measured_valves", "model_closed_loop", "model_closed_loop_m21", "persistence_yesterday",
-                     "weather_linear"):
+                     "weather_linear", "daily_estimate"):
             e = en.get(name, {})
             for k in ("mae", "rmse", "bias"):
                 if k in e:
@@ -757,6 +776,8 @@ def evaluate_locked(conn, row: dict[str, Any], name: str) -> dict[str, Any]:
     info = building_info(conn, row["building_id"])
     start, end = window(info.split, name)
     loaded = load(conn, info, start - LOOKBACK, end)
+    if bundle["power"]:
+        with_net_meter(conn, info, loaded)
     rows = training.mask(loaded.grid, start, end)
     frames = {z: rc.zone_frame(loaded.weather, loaded.zones[z]) for z in tbundle["zones"] if z in loaded.zones}
     m22 = bundle["spec"].get("protocol") == "m2.2"

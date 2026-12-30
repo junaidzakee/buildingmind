@@ -2,7 +2,7 @@
 
 SERVICE = "digital-twin"
 VERSION = "0.2.0"
-CONTRACT_VERSION = "1.2.0"
+CONTRACT_VERSION = "1.3.0"
 STEP_MIN = 15
 TRAIN_JOB = "twin.train"
 EVALUATE_JOB = "twin.evaluate"

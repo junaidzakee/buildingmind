@@ -293,6 +293,9 @@ def compose_scope(building_id: str, tbundle: dict[str, Any], cbundle: dict[str, 
         energy = {"basis": "HVAC_THERMAL", "power_structure": power["structure"],
                   "zero_valve_kw": round(control.zero_valve_kw(fit), 6),
                   "notes": ["thermal energy (heat delivered plus heat removed), not electricity: no cost or CO2"]}
+        others = sorted(z for z, tp in tbundle["zones"].items() if tp["kind"] and z not in power["zones"])
+        if others:
+            energy["notes"].append(f"the meter also covers rooms the twin does not simulate ({', '.join(others)})")
         if power["structure"] not in control.OFFSET_FREE:
             energy["notes"].append(f"power model has a constant offset of {fit['p0_kw']:.3f} kW: cooling differences "
                                    "are biased (milestone-2 model; comparison only)")

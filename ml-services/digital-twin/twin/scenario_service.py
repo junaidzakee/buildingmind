@@ -23,7 +23,7 @@ import shutil
 import uuid
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -36,10 +36,12 @@ from psycopg.types.json import Jsonb
 from bm_common import db
 from bm_common.problems import ApiError
 from bm_common.settings import get_settings
-from twin import CONTRACT_VERSION, SERVICE, comfort, control, execution_guard
+from twin import CONTRACT_VERSION, SERVICE, comfort, control, daily_energy, execution_guard
+from twin import control_training as ct
 from twin import scenario_actions as sa
 from twin import scenario_engine as se
 from twin import scenario_inputs as si
+from twin.data import building_info, load
 from twin.execution_guard import CompatiblePairing
 from twin.scenario_request import INVALID, STEP_MIN, ScenarioRequest, parse_request
 
@@ -64,6 +66,8 @@ class Run:
     outcome: se.ScenarioOutcome
     inputs: si.ScenarioInputs
     flags: tuple[str, ...]
+    daily_weights: tuple[float, ...] | None = None       # the control model's daily energy weights, 24-h runs only
+    day_before: tuple[float, float, float] | None = None  # metered kWh of the 24 h before, changes in weather since
 
 
 def _iso(ts: Any) -> str:
@@ -162,7 +166,9 @@ def simulate(raws: list[dict[str, Any]], candidate_ids: list[str | None], shared
             flags = range_flags(request, compatible, inputs, pairing["scenario_envelope"] or {})
             if flags and request.reject_out_of_distribution:
                 named(i, lambda: _refuse_out_of_range(flags))
-            runs.append(Run(raws[i], candidate_ids[i], outcome, inputs, flags))
+            power = compatible.control.power
+            daily = power.daily_weights if power is not None and request.steps == daily_energy.STEPS else None
+            runs.append(Run(raws[i], candidate_ids[i], outcome, inputs, flags, daily))
         return runs
 
     return execution_guard.run_guarded(pairing["id"], run_all), pairing
@@ -242,7 +248,32 @@ def _assumptions(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(found.values())
 
 
+def day_before(conn: psycopg.Connection, building_id: str, start: pd.Timestamp) -> tuple[float, float, float] | None:
+    """The metered HVAC energy of the 24 h before the start and the change in weather since (twin.daily_energy);
+    None when a meter or weather value is missing."""
+    day = pd.Timedelta(days=1)
+    info = building_info(conn, building_id)
+    loaded = load(conn, info, start - day, start + day)
+    if ct.with_net_meter(conn, info, loaded) is None:
+        return None
+    w = loaded.weather
+    before = w["hvac_power"].to_numpy(float)[:daily_energy.STEPS]
+    change = daily_energy.weather_change(w["To"].to_numpy(float), w["I"].to_numpy(float) / 1000.0,
+                                         np.array([daily_energy.STEPS]))[0]
+    values = (float(control.thermal_energy_kwh(before[None, :])[0]), float(change[0]), float(change[1]))
+    return values if np.isfinite(values).all() else None
+
+
 # ---------------------------------------------------------------- answer
+
+def _expected_day(run: Run) -> float | None:
+    """Expected energy of the day without actions (contract expected_daily_energy_kwh)."""
+    if run.daily_weights is None or run.day_before is None:
+        return None
+    yesterday, *change = run.day_before
+    return float(daily_energy.estimate(run.daily_weights, np.array([run.outcome.baseline.energy_kwh]),
+                                       np.array([yesterday]), np.array([change]))[0])
+
 
 def _kpis(k: Any, violation_h: float) -> dict[str, Any]:
     return {"energy_kwh": _round(k.energy_kwh), "peak_kw": _round(k.peak_kw), "energy_basis": k.energy_basis,
@@ -283,6 +314,7 @@ def answer(run: Run, zones: Mapping[tuple[str, str], ZoneComfort], assumptions: 
             "result": _kpis(o.result, sum(zones[z.zone_id, "result"].violation_h for z in o.zones)),
             "delta": {"energy_kwh": _round(o.delta.energy_kwh), "energy_pct": _round(o.delta.energy_pct, 2),
                       "peak_kw": _round(o.delta.peak_kw)},
+            "expected_daily_energy_kwh": _round(_expected_day(run)),
             "comfort": comfort_of, "zones": out_zones, "in_distribution": o.in_distribution and not run.flags,
             "validity_notes": list(dict.fromkeys(notes)), "assumptions": [*unknowns, *assumptions],
             "provenance": provenance(o, dataset_id, created_at)}
@@ -302,6 +334,8 @@ def inputs_sha256(run: Run) -> str:
                          _iso(o.request.start), o.request.horizon_min,
                          [[a.zone_id, a.action_type, a.value, a.start_offset_min, a.duration_min] for a in o.request.actions]],
                         sort_keys=True).encode())
+    if run.day_before is not None:
+        h.update(json.dumps(run.day_before).encode())
     for zone, zi in run.inputs.zones.items():
         h.update(f"|{zone}|{zi.kind}".encode())
         s = zi.runs.seg
@@ -372,6 +406,9 @@ def _run(raws: list[dict[str, Any]], candidate_ids: list[str | None], shared_zon
     first = runs[0].inputs
     with db.connect() as conn:
         people = measured_people(conn, first.building_id, first.start, first.steps)
+        if runs[0].daily_weights is not None:
+            before = day_before(conn, first.building_id, first.start)
+            runs = [replace(r, day_before=before) for r in runs]
     comforts, assumptions = assess_comfort(runs, people, pairing["dataset_id"])
     now = datetime.now(timezone.utc)
     results, folders = [], []

@@ -2436,3 +2436,50 @@ evidence. A remedy that fails its rule is reported and not adopted.
 E3 must also bring the predicted temperature change of setpoint actions closer to the truth on simulated buildings:
 developed on seeds 1 to 5, reported on seeds 101 to 105, which are run once at the end. The reference building itself
 is not changed.
+
+**Results (2026-12-30).** RMSE; fold A is fitted on the first training year and scored on the second, fold B the reverse.
+
+E1, 15-min HVAC power (kW), twin against weather-only:
+
+| Building | Fold A | Fold B | Validation | Decision |
+| --- | --- | --- | --- | --- |
+| SolAce | 0.592 / 0.628 | 0.468 / 0.597 | 0.408 / 0.492 | adopted |
+| UMAR | 0.827 / 0.944 | 0.685 / 0.875 | 0.994 / 1.004 | adopted; on validation only 1% better |
+
+E2, energy of 24 h (kWh), new estimate (b) against the better of twin and yesterday on the folds, yesterday on validation:
+
+| Building | Fold A | Fold B | Validation (new / yesterday / twin alone; mean) | Decision |
+| --- | --- | --- | --- | --- |
+| DFAB | 9.22 / 10.44 | 8.31 / 11.10 | 7.06 / 9.96 / 9.98; 32.2 | adopted: 29% better than yesterday (95% CI 22 to 34) |
+| UMAR | 9.32 / 10.63 | 8.75 / 9.65 | 9.08 / 10.91 / 14.78; 22.4 | adopted: 17% better (6 to 27) |
+| SolAce | 7.27 / 7.10 | 6.41 / 7.63 | 5.70 / 7.00 / 7.88; 14.8 | **not adopted**: worse than yesterday in fold A, although better on validation |
+
+(b) was 3 to 4% better than (a) on average for DFAB and UMAR, so (b) is used. Like every scenario it uses the recorded
+weather of the day, which yesterday's meter does not; with a weather forecast the gain would be smaller.
+
+E3, heat share into the air: **failed**. In DFAB and SolAce `h` came out at or near 0 (or, once, at its upper bound with a
+worse error). In UMAR it was large and lowered the 6-h and 24-h temperature errors of rooms 272 and 273, but on fold A
+both rooms became physically implausible and the power error rose above weather-only, so it fails there too. For the development buildings (seeds 1 to 5) the usual selection rule never picked the larger model, so
+the results did not change. The code was removed and seeds 101 to 105 were not used. A setpoint's effect on temperature
+stays understated. The 41 clean setpoint changes of DFAB (training and validation, mean 5.2 K) say the same: after 6 h
+the room had moved 0.035 K per K (95% CI 0.012 to 0.068), the twin says 0.002; the valve moved 0.074 per K (0.055 to
+0.093), the twin says 0.042 (0.026 to 0.055). A possible cause, not tested: fitting on data where the controller reacts
+to the temperature hides the effect of heat.
+
+**Limits.** Without yesterday's meter the twin's own day is still weak: it runs 10.3 kWh too low for UMAR and 3.8 kWh too
+low for SolAce on validation (means 22.4 and 14.8), so `baseline.energy_kwh` there is a rough figure. UMAR's meter also
+covers rooms 275 and 276, which the twin does not simulate; adding their valves to the fit lowers the cooling coefficient
+from 6.8 to 5.6. The estimate describes the day without actions; `delta` stays the twin's own difference.
+
+**What was built.** `twin/energy_upgrade.py` makes a new control model from a frozen one: the controllers are copied
+unchanged, a power model (E1) and the daily weights (E2, `twin/daily_energy.py`) are added. 24-h scenarios answer
+`expected_daily_energy_kwh` when the model has the weights (contract 1.3.0). Candidates, stored with DRAFT pairings:
+
+| Building | Control model | Pairing |
+| --- | --- | --- |
+| DFAB | `c3d3659b-4222-4d89-903c-6fcc6619a3e7` | `4ddf31ad-4b4a-58e2-682d-d5af8f08c50d` |
+| SolAce | `0c6e0700-bd9f-4d1d-8332-634bc8de04be` | `495703b2-128c-b33c-fa17-6e6223cebb77` |
+| UMAR | `770a939a-81ac-42ed-84c7-150bf20017ee` | `75caa8ed-fce6-c71c-45c9-e83e200c7de8` |
+
+They serve nothing yet. The only failed activation check is `control_test_scored`. **Owner decision:** score each once on
+the test year, then list it in `twin/manifest.py` and activate its pairing. Until then the models of amendment 8 answer.

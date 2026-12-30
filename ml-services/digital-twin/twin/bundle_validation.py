@@ -112,6 +112,8 @@ LAG_KEYS = frozenset({"rule", "selected", "plausible", "closed_loop_criterion", 
 POWER_KEYS = frozenset({"zones", "fits", "weather_linear", "train_steps", "structure", "selection", "validation"})
 FIT_KEYS = frozenset({"C_kwh_per_k", "p0_kw", "at_zero"})
 POWER_FITS = {"m2": control.POWER_STRUCTURES, "m2.1": control.POWER_STRUCTURES_M21}
+DAILY_KEYS = frozenset({"weights", "runs"})                       # daily_energy.fit (optional, amendment 9)
+DAILY_WEIGHTS = 5                                                 # len(daily_energy.WEIGHTS)
 SPLIT_LABELS = ("heating", "cooling")
 _CONTROLLER_BASE = frozenset({"kp", "ki", "u0"})                  # control.full always writes these
 _ZONE_ID = re.compile(r"[a-z0-9][a-z0-9-]*")                      # core.zone id CHECK (migration V2)
@@ -198,6 +200,7 @@ class PowerModel:
     structure: str
     zones: tuple[str, ...]
     fits: Mapping[str, PowerFit]
+    daily_weights: tuple[float, ...] | None = None    # daily_energy.WEIGHTS order
     _seal: object = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -552,7 +555,19 @@ def _lag(raw: object, raw_instant: object, structure: str, controller: Mapping[s
 
 def _power(raw: object, protocol: str, known_zones: set) -> PowerModel:
     power = _mapping(raw)
-    _keys(power, POWER_KEYS, "power")
+    daily = None
+    if "daily_energy" in power:
+        raw_daily = _mapping(power["daily_energy"])
+        _keys(raw_daily, DAILY_KEYS, "power")
+        _diagnostic(raw_daily["runs"], float)
+        if type(raw_daily["weights"]) is not list:
+            raise _Invalid("bad_type")
+        if len(raw_daily["weights"]) != DAILY_WEIGHTS:
+            raise _Invalid("power")
+        daily = tuple(_real(w) for w in raw_daily["weights"])
+        if daily[0] < 0.0 or daily[1] < 0.0:                 # fitted with lower bound 0
+            raise _Invalid("power")
+    _keys(power, POWER_KEYS | {"daily_energy"} if daily is not None else POWER_KEYS, "power")
     zones_raw = power["zones"]
     if type(zones_raw) is not list:
         raise _Invalid("bad_type")
@@ -571,7 +586,7 @@ def _power(raw: object, protocol: str, known_zones: set) -> PowerModel:
     _diagnostic(power["selection"], dict)
     _diagnostic(power["validation"], dict)
     fits = {name: _power_fit(fit, name, len(zones)) for name, fit in fits_raw.items()}
-    return PowerModel(structure=structure, zones=zones, fits=_frozen(fits), _seal=_SEAL)
+    return PowerModel(structure=structure, zones=zones, fits=_frozen(fits), daily_weights=daily, _seal=_SEAL)
 
 
 def _power_fit(raw: object, name: str, n_zones: int) -> PowerFit:
