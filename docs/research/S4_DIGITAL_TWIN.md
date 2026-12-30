@@ -2589,3 +2589,9 @@ Scenarios start in the training period, where k and tau were fitted, so scenario
 `b859ebe9-b375-4187-af98-171cb086b8d7` (pairing `33dd4af8-8ac6-b1a5-aa9d-518a44bbd678`, DRAFT), SolAce
 `fab191c0-fd32-4c2a-8e31-d17f19053163` (pairing `63017a00-186b-7caf-c664-7b677fc06724`, DRAFT). With the new code and the
 unchanged active models, 36 live answers are identical to before.
+
+**Test scoring of the E5 candidates (approved by the owner on 2026-12-30; rule written before they were scored).** Both
+are scored once and every horizon is reported. Going live is recommended for a building only if, on the test year, the mean
+of the 6-h and 24-h closed-loop temperature RMSE with the carried error is lower than that of the same model without it,
+and the 1-h RMSE is not more than 1% higher. Nothing is refitted afterwards. The manifest entry and activation are separate
+owner decisions.
