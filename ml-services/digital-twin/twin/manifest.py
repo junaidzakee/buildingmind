@@ -70,6 +70,11 @@ APPROVED_SCENARIO_MODELS: Mapping[str, ApprovedModel] = MappingProxyType({m.mode
                   "022f4fa2ce1e1f1addf5768b272c96be7a02b9f57436e3dab33756f47da72c6a"),
     ApprovedModel("0c6e0700-bd9f-4d1d-8332-634bc8de04be", SERVICE, "control", "b-solace", "pi-20261230123206-fce0b3dd", "m2.1",
                   "5e4051727aafcc74f5182bbf1cf58c52820c04df12b32bed71b4846acbd7434f"),
+    # Amendment 10 (research doc 13.22), approved by the owner on 2026-12-30 for local activation; all models above stay approved.
+    ApprovedModel("b859ebe9-b375-4187-af98-171cb086b8d7", SERVICE, "control", "b-dfab", "pi-20261230130452-52e4269e", "m2.1",
+                  "862a908c63e03a33119e5a3977b0b709456cd6abe99a1d3653dbb83f4c842b02"),
+    ApprovedModel("fab191c0-fd32-4c2a-8e31-d17f19053163", SERVICE, "control", "b-solace", "pi-20261230130443-66b9fa4c", "m2.1",
+                  "1640d6385dfb664b81ab67c041cbcd3fd3a2873b02da1a55d491ac6ad9b131ea"),
 )})
 
 

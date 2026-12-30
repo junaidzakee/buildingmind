@@ -1,7 +1,7 @@
 """Approved-model manifest (milestone 3, stage 2a, decision D3; research doc 13.13 part 9).
 
-The production manifest holds exactly the six models of amendment 8 and the two of amendment 9 (research doc 13.20, 13.21) and is
-read-only.
+The production manifest holds exactly the six models of amendment 8 and the two each of amendments 9 and 10 (research doc 13.20 to
+13.22) and is read-only.
 Everything else is exercised through synthetic entries swapped in with monkeypatch: random ids, made-up versions and hashes of
 made-up bytes, never a real model row or artefact. No database is needed.
 """
@@ -34,6 +34,8 @@ APPROVED_IDS = {
     "6688670c-a694-4e4b-be07-a72d8767e8e6": ("b-umar", "control", "e7e1a4fc6e7ef9cb13e0b649fdc573b7af280610a3030a64cf50f32f38d3e025"),
     "c3d3659b-4222-4d89-903c-6fcc6619a3e7": ("b-dfab", "control", "022f4fa2ce1e1f1addf5768b272c96be7a02b9f57436e3dab33756f47da72c6a"),      # amendment 9
     "0c6e0700-bd9f-4d1d-8332-634bc8de04be": ("b-solace", "control", "5e4051727aafcc74f5182bbf1cf58c52820c04df12b32bed71b4846acbd7434f"),    # amendment 9
+    "b859ebe9-b375-4187-af98-171cb086b8d7": ("b-dfab", "control", "862a908c63e03a33119e5a3977b0b709456cd6abe99a1d3653dbb83f4c842b02"),      # amendment 10
+    "fab191c0-fd32-4c2a-8e31-d17f19053163": ("b-solace", "control", "1640d6385dfb664b81ab67c041cbcd3fd3a2873b02da1a55d491ac6ad9b131ea"),    # amendment 10
 }
 
 

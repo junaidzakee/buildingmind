@@ -2608,3 +2608,24 @@ The 24-h error is 6.2% (DFAB) and 5.0% (SolAce) lower, and lower in all nine roo
 close to validation (-4.3% and -2.9%). Power and energy scores are those of the active models. The rule asked only for a
 lower error; no confidence interval was computed on the test year. Going live is recommended for both. They remain DRAFT
 pairings, not in the manifest.
+
+**Local activation (2026-12-30, approved by the owner for this computer only).** Nothing was pushed, merged or deployed. No
+model was retrained and the test year was not read again.
+
+| Building | Active control model | Pairing | Replaces (kept, still approved) |
+| --- | --- | --- | --- |
+| DFAB | `b859ebe9-b375-4187-af98-171cb086b8d7`, `pi-20261230130452-52e4269e` | `33dd4af8-8ac6-b1a5-aa9d-518a44bbd678` | pairing `4ddf31ad-4b4a-58e2-682d-d5af8f08c50d` (RETIRED) |
+| SolAce | `fab191c0-fd32-4c2a-8e31-d17f19053163`, `pi-20261230130443-66b9fa4c` | `63017a00-186b-7caf-c664-7b677fc06724` | pairing `495703b2-128c-b33c-fa17-6e6223cebb77` (RETIRED) |
+| UMAR | unchanged | `dabf6ada-5e85-2f77-371b-0379df30d133` | none |
+
+Two manifest entries added, none changed; the pinned lists in the tests updated. No row of `ml.model` changed. The same 36
+requests as in 13.21 were asked before, after activation, after rollback and after the second activation: after rollback
+all equalled the first ones, and UMAR's never changed. For DFAB and SolAce only temperatures, comfort values, the note and
+the model version change. Energy and savings do not. Comfort hours can move noticeably, because a small shift crosses a comfort
+limit: DFAB, 24 h from 2020-07-15 08:00 UTC, 8.5 to 16.0 zone-hours outside the limits, equally with and without the actions.
+
+*Tests.* Digital twin 2,636 passed, 3 skipped (with the uncommitted correction of `test_execution_guard_db.py`; without it
+that file can fail from time to time); other Python services 603, backend 84, contracts and `check-digital-twin.py` 0 failures.
+
+*Rollback.* As in 13.21, with the two replaced pairings above. Backup `data/derived/backups/before-s4-amendment10-activation`,
+image `buildingmind-digital-twin:before-amendment-10-activation`.

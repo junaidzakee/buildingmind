@@ -557,4 +557,4 @@ def test_production_manifest_holds_only_real_models():
     root = Path(__file__).resolve().parents[1]
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(root), str(root.parent / "common")])}
     out = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, check=True)
-    assert out.stdout.strip() == "['b-dfab', 'b-solace', 'b-umar'] 8 ('m2', 'm2.1')"
+    assert out.stdout.strip() == "['b-dfab', 'b-solace', 'b-umar'] 10 ('m2', 'm2.1')"
