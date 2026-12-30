@@ -2533,3 +2533,24 @@ once per building. No code change is needed. Backup: `data/derived/backups/befor
 kWh). SolAce now needs complete data from both its rooms, since building energy needs both. DFAB's daily estimate runs 2.9
 kWh too high on the test year and uses recorded weather. The effect of setpoints on temperature stays understated. UMAR
 has no energy. Savings are simulated: there is no intervention ground truth.
+
+### 13.22 Amendment 10: the fast response of a room (rules written 2026-12-30, before any fit)
+
+**Correction to 13.20.** "Reductions and switch-offs are predicted well" holds for energy and for the temperature at the end
+of the 4 hours only. During the action the twin is far off: on development building 1 two hours without HVAC cool the rooms
+by 0.39 K, the twin says 0.08 K. The room air reacts to a change of heat within about an hour; the twin has no such part.
+E3 could not find it because a 24-h fit is dominated by other influences, and because the controller heats when the room is
+cold, which hides the effect of heat.
+
+| | Remedy | Fitted on |
+| --- | --- | --- |
+| E4 | Room temperature = frozen model + x, where x follows the heat q: x' = x + r (h q - x), h >= 0, 0 < r <= 1. One r and h per building | only the hours after setpoint changes, which do not depend on the room's temperature; compared with runs at the same hour without a change |
+| E5 | The error the frozen model made over the last 24 h is carried forward: + k (1 - exp(-t/tau)) times that error, 0 <= k <= 1 | all training runs |
+
+Folds, embargo and validation as in 13.21. **No test year.** E4 is adopted for a building if all hold: (1) simulated
+buildings, seeds 201 to 205, run once at the end: RMSE of the temperature change over all actions and steps at least 30%
+lower, energy-change RMSE at most 5% higher; (2) both folds: error of the measured response to setpoint changes lower than
+the frozen model's, and temperature RMSE at 1, 6 and 24 h at most 1% higher on average; (3) the same on validation. A
+building with fewer than 10 setpoint changes in a fold cannot be judged and keeps its model. E5 is adopted if the mean
+of the 6-h and 24-h temperature RMSE is at least 3% lower on average over the folds, lower in both, and lower on
+validation. Development on seeds 1 to 5.
