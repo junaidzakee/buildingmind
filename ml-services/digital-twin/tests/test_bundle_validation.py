@@ -1191,12 +1191,14 @@ def test_vocabularies_are_the_producers_constants():
     assert bv.POWER_FITS == {"m2": control.POWER_STRUCTURES, "m2.1": control.POWER_STRUCTURES_M21}
     assert set(bv.POWER_FITS) == set(manifest.SCENARIO_CONTROL_PROTOCOLS)
     assert bv.LAG_PROTOCOLS == ("m2.1",) and "m2.2" not in manifest.SCENARIO_CONTROL_PROTOCOLS
-    assert manifest._VERSION["thermal"].pattern == r"rc-[0-9]{14}-[0-9a-f]{8}"
+    assert manifest._VERSION["thermal"].pattern == r"rc-[0-9]{14}(-[0-9a-f]{8})?"
     assert bv.MAX_ZONES == 64
 
 
-def test_production_manifest_is_still_empty():
-    assert len(manifest.APPROVED_SCENARIO_MODELS) == 0 and type(manifest.APPROVED_SCENARIO_MODELS) is MappingProxyType
+def test_production_manifest_is_untouched():
+    from tests.test_manifest import PRODUCTION, assert_production_unchanged
+    assert manifest.APPROVED_SCENARIO_MODELS is PRODUCTION and type(PRODUCTION) is MappingProxyType
+    assert_production_unchanged()
 
 
 NOT_LOADED = ("bm_common.db", "bm_common.registry", "psycopg", "twin.data", "twin.pairing", "twin.training",

@@ -523,8 +523,10 @@ def test_guard_refused_is_not_an_api_error():
     assert callable(eg.run_guarded)                                    # M2a.4b: GuardRefused never leaves it
 
 
-def test_production_manifest_is_still_empty():
-    assert len(manifest.APPROVED_SCENARIO_MODELS) == 0 and type(manifest.APPROVED_SCENARIO_MODELS) is MappingProxyType
+def test_production_manifest_is_untouched():
+    from tests.test_manifest import PRODUCTION, assert_production_unchanged
+    assert manifest.APPROVED_SCENARIO_MODELS is PRODUCTION and type(PRODUCTION) is MappingProxyType
+    assert_production_unchanged()
 
 
 NOT_LOADED = ("bm_common.db", "bm_common.registry", "psycopg", "twin.data", "twin.pairing", "twin.training",

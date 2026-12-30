@@ -2344,3 +2344,77 @@ implemented here.
 | Re-audit of `d55074b` | N1 | Low (test gap) | no same-count zone substitution test | resolved (`6ab7f17`, re-audited) |
 | Re-audit of `d55074b` | N2 | Info | "8 of 8" F1 mutations counted the implementer's set only | noted (re-audit of `6ab7f17`: 10 of 10 of its own set) |
 | Re-audit of `6ab7f17` | — | — | no findings | — |
+
+### 13.20 Amendment 8: real-building scenarios, service and validation (2026-12-30)
+
+**Authorization.** On 2026-12-30 the owner asked for the remaining S4 module to be built as the project document
+describes it (building state, what-if engine, scenario evaluator, API for the agent, experiments). That lifts the
+pause on real-building scenario execution. Work done under it stays local until the owner approves a push.
+
+**Decisions.**
+
+| Item | Decision |
+| --- | --- |
+| Approved models | the six models behind the ACTIVE pairings of DFAB, SolAce and UMAR, frozen m1 thermal and m2.1 control, by id, version and artefact hash (`twin/manifest.py`) |
+| Split (D4) | unchanged, option A: a scenario must lie in the training period. The validation year is read only by the setpoint-change experiment below; the test year is not read at all |
+| SET_SETPOINT (D-2b3-11) | enabled in the engine; a pairing's scope still decides, so only the seven DFAB zones accept it, marked assumption-dependent |
+| Training range (D-ENV) | start temperature, mean outdoor temperature, setpoint and length of an HVAC_OFF against the pairing's stored 1st to 99th percentiles. Outside: flagged, or refused on request |
+| Input hash (D14) | SHA-256 over engine version, model ids, request and every input array |
+| Comfort | asked from S2 for baseline and what-if, at every step. No answer from S2, no scenario (503) |
+| Occupancy | measured (quality 0) only; otherwise the zone counts as occupied, which can only overstate discomfort. Never the synthetic schedule |
+| Not done | D9 (6-h HVAC_OFF rule), stored heat, R4 to R7, SCHEDULE_SHIFT, BOPTEST. A result that ends warmer or cooler than its baseline says so (`final_temp_delta_degc`) |
+
+**What each building supports.** DFAB: temperature, energy, all actions. SolAce and UMAR (272 to 274): temperature and
+comfort for HVAC_REDUCE and HVAC_OFF; no energy (no power model) and no setpoints. ROBOD: state only.
+
+**Experiment 1: prediction errors on measured data.** Stored when the models were accepted, not rescored. Test year,
+RMSE; the reference is "stays as it is" for temperature, weather-only regression for load, yesterday's value for energy.
+
+| Building | Temperature 6 h (K) | Temperature 24 h (K) | HVAC load, 15 min (kW) | HVAC energy, 24 h (kWh, mean 25.2) |
+| --- | --- | --- | --- | --- |
+| DFAB | 0.55 (0.81) | 0.75 (0.87) | 0.94 (1.01) | 13.8 (**9.8**) |
+| SolAce | 0.97 (1.59) | 1.12 (1.20) | none | none |
+| UMAR | 0.97 (1.05) | 1.23 (**1.11**) | none | none |
+
+Bold: the simple reference is better. The twin should not be used to forecast a day's energy; that is S1's task.
+
+**Experiment 2: setpoint changes people really made** (DFAB, validation year; a change of at least 1 K, one steady hour
+before, six after). Thirteen changes in eight weeks. Six hours later the twin's error is 0.574 K with the change and
+0.576 K with the old setpoint kept (-0.2%, 95% interval -6.0 to +0.1): **inconclusive**. Too few changes, and too small a
+predicted effect (0.008 K on average), to say that the twin knows the effect of a setpoint. The changes are observed,
+not controlled, so a clear result would not have been causal evidence either.
+
+**Experiment 3: scenario accuracy on a simulated reference building** (`twin/reference.py`). A made-up two-zone building
+with known 5-minute physics is run with and without each action; a twin is fitted to its noisy sensor data by the same
+code as the real ones. Five buildings (seeds 20261230 to 20261234; the first was run alone first, nothing was tuned),
+50 starts, seven actions, 4 h: 1,750 scenarios.
+
+| Measure | Mean | Range over the five |
+| --- | --- | --- |
+| Error of the energy change (RMSE, kWh) | 2.71 | 2.29 to 3.48 |
+| The same if no effect is assumed | 6.62 | 6.50 to 6.73 |
+| Pairs of actions ranked correctly | 92.7% | 89.9 to 94.8% |
+| Share of the best possible saving reached by the twin's choice | 96% | 95 to 99% |
+| Baseline temperature error (RMSE, K) | 0.28 | 0.27 to 0.31 |
+| Baseline energy error (RMSE, kWh; mean 11.6) | 3.94 | 3.33 to 4.67 |
+
+| Action | Energy change, true / twin (kWh) | Final temperature change, true / twin (K) |
+| --- | --- | --- |
+| half power for 30 min | -0.50 / -0.52 | -0.01 / -0.01 |
+| off for 60 min | -2.16 / -2.16 | -0.03 / -0.04 |
+| off for 120 min | -4.77 / -4.50 | -0.06 / -0.08 |
+| setpoint -1 K | -4.20 / -3.31 | -0.29 / -0.08 |
+| setpoint +1 K | +3.69 / +3.39 | +0.25 / +0.08 |
+| setpoint -2 K | -6.83 / -5.75 | -0.49 / -0.15 |
+| setpoint +2 K | +6.27 / +6.01 | +0.42 / +0.15 |
+
+Reductions and switch-offs are predicted well. For setpoints the energy is close on average, but the twin shows only
+about a third of the true temperature change: its comfort answers for setpoint changes are too optimistic. This
+experiment scores the method on a building whose rules are known; it does not validate the twin of a real building.
+
+**What may be claimed.** That the twin answers what-if questions consistently, ranks actions well on a simulated
+building, and predicts DFAB and SolAce temperatures better than persistence. Not that a saving it shows would be reached
+in a real building: there is still no intervention ground truth.
+
+**Items of 13.18 closed here:** 2b.6 (real-data runs, training period), S2 comfort, D14, D-ENV, persistence, HTTP and
+contracts, SET_SETPOINT for DFAB. Still open: R4 to R7, stored heat, D9.

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind Backend public API
-  version: 1.3.0
+  version: 1.4.0
   description: |
     The only API the frontend calls (AD-1). Served behind the reverse proxy at /api/v1.
     Users authenticate with Keycloak (OIDC). Each operation lists the minimum role in
@@ -18,6 +18,8 @@ info:
     1.3.0 (additive): the /anomalies routes and the event stream (/events/ticket, /events/stream) are
     implemented; POST /anomalies/detect and GET /anomalies/{anomaly_id} are new, GET /anomalies also takes
     zone_id and limit.
+    1.4.0 (additive): the /twin routes are implemented and document their errors, passed through from S4;
+    POST /twin/scenarios/batch is new.
 servers:
   - url: /api/v1
 security:
@@ -482,6 +484,10 @@ paths:
           content:
             application/json:
               schema: { $ref: 'digital-twin.v1.yaml#/components/schemas/BuildingState' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
   /twin/scenarios:
     post:
       operationId: requestScenario
@@ -499,7 +505,35 @@ paths:
           content:
             application/json:
               schema: { $ref: 'digital-twin.v1.yaml#/components/schemas/ScenarioResult' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
         '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
+  /twin/scenarios/batch:
+    post:
+      operationId: requestScenarioBatch
+      tags: [twin]
+      x-roles: [RESEARCHER]
+      description: Several candidate actions against one shared baseline; more than 200 return 202 and a job (GET /jobs/{job_id}).
+      parameters: [ { $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'digital-twin.v1.yaml#/components/schemas/ScenarioBatchRequest' }
+      responses:
+        '200':
+          description: Results per candidate
+          content:
+            application/json:
+              schema: { $ref: 'digital-twin.v1.yaml#/components/schemas/ScenarioBatchResult' }
+        '202': { $ref: 'common.v1.yaml#/components/responses/Accepted' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
   /twin/scenarios/{scenario_id}:
     get:
       operationId: getStoredScenario
@@ -517,6 +551,7 @@ paths:
             application/json:
               schema: { $ref: 'digital-twin.v1.yaml#/components/schemas/ScenarioResult' }
         '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
 
   # ---------------------------------------------------------------- models
   /models:

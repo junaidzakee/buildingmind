@@ -2,10 +2,10 @@
 
     uvicorn twin.main:app --port 8104
 
-Milestones 1-2 serve the service envelope and the model lifecycle (train, list, activate,
-evaluate) for thermal models (algorithm 'rc') and controller/power models (algorithm 'pi'). The
-twin endpoints (state, scenarios, batch, validate) arrive with the scenario engine (milestones 3-5)
-and are not routed yet.
+The model lifecycle (train, list, activate, evaluate) for thermal models (algorithm 'rc') and controller/power
+models (algorithm 'pi'); the building state (twin.state); what-if scenarios, single and batch
+(twin.scenario_service); and validation (twin.validate). Batches over 200 candidates and validation are jobs
+of twin.worker.
 """
 
 from __future__ import annotations
@@ -15,18 +15,22 @@ from typing import Any
 from fastapi import Body, Depends, Query
 from fastapi.responses import JSONResponse
 
-from bm_common import db, registry
+from bm_common import db, registry, validation
 from bm_common.auth import require_scopes
 from bm_common.jobs import enqueue
 from bm_common.problems import ApiError
 from bm_common.service import create_app
-from twin import CONTRACT_VERSION, EVALUATE_JOB, SERVICE, TRAIN_JOB, VERSION, training
+from twin import (BATCH_JOB, CONTRACT_VERSION, EVALUATE_JOB, SERVICE, TRAIN_JOB, VALIDATE_JOB, VERSION, scenario_service,
+                  state, training, validate)
 from twin.data import building_info
 
 app = create_app(SERVICE, VERSION, CONTRACT_VERSION, required_capabilities=["zone_air_temperature", "outdoor_temperature"],
                  optional_capabilities=["solar_irradiance", "valve_position", "heating_valve_position",
-                                        "cooling_valve_position", "zone_setpoint", "hvac_power"])
+                                        "cooling_valve_position", "zone_setpoint", "hvac_power", "indoor_humidity", "co2", "lighting_power",
+                                        "occupancy_measured", "occupancy_presence", "window_state", "blind_position"])
 TRAIN = Depends(require_scopes("ml:train"))
+READ = Depends(require_scopes("twin:read"))
+SIMULATE = Depends(require_scopes("twin:simulate"))
 
 
 def _object(body: Any) -> dict[str, Any]:
@@ -76,3 +80,46 @@ def evaluate(body: Any = Body(...)):
                 raise ApiError("CONFLICT", f"Model {model_id} was already scored on test; the test split is scored once")
         job_id = enqueue(conn, EVALUATE_JOB, {"model_ids": ids, "split": split}, SERVICE)
     return _accepted(job_id)
+
+
+@app.get("/v1/twin/state", tags=["state"], dependencies=[READ])
+def building_state(building_id: str = Query(..., min_length=1), at: str | None = Query(None)):
+    errors: validation.Errors = []
+    when = validation.utc_time(at, "at", errors, required=False)
+    validation.raise_if(errors)
+    with db.connect() as conn:
+        return state.building_state(conn, building_id, when)
+
+
+@app.post("/v1/twin/scenarios", tags=["scenarios"])
+def run_scenario(body: Any = Body(...), claims: dict = SIMULATE):
+    return scenario_service.run_scenario(body, _caller(claims))
+
+
+@app.post("/v1/twin/scenarios:batch", tags=["scenarios"])
+def run_scenario_batch(body: Any = Body(...), claims: dict = SIMULATE):
+    raws, _ = scenario_service.parse_batch(body)
+    if len(raws) <= scenario_service.MAX_SYNC_CANDIDATES:
+        return scenario_service.run_batch(body, _caller(claims))
+    with db.connect() as conn:
+        scenario_service.active_pairing(conn, raws[0]["building_id"])    # no twin: refused now, not in the worker
+        job_id = enqueue(conn, BATCH_JOB, {"request": body, "requested_by": _caller(claims)}, SERVICE)
+    return _accepted(job_id)
+
+
+@app.get("/v1/twin/scenarios/{scenario_id}", tags=["scenarios"], dependencies=[READ])
+def get_scenario(scenario_id: str):
+    return scenario_service.get_scenario(scenario_id)
+
+
+@app.post("/v1/twin/validate", tags=["models"], status_code=202, dependencies=[TRAIN])
+def validate_twin(body: Any = Body(...)):
+    validate.check(validate.spec(body))
+    with db.connect() as conn:
+        job_id = enqueue(conn, VALIDATE_JOB, body, SERVICE)
+    return _accepted(job_id)
+
+
+def _caller(claims: dict[str, Any]) -> str | None:
+    """The calling service's client id, stored with the scenario."""
+    return claims.get("azp") or claims.get("client_id")

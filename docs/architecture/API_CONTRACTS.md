@@ -419,7 +419,7 @@ Consumers: **BE**, **S5** Digital Twin Agent, **OPT**. Calls: **S2** `comfort/ev
 
 ### `GET /v1/twin/state?building_id=…&at=…`
 
-`at` is optional (default: latest). Replays history in experiments.
+`at` is optional (default: latest). Replays history in experiments. Every value is the last measurement within two hours, never model output; what is not measured is `null`. Zones also carry humidity, CO2, illuminance and `equipment` (lighting, plugs, fans, window, blinds) where a building has them. `building.occupancy_synthetic` is the synthetic schedule under its own name. `twin_model` is `null` for a building without an active twin (ROBOD).
 
 ```json
 {
@@ -485,11 +485,19 @@ One what-if scenario against a baseline.
 
 **Energy basis (contract 1.1.0).** `energy_kwh` and `peak_kw` in `baseline` and `result` may be `null`, and each KPI block states `energy_basis`: `HVAC_THERMAL` (heat delivered plus heat removed, modelled from a measured heating/cooling power meter; not electricity, so `cost` and `co2_kg` stay `null` unless a stated conversion is listed in `assumptions`), `HVAC_ELECTRIC`, or `UNAVAILABLE` (no HVAC energy measurement; energy and peak are `null`). `delta.energy_pct` is `null` when energy is unavailable or the baseline is below 0.1 kWh. `BuildingState.building.hvac_power_kw` carries a building-level HVAC meter (signed, heating positive). Of the NEST and ROBOD buildings only DFAB has an HVAC power meter, and it is building-level. Making the four energy numbers nullable is a widening, not a purely additive change: a client that assumes a number must handle `null`. It was accepted within `/v1` because no consumer of these schemas existed yet.
 
+**As built (contract 1.2.0).** The numbers above are an illustration, not results. `start` must lie in the training period (NEST: July 2019 to June 2021), otherwise 400. DFAB takes every action except `SCHEDULE_SHIFT`; SolAce and UMAR take `HVAC_REDUCE` (value: the fraction kept) and `HVAC_OFF` and have no energy; anything else is 422 `CAPABILITY_MISSING`. Additional fields: `comfort` (`ACCEPTABLE`: no occupied time outside the comfort limits; `NOT_WORSE`: some, but none added by the actions; `WORSE`), baseline values, final temperature difference and comfort hours per zone, and the course itself with `include_trajectories`. Results outside the training range have `in_distribution: false` and say why. If S2 cannot judge comfort the request fails with 503. `GET /v1/twin/scenarios/{id}` returns a stored answer. Cost and CO2 are always `null`: the energy is heat, not electricity.
+
 ### `POST /v1/twin/scenarios:batch`
 
 Same request shape with `"candidates": [ { "candidate_id": "c1", "actions": […] }, … ]` instead of `actions`; one shared baseline. Response: `{ "baseline": …, "results": [ { "candidate_id": "c1", … } ] }`. Max 200 candidates per call; above that, `202` + job.
 
-### `POST /v1/twin/validate` → `202` job: compares twin predictions with measured data (test split) or BOPTEST for listed interventions; result holds energy, temperature, HVAC-load error and scenario-ranking accuracy.
+At most 2,000 candidates, or 20 with trajectories. Every candidate simulates the zones any candidate names, so all share one baseline.
+
+### `POST /v1/twin/validate` → `202` job
+
+`MEASURED_TEST_SPLIT`: temperature, HVAC-load and energy errors next to simple references, as stored when the models were accepted (the test split is never rescored), and the response to setpoint changes people really made in the validation year. `SIMULATED_REFERENCE`: accuracy of the predicted energy change and ranking of actions on simulated buildings with known physics. `BOPTEST`: 422, not available. Needs `ml:train`, which no service client has: run it with `./infrastructure/scripts/run-ml.sh twin twin.validate --building b-dfab`.
+
+Through the backend: `GET /api/v1/twin/state` and `GET /api/v1/twin/scenarios/{id}` (viewer), `POST /api/v1/twin/scenarios` and `POST /api/v1/twin/scenarios/batch` (researcher).
 
 Errors: `422 OUT_OF_DISTRIBUTION` only when `"reject_out_of_distribution": true` in the request; otherwise flagged in the body.
 

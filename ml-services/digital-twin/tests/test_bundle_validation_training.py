@@ -28,6 +28,7 @@ import pytest
 
 from bm_common.problems import ApiError
 from bm_common.settings import get_settings
+from tests.test_manifest import assert_production_unchanged
 from twin import control, manifest, rc
 from twin.bundle_validation import ControlView, ThermalView, ValveLag, validate_bundle
 from twin.manifest import ApprovedModel
@@ -187,8 +188,9 @@ def test_m22_derived_from_the_pipeline_m21_bundle_is_refused(env, m21, monkeypat
              "research_flag")
 
 
-def test_production_manifest_stays_empty():
-    assert manifest.APPROVED_SCENARIO_MODELS is PRODUCTION and len(PRODUCTION) == 0
+def test_production_manifest_is_untouched():
+    assert manifest.APPROVED_SCENARIO_MODELS is PRODUCTION
+    assert_production_unchanged()
 
 
 def _swap(entry: ApprovedModel, **changes) -> ApprovedModel:

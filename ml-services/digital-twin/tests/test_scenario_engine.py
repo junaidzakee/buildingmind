@@ -2,7 +2,7 @@
 
 The session's synthetic b-twin thermal and m2.1 control models (trained by the real training code on the
 synthetic data of tests/conftest.py, test-scored on its synthetic test split) are paired, composed and
-activated, and approved in a monkeypatched manifest for the test only; the production manifest stays empty.
+activated, and approved in a monkeypatched manifest for the test only.
 Everything runs through the real execution guard, verified loader, 2b.3 builder, 2b.1 simulator and 2b.4
 KPIs. Results are simulated quantities of synthetic models: software behaviour, never intervention
 accuracy or savings.
@@ -183,13 +183,36 @@ def _forbid_guard(monkeypatch):
     monkeypatch.setattr(execution_guard, "run_guarded", boom)
 
 
-def test_set_setpoint_is_refused_before_any_database_access(active, monkeypatch):
+def test_an_action_that_is_not_enabled_is_refused_before_any_database_access(active, monkeypatch):
     _forbid_guard(monkeypatch)
+    monkeypatch.setattr(se, "ENABLED_ACTIONS", ("NO_ACTION", "HVAC_REDUCE", "HVAC_OFF"))
     with pytest.raises(ApiError) as exc:
         se.run_scenario(_raw([{"zone_id": "z-1r", "action_type": "SET_SETPOINT", "value": 21.0,
                                "duration_min": 60}]), active["pairing_id"])
     assert exc.value.code == "CAPABILITY_MISSING" and exc.value.errors == [
         {"field": "actions", "message": "SET_SETPOINT is not enabled for scenario execution"}]
+
+
+def allow_setpoints(active, building="b-twin"):
+    """The building policy that DFAB has: setpoint scenarios allowed in every zone, marked assumption-dependent."""
+    active["admin"].execute(
+        """UPDATE twin.model_pairing SET scope = jsonb_set(scope, '{zones}', (
+               SELECT jsonb_object_agg(k, v || '{"setpoint": "assumption_dependent"}'
+                                            || jsonb_build_object('actions', (v -> 'actions') || '["SET_SETPOINT"]'))
+                 FROM jsonb_each(scope -> 'zones') AS z(k, v))) WHERE building_id = %s AND status = 'ACTIVE'""", (building,))
+
+
+def test_set_setpoint_runs_only_where_the_scope_allows_it(active):
+    raw = _raw([{"zone_id": "z-2r", "action_type": "SET_SETPOINT", "value": 18.0, "duration_min": 240}],
+               include_trajectories=True)
+    with pytest.raises(ApiError) as exc:
+        se.run_scenario(raw, active["pairing_id"])
+    assert exc.value.code == "CAPABILITY_MISSING"
+    allow_setpoints(active)
+    out = se.run_scenario(raw, active["pairing_id"])
+    z = out.zones[1]                    # z-1r is cold and heats at full power whatever its setpoint
+    assert out.delta.energy_kwh < 0 and z.result_T[15] < z.baseline_T[15]      # winter: a lower setpoint heats less
+    assert any("assumption-dependent" in n for n in out.validity_notes + out.notes)
 
 
 @pytest.mark.parametrize("raw, code", [
@@ -224,7 +247,7 @@ def test_out_of_distribution_is_flagged_not_refused_by_default(active):
     assert not out.in_distribution and any("out of distribution" in n for n in out.validity_notes)
 
 
-def test_the_empty_production_manifest_refuses(active, monkeypatch):
+def test_an_empty_manifest_refuses(active, monkeypatch):
     monkeypatch.setattr(manifest, "APPROVED_SCENARIO_MODELS", MappingProxyType({}))
     with pytest.raises(ApiError) as exc:
         se.run_scenario(_raw(), active["pairing_id"])
@@ -524,14 +547,14 @@ def test_nothing_is_written(active):
     assert before == after
 
 
-def test_production_manifest_is_still_empty():
+def test_production_manifest_holds_only_real_models():
     """Read in a fresh interpreter: the monkeypatched test manifests never leak into the code."""
     import os
     import subprocess
     import sys
     from pathlib import Path
-    code = ("import twin.manifest as m; print(dict(m.APPROVED_SCENARIO_MODELS) == {}, m.SCENARIO_CONTROL_PROTOCOLS)")
+    code = ("import twin.manifest as m; print(sorted({e.building_id for e in m.APPROVED_SCENARIO_MODELS.values()}), len(m.APPROVED_SCENARIO_MODELS), m.SCENARIO_CONTROL_PROTOCOLS)")
     root = Path(__file__).resolve().parents[1]
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(root), str(root.parent / "common")])}
     out = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, check=True)
-    assert out.stdout.strip() == "True ('m2', 'm2.1')"
+    assert out.stdout.strip() == "['b-dfab', 'b-solace', 'b-umar'] 6 ('m2', 'm2.1')"
