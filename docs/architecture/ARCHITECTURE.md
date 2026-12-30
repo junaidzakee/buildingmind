@@ -60,7 +60,7 @@ flowchart TB
     OC["S2 Occupancy and comfort"]
     AD["S3 Anomaly detection"]
     DT["S4 Digital twin"]
-    OPT["Optimization - SciPy, PuLP"]
+    OPT["Optimization - SciPy, HiGHS"]
   end
 
   subgraph DATA["Data"]
@@ -108,7 +108,7 @@ Source: [`01-system-architecture.mmd`](../diagrams/01-system-architecture.mmd)
 | Presentation | React + TypeScript SPA | Dashboards, scenario builder, approvals, experiments, dataset mapping |
 | Edge | Reverse proxy (nginx), Keycloak | TLS, routing, single sign-on, token issuance |
 | Application | Spring Boot (Java 21) | API, security, workflow, persistence of operational state, orchestration of ML and agent calls, action application, audit |
-| Intelligence | Python FastAPI services | Data ingestion, S1–S4 models, optimisation (SciPy, PuLP) |
+| Intelligence | Python FastAPI services | Data ingestion, S1–S4 models, optimisation (SciPy, HiGHS) |
 | Agentic | Python FastAPI + LangGraph | S5 decision graph, specialist agents, tool adapters, Claude API calls |
 | Data | PostgreSQL, artefact volume, dataset files | Canonical time series, model registry, results, decisions, audit |
 | Simulation (optional) | BOPTEST container | Closed-loop ground truth for twin validation and the S5 comparison |
@@ -140,7 +140,7 @@ The graph has no cycles, so modules can start and be tested bottom-up: ingestion
 | S2 Occupancy & comfort | `occupancy-comfort` | `occ` | Zone occupancy prediction, PMV/PPD, comfort classes and scores, occupancy-dependent comfort constraints | Reads `ts`, `core` |
 | S3 Anomaly detection | `anomaly-detection` | `anom` | Thresholding, Isolation Forest, One-Class SVM, autoencoders; context-aware scoring; numeric explanations; waste cases | S1 expected consumption |
 | S4 Digital twin | `digital-twin` | `twin` | Building state, simulation backends, what-if scenarios, validity envelope, calibration and validation | S2 comfort; BOPTEST |
-| Optimisation | `optimization` | `opt` | J = αE + βC + γD solvers: differential evolution / GA, PSO, MILP (PuLP), later RL policies; weight sweeps | S4 batch scenarios; S2 constraints |
+| Optimisation | `optimization` | `opt` | J = αE + βC + γD solvers: differential evolution / GA, PSO, MILP (SciPy with HiGHS); DQN and PPO as an offline study (`optimization.rl`); weight sweeps | S4 batch scenarios; S2 constraints |
 | S5 Agentic AI | `agentic-ai` | `agent_graph` (LangGraph checkpoints) | Decision graph, specialist agents, policies (rule-based, optimisation-only, agentic), experiment runner, evaluation | S1–S4, optimisation, backend, Claude API |
 | ML worker | `ml-worker` | `ops.job` (claims) | Runs async jobs (training, backtests, batch simulation) using the same service images | Same as the job's service |
 
@@ -239,7 +239,7 @@ Each module keeps its controllers, use-case services, records and JDBC repositor
 
 All Python services share one template and one library, so each module only writes its science.
 
-**Stack:** Python 3.12, FastAPI + Uvicorn, Pydantic v2 (models generated from `contracts/` with `datamodel-code-generator`), pandas / NumPy, scikit-learn, XGBoost, PyTorch (CPU builds on laptops), SciPy, PuLP, pythermalcomfort for PMV/PPD, SQLAlchemy Core + psycopg for database access, joblib / `torch.save` for artefacts, structlog, prometheus-client, pytest + schemathesis.
+**Stack:** Python 3.12, FastAPI + Uvicorn, Pydantic v2 (models generated from `contracts/` with `datamodel-code-generator`), pandas / NumPy, scikit-learn, XGBoost, PyTorch (CPU builds on laptops), SciPy (with the HiGHS MILP solver), pythermalcomfort for PMV/PPD, SQLAlchemy Core + psycopg for database access, joblib / `torch.save` for artefacts, structlog, prometheus-client, pytest + schemathesis.
 
 **Service template**
 
@@ -392,6 +392,8 @@ Source: [`03-agentic-workflow.mmd`](../diagrams/03-agentic-workflow.mmd)
 | Prompt injection | Tool outputs are passed as data blocks, never as instructions; the LLM cannot call write endpoints — only `act` (deterministic) can, after the guard |
 
 **Evaluation and memory.** After an action's duration, `evaluate` asks S4 (or BOPTEST) for the realised outcome, computes realised vs predicted saving and comfort, and marks unnecessary actions. Outcome statistics per action type and zone are stored and fed back to `plan` as context in later cycles.
+
+**As built** (rules, limits and results: [`S5_AGENTIC_AI.md`](../research/S5_AGENTIC_AI.md)). `agentic-ai/agentic`: `agents/specialists.py` (findings), `workflows/cycle.py` (the graph), `workflows/runner.py` (starts, pauses, resumes; a poller picks up cycles whose process died), `tools/` (services, Claude), `evaluation/experiment.py`. The three policies are three paths through one graph. The backend's `agent` module holds the policy, recommendations, approvals and the action service. It decides from the *stored* recommendation and asks S4 for the scenario behind it, so an agent cannot get other values applied than the ones that were simulated. Only the actuator `SIMULATION` exists. BOPTEST is not connected. Without `ANTHROPIC_API_KEY` an `AGENTIC` cycle is refused (`MODEL_NOT_READY`); the other two policies run without it.
 
 ---
 
@@ -881,7 +883,7 @@ Source: [`02-data-flow.mmd`](../diagrams/02-data-flow.mmd)
 | User login | Authorization code flow with PKCE from the SPA; short-lived access tokens (5 min), refresh via silent renew; tokens kept in memory, not local storage. |
 | Backend | Spring Security OAuth2 resource server: validates issuer, audience `buildingmind-api`, signature (JWKS), expiry. Realm roles map to authorities; `@PreAuthorize` on use cases. |
 | Roles | `VIEWER` (read dashboards) · `RESEARCHER` (+ datasets, training, scenarios, experiments) · `OPERATOR` (+ approve/reject recommendations, autonomy mode per zone) · `ADMIN` (+ users, safety policy, kill switch). |
-| Service-to-service | OAuth2 client credentials: each service has a Keycloak client and requests tokens with only the scopes it needs (`forecast:read`, `comfort:evaluate`, `twin:simulate`, `optimize:run`, `ml:train`, `agent:recommend`). Python services verify JWTs with `bm_common.auth`. As built: `infrastructure/scripts/create-service-clients.sh` creates one optional client scope per contract scope and the confidential clients (client credentials only, secrets in `.env`): `bm-backend` (`forecast:read`, `occupancy:read`, `comfort:evaluate`, `anomaly:read`, `anomaly:write`, `twin:read`, `twin:simulate`, `agent:run`), `bm-anomaly-detection` (`forecast:read`), `bm-agentic-ai` (`occupancy:read`, `comfort:evaluate`, `anomaly:read`, `twin:read`, `twin:simulate`), `bm-optimization` (`comfort:evaluate`, `twin:simulate`) and `bm-digital-twin` (`comfort:evaluate`). The backend gets tokens through Spring Security's OAuth2 client (`security.ServiceTokens`), Python callers through `bm_common.service_token`; tokens are cached until shortly before expiry and dropped after a 401 or 403. Service tokens carry no application role and no `buildingmind-api` audience, so they cannot call the backend's public API. |
+| Service-to-service | OAuth2 client credentials: each service has a Keycloak client and requests tokens with only the scopes it needs (`forecast:read`, `comfort:evaluate`, `twin:simulate`, `optimize:run`, `ml:train`, `agent:recommend`). Python services verify JWTs with `bm_common.auth`. As built: `infrastructure/scripts/create-service-clients.sh` creates one optional client scope per contract scope and the confidential clients (client credentials only, secrets in `.env`): `bm-backend` (`forecast:read`, `occupancy:read`, `comfort:evaluate`, `anomaly:read`, `anomaly:write`, `twin:read`, `twin:simulate`, `agent:run`), `bm-anomaly-detection` (`forecast:read`), `bm-agentic-ai` (`forecast:read`, `occupancy:read`, `comfort:evaluate`, `anomaly:read`, `twin:read`, `twin:simulate`, `optimize:run`, `agent:recommend`), `bm-optimization` (`comfort:evaluate`, `twin:read`, `twin:simulate`) and `bm-digital-twin` (`comfort:evaluate`). The backend gets tokens through Spring Security's OAuth2 client (`security.ServiceTokens`), Python callers through `bm_common.service_token`; tokens are cached until shortly before expiry and dropped after a 401 or 403. Service tokens carry no application role and no `buildingmind-api` audience, so they cannot call the backend's public API. The backend's `/internal/**` routes have a security chain of their own that accepts only a token with the scope `agent:recommend`, which only `bm-agentic-ai` may ask for (`security.InternalApiSecurity`). |
 | Network | Only the proxy is published. Backend, agent and ML services sit on an internal Docker network; PostgreSQL on a separate data network. TLS terminates at the proxy; mTLS between services is an option for multi-host deployments. |
 | Secrets | `.env` for local development (git-ignored, `.env.example` committed); Docker secrets in deployment. The Claude API key exists only in the agentic-ai container. Database passwords per service role. |
 | Data access | Per-service PostgreSQL roles with least privilege; `audit` table INSERT-only; occupancy stored as anonymous counts. |
@@ -1006,7 +1008,7 @@ BuildingMind/
 │   ├── occupancy-comfort/      S2
 │   ├── anomaly-detection/      S3
 │   ├── digital-twin/           S4
-│   └── optimization/           SciPy / PuLP solvers
+│   └── optimization/           SciPy / HiGHS solvers
 ├── agentic-ai/                 S5: agents/, workflows/, tools/, evaluation/
 ├── contracts/                  (added) single source of truth for APIs
 │   ├── openapi/                one file per service, versioned

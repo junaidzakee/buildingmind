@@ -8,7 +8,7 @@ An agentic AI system for autonomous energy optimisation in smart buildings. Five
 | S2 | Occupancy and thermal comfort prediction (PMV/PPD) | `ml-services/occupancy-comfort` |
 | S3 | Context-aware, explainable anomaly and waste detection | `ml-services/anomaly-detection` |
 | S4 | Data-driven digital twin and what-if simulation | `ml-services/digital-twin` |
-| S5 | Agentic AI (LangGraph) and optimisation (SciPy, PuLP) | `agentic-ai`, `ml-services/optimization` |
+| S5 | Agentic AI (LangGraph) and optimisation (SciPy, HiGHS) | `agentic-ai`, `ml-services/optimization` |
 
 **Status:** contracts, backend foundation and data ingestion built; all datasets loaded. S1 forecasting, S2 occupancy/comfort and S3 anomaly detection built and evaluated on real data (S3 also on the labelled LBNL fault benchmark); S2 is complete for now: its four chosen models are active on the local stack, and the backend serves its occupancy and comfort answers to users. S4 digital twin in progress. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
@@ -17,12 +17,13 @@ An agentic AI system for autonomous energy optimisation in smart buildings. Five
 - [System architecture](docs/architecture/ARCHITECTURE.md) — decisions, components, frontend, backend, ML services, agent, twin, database, communication, security, deployment
 - [Module API contracts](docs/architecture/API_CONTRACTS.md) — endpoints, payloads, events, dataset adapter contract
 - S2, occupancy and comfort: [method and results](docs/research/S2_OCCUPANCY_COMFORT.md), [guide for Student 5](docs/integration/S2_FOR_STUDENT_5.md), [deployment](docs/integration/S2_DEPLOYMENT.md), [paper draft](docs/research/S2_PAPER_DRAFT.md)
+- S5, agentic AI and optimisation: [rules, results and limits](docs/research/S5_AGENTIC_AI.md)
 - [Diagrams](docs/diagrams/) — Mermaid sources
 - [External datasets](data/external/README.md) — sources, versions, licences, checksums
 
 ## Stack
 
-React + TypeScript · Java 21 + Spring Boot 4.1 · Python 3.12 + FastAPI · scikit-learn, XGBoost, PyTorch · LangGraph + Claude API · SciPy, PuLP · PostgreSQL 16 · Keycloak · Docker Compose
+React + TypeScript · Java 21 + Spring Boot 4.1 · Python 3.12 + FastAPI · scikit-learn, XGBoost, PyTorch · LangGraph + Claude API · SciPy, HiGHS · PostgreSQL 16 · Keycloak · Docker Compose
 
 ## Continuous integration
 
@@ -63,6 +64,38 @@ With the `ml` services running, the digital twin's building state and what-if an
 ```bash
 python3 tests/e2e/check-digital-twin.py
 ```
+
+### The decision agent
+
+With the `ml` services running, one decision can be shown from start to end: the agent looks at the building, recommends an action, an operator approves it, it is applied in simulation and evaluated.
+
+```bash
+python3 tests/e2e/check-agentic-ai.py
+```
+
+This uses the optimiser without Claude. For the agentic policy, put an Anthropic API key in `.env` as `ANTHROPIC_API_KEY` (calls are billed), restart the two containers, and add the policy:
+
+```bash
+docker compose --profile ml up -d agentic-ai agentic-ai-worker
+```
+
+```bash
+python3 tests/e2e/check-agentic-ai.py b-solace 2020-07-06T10:00:00Z AGENTIC
+```
+
+With a key set, every HIGH or CRITICAL anomaly also starts an agentic cycle. The comparison of the rule, the optimiser and the agent on one building and period, and the table of all finished comparisons:
+
+```bash
+python3 tests/e2e/compare-policies.py run b-solace 2020-08-17 2020-08-24 RULE_BASED OPTIMISATION
+```
+
+```bash
+python3 tests/e2e/compare-policies.py table
+```
+
+Rules, results and limits: [S5, agentic AI and optimisation](docs/research/S5_AGENTIC_AI.md).
+
+### Datasets
 
 Load the datasets (expects `data/raw/` and `data/external/`, see `data/external/README.md`):
 

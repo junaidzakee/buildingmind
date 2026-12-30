@@ -529,7 +529,7 @@ Minimise J = αE + βC + γD with E, C, D normalised to 0–1.
   "random_seed": 42
 }
 ```
-`solver`: `DIFFERENTIAL_EVOLUTION` (SciPy, GA family) · `PSO` · `MILP` (PuLP, on a linearised twin surrogate) · `GRID` · `EXHAUSTIVE` (used to define decision accuracy).
+`solver`: `DIFFERENTIAL_EVOLUTION` (SciPy, GA family) · `PSO` · `MILP` (SciPy with HiGHS, on a linearised twin surrogate) · `GRID` · `EXHAUSTIVE` (used to define decision accuracy).
 
 ```json
 {
@@ -610,7 +610,7 @@ Response `202`: `{ "cycle_id": "c-3001", "status": "RUNNING" }`.
 
 ### `POST /v1/cycles/{cycle_id}/resume`
 
-Called by BE after an operator decision: `{ "recommendation_id": "r-812", "decision": "APPROVED" | "REJECTED", "operator": "user-id" }`.
+Called by BE after an operator decision: `{ "recommendation_id": "r-812", "decision": "APPROVED" | "REJECTED" | "EXPIRED", "operator": "user-id" }`.
 
 ### `POST /v1/experiments/run` → `202` job
 
@@ -632,11 +632,13 @@ Job result: per policy and weight set — energy (kWh), savings (%), comfort vio
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| PUT | `/internal/agent/cycles/{cycle_id}` | Store the cycle and its steps, as they are now |
 | POST | `/internal/agent/recommendations` | Store a recommendation (BE emits `recommendation.created`) |
 | POST | `/internal/agent/actions` | Request application of an approved or auto action; BE runs the safety policy and returns `APPLIED` or `BLOCKED` with reason |
 | GET | `/internal/agent/policy?building_id=…` | Autonomy mode per zone, safety limits, kill switch state |
 | POST | `/internal/agent/outcomes` | Store an evaluated outcome |
-| GET | `/internal/telemetry/series?…` | Read canonical series for findings |
+| GET | `/internal/agent/outcomes?building_id=…` | How earlier actions turned out, per zone and action type |
+| GET | `/internal/telemetry/series?…` | Read canonical series for findings (not built: the agent gets the measured state from S4) |
 
 ---
 

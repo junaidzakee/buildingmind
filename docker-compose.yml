@@ -9,7 +9,10 @@
 # Backend in a container (optional; you can also run it with Maven):
 #   docker compose --profile app up -d --build backend
 #
-# Further profiles (ml, agent, sim, obs) are added in later build steps.
+# Python services (forecasting, occupancy, anomalies, twin, optimiser, agent):
+#   docker compose --profile ml up -d --build
+#
+# Further profiles (sim, obs) are added in later build steps.
 
 name: buildingmind
 

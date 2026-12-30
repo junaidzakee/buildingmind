@@ -108,3 +108,80 @@ exhaustive search, always 0.5, never acting and the rule. Five seeds, mean and r
   row therefore does not show what anomalies add.
 - An experiment fails, and reports nothing, if a module is unavailable or if more than 5% of the agentic decisions fell back
   to the optimiser because Claude could not be used.
+
+**Changed after the first run**
+
+- The two runs of the week of 2021-05-10 stopped with an error and gave no result: contrary to what is said above, that week
+  is not complete. At 10:00 and 12:00 UTC on 2021-05-14 the twin has too little measured history to start, in both buildings.
+  The runner checked only the start of each day. It now checks every decision time before any policy runs, and leaves the
+  whole day out for all policies (`days_skipped`). Both runs were repeated. The other six runs had no such time, so their
+  results stand. No result of that week had been seen.
+
+## 4. Results
+
+### 4.1 The three policies (2026-12-30, simulated)
+
+27 days for each building: four weeks without 2021-05-14, 567 decisions per policy. Repeat the table with
+`python3 tests/e2e/compare-policies.py table`; the runs are jobs of type `agentic-ai.experiment`.
+
+| Building | Policy | HVAC energy, kWh | Saving | Added comfort violation, zone-h | Peak, kW | Actions | Unnecessary | Decision accuracy | Response, s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| SolAce | no action | 777.3 | | (88.5 already there) | 3.51 | | | | |
+| SolAce | `RULE_BASED` | 569.6 | 26.7% | 4.50 | 3.51 | 460 | 4 | 84.3% | 0.87 |
+| SolAce | `OPTIMISATION` | 536.9 | 30.9% | 4.50 | 3.51 | 473 | 2 | 100% | 2.48 |
+| SolAce | `AGENTIC` | not run | | | | | | | |
+| DFAB | no action | 1378.7 | | (1461.75 already there) | 7.25 | | | | |
+| DFAB | `RULE_BASED` | 1046.1 | 24.1% | 84.00 | 7.25 | 409 | 11 | 75.8% | 2.35 |
+| DFAB | `OPTIMISATION` | 969.2 | 29.7% | 90.75 | 7.25 | 487 | 12 | 99.5% | 15.05 |
+| DFAB | `AGENTIC` | not run | | | | | | | |
+
+Saving per week, rule / optimiser:
+
+| Building | 2020-08-17 | 2020-11-23 | 2021-02-08 | 2021-05-10 |
+| --- | --- | --- | --- | --- |
+| SolAce | 38.9 / 41.1% | 37.3 / 43.1% | 13.5 / 17.1% | 35.6 / 41.5% |
+| DFAB | 35.7 / 38.3% | 32.4 / 37.7% | 9.9 / 17.4% | 36.0 / 42.9% |
+
+What this shows, and what it does not:
+
+- In the twin the optimiser saves more than the rule in all eight weeks, by 2 to 8 percentage points. It does so partly by
+  acting more often, and in DFAB it adds slightly more comfort violation than the rule.
+- **The size of the savings is not to be believed for a real building.** Section 2, item 2: in the twin less HVAC is almost
+  free. The comparison between policies says more than the percentages.
+- Added comfort violation is not zero although each single decision had to add none: hourly reductions add up over a day, and
+  a decision does not see its predecessors' effect. Most of it is in DFAB.
+- The optimiser's accuracy of about 100% says that it finds the optimum of the twin it is judged with. It does not say that the
+  decisions are right in a building.
+- The highest peak is unchanged in both buildings, because no policy lowered it in the February week, which has the highest
+  demand. In DFAB the peak of the August and November weeks rose (3.26 to 3.29 kW, 3.40 to 3.69 kW, optimiser).
+- The saving expected at a decision (4 hours) and the action's own effect over the day differ strongly in the February week
+  (mean error 69 to 74 percentage points in SolAce, 9 to 14 in DFAB).
+- Response times were measured with four days running at once on one laptop and one twin, so they are upper values.
+- **`AGENTIC` has no result yet**: it needs real, billed Claude calls and no API key was set. Nothing here says that the agent is
+  better or worse than the optimiser. Its code is tested with a stand-in for Claude only.
+
+### 4.2 DQN and PPO (2026-12-30, simulated)
+
+SolAce, nine actions, five seeds; mean (lowest to highest). Trained on 1,744 decisions of July 2019 to June 2020 (2,562 asked;
+at the other 818 the twin has too little measured history), compared on 586 of 588 decisions of the four weeks. Job type
+`optimization.rl`. The test uses single decision times, so 2021-05-14 stays in except for its two missing hours.
+
+| Method | Mean reward (higher is better) | Decision accuracy | Infeasible | Saving in 4 hours |
+| --- | --- | --- | --- | --- |
+| Exhaustive search | -0.566 | 100% | 0% | 9.3% |
+| Never acting | -0.620 | 16.2% | 0% | 0% |
+| DQN | -0.631 (-0.639 to -0.619) | 66.5% (58.4 to 79.2) | 14.9% | 9.4% |
+| Always 0.5 | -0.633 | 83.3% | 16.6% | 10.7% |
+| PPO | -0.634 (-0.635 to -0.634) | 78.6% (76.8 to 80.0) | 16.6% | 10.4% |
+| Rule | -0.637 | 71.5% | 16.2% | 9.8% |
+
+Neither learned method is worth using here. PPO learned to act almost always (99.8% of decisions), which is hardly different
+from always choosing 0.5. DQN varies much between seeds. Both choose an action that breaks comfort or the training range in about
+one decision in seven, so on average their reward is below never acting. Search asks the twin directly, needs no training and never
+picks an infeasible action, so the live system keeps the optimiser. The methods were not tuned further, because the four weeks
+would then no longer be a fair test.
+
+### 4.3 Open
+
+- The agentic row. All four weeks for both buildings are about 1,130 decisions with real Claude calls; one day of one building is 21.
+- `GET /internal/telemetry/series` is in the contract but not built; the agent takes the measured state from the digital twin.
