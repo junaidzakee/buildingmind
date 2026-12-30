@@ -136,7 +136,7 @@ exhaustive search, always 0.5, never acting and the rule. Five seeds, mean and r
 | SolAce | no action | 777.3 | | (88.5 already there) | 3.51 | | | | |
 | SolAce | `RULE_BASED` | 569.6 | 26.7% | 4.50 | 3.51 | 460 | 4 | 84.3% | 0.87 |
 | SolAce | `OPTIMISATION` | 536.9 | 30.9% | 4.50 | 3.51 | 473 | 2 | 100% | 2.48 |
-| SolAce | `AGENTIC` | not run | | | | | | | |
+| SolAce | `AGENTIC` | one week only, below | | | | | | | |
 | DFAB | no action | 1378.7 | | (1461.75 already there) | 7.25 | | | | |
 | DFAB | `RULE_BASED` | 1046.1 | 24.1% | 84.00 | 7.25 | 409 | 11 | 75.8% | 2.35 |
 | DFAB | `OPTIMISATION` | 969.2 | 29.7% | 90.75 | 7.25 | 487 | 12 | 99.5% | 15.05 |
@@ -164,7 +164,7 @@ What this shows, and what it does not:
 - The saving expected at a decision (4 hours) and the action's own effect over the day differ strongly in the February week
   (mean error 69 to 74 percentage points in SolAce, 9 to 14 in DFAB).
 - Response times were measured with four days running at once on one laptop and one twin, so they are upper values.
-- **`AGENTIC` has not been run on these four weeks.** So far there is one day, below.
+- **`AGENTIC` has run on one of the four weeks, in SolAce only**, and saved less there than the other two; see below.
 
 **First agentic day (2026-12-30, simulated).** SolAce, 2020-08-17, the first day of the first week; Gemini `gemini-3.5-flash-lite`
 on the free tier; 21 decisions, none of them fell back to the optimiser.
@@ -180,6 +180,29 @@ All three acted at every hour and reached the same result, so this day cannot te
 with a real language model and is slower. The first live decision showed two things to watch: `gemini-3.8-flash` and
 `gemini-3.6-flash` were overloaded (HTTP 503 or no answer), and the model once called two empty rooms occupied in its assessment.
 Such a sentence changes no number, because the twin and the optimiser use the measured data.
+
+**First agentic week (2026-12-30, simulated).** SolAce, 2021-02-08 to 02-15, all seven days; the same model; 147 decisions, 2 of
+them fell back to the optimiser. This week was chosen before any agentic result of it was seen, because the policies can differ
+there: acting is not always best. The rows of the rule and the optimiser are their earlier runs on the same week.
+
+| Policy | HVAC energy, kWh | Saving | Added comfort violation, zone-h | Actions | Decision accuracy | Response, s |
+| --- | --- | --- | --- | --- | --- | --- |
+| no action | 352.3 | | | | | |
+| `RULE_BASED` | 304.6 | 13.5% | 1.25 | 66 | 83.7% | 0.83 |
+| `OPTIMISATION` | 292.1 | 17.1% | 1.25 | 75 | 100% | 2.60 |
+| `AGENTIC` | 310.9 | 11.7% | 1.00 | 56 | 82.3% | 13.96 |
+
+**The agent did worse than the optimiser and the rule in energy.** It added slightly less comfort violation and is the slowest. To
+find the reason, the week was repeated once with the agent's workflow but the optimiser as planner (no language model; a diagnosis,
+not stored as a result): 300.4 kWh, 14.7%, 67 actions. So the gap to the optimiser of 18.8 kWh has two parts:
+
+- 8.3 kWh from the triage step. It stops when heating and cooling are off at the moment of the decision (35 of 147 decisions),
+  although they can start within the 4 hours that the decision is about.
+- 10.5 kWh from planning with the language model. The optimiser then varies only the zones and action types that the model named,
+  so a poor proposal limits it. Which proposals cost most is not known, since an experiment does not store them.
+
+One week, one building and one run of a small model; answers of a language model vary between runs. Nothing in the agent was
+changed after this result. A change must be developed on other weeks and then be reported as made after it.
 
 ### 4.2 DQN and PPO (2026-12-30, simulated)
 
@@ -204,6 +227,7 @@ would then no longer be a fair test.
 
 ### 4.3 Open
 
-- The agentic row for the four weeks. They are, for both buildings, about 1,130 decisions, each with
-  at most one call to the language model; one day of one building is 21.
+- The agentic row for the other three weeks in SolAce and all four in DFAB: about 990 decisions, each with at most one call to the
+  language model; one day of one building is 21.
+- The two weaknesses of the agent found in the first agentic week (section 4.1).
 - `GET /internal/telemetry/series` is in the contract but not built; the agent takes the measured state from the digital twin.
