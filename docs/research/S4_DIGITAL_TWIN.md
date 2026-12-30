@@ -2483,3 +2483,8 @@ unchanged, a power model (E1) and the daily weights (E2, `twin/daily_energy.py`)
 
 They serve nothing yet. The only failed activation check is `control_test_scored`. **Owner decision:** score each once on
 the test year, then list it in `twin/manifest.py` and activate its pairing. Until then the models of amendment 8 answer.
+
+**Test scoring (approved by the owner on 2026-12-30; rule written before the test year was read).** Each candidate is
+scored once and every number is reported. Going live is recommended for a building only if, on the test year, what the
+candidate adds beats its simple reference: power below weather-only (SolAce, UMAR), daily estimate below yesterday's
+energy (DFAB, UMAR). Nothing is refitted afterwards. Activation is a separate owner decision.
