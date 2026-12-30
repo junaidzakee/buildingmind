@@ -121,7 +121,7 @@ class FakeTools:
 
     def simulate(self, building_id, start, horizon_min, candidates, store=True):
         self._called("simulate")
-        if start[:10] in self.incomplete_days:
+        if start.startswith(tuple(self.incomplete_days)):
             raise ApiError("OUT_OF_DISTRIBUTION", "insufficient measured history at this start")
         base, out = sum(ZONES.values()) * horizon_min / 240, []
         for c in candidates:

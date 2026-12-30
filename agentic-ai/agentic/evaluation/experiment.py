@@ -74,9 +74,14 @@ class Experiment:
 
     # ------------------------------------------------------------ one day
     def baseline(self, day: pd.Timestamp) -> dict[str, Any] | None:
-        """The day without actions, or None when the twin cannot simulate it (incomplete measurements)."""
+        """The day without actions, or None when the twin cannot simulate it from midnight or from one of the decision times
+        (incomplete measurements). Checked before any policy runs, so it is the same day for all of them."""
+        nothing = [{"candidate_id": "none", "actions": []}]
         try:
-            return self.tools.simulate(self.r["building_id"], iso(day), DAY_MIN, [{"candidate_id": "none", "actions": []}], store=False)["baseline"]
+            whole = self.tools.simulate(self.r["building_id"], iso(day), DAY_MIN, nothing, store=False)["baseline"]
+            for offset in self.offsets:
+                self.tools.simulate(self.r["building_id"], iso(day + pd.Timedelta(minutes=offset)), cat.WINDOW_MIN, nothing, store=False)
+            return whole
         except ApiError as exc:
             if exc.code == "DEPENDENCY_UNAVAILABLE":
                 raise

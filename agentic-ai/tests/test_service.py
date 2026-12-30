@@ -207,8 +207,9 @@ def test_actions_whose_saving_is_made_up_later_are_unnecessary(tools):
     assert m["unnecessary_actions"] == m["actions"] == 12 and m["mean_prediction_error_pct"] == 9.0
 
 
-def test_incomplete_days_are_left_out_and_named(tools):
-    tools.incomplete_days = {"2020-11-23"}
+@pytest.mark.parametrize("gap", ["2020-11-23", "2020-11-23T08"])      # the whole day, or only one of its decision times
+def test_incomplete_days_are_left_out_and_named(tools, gap):
+    tools.incomplete_days = {gap}
     result = Experiment(experiment(policies=["OPTIMISATION"]), tools).run()
     assert result["days_skipped"] == ["2020-11-23"] and result["metrics"][0]["cycles"] == 6
 
