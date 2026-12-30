@@ -65,9 +65,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [common, data-ingestion, forecasting, occupancy-comfort, anomaly-detection, digital-twin]
+        service: [common, data-ingestion, forecasting, occupancy-comfort, anomaly-detection, digital-twin, optimization, agentic-ai]
     env:
       SERVICE: ${{ matrix.service }}
+      # The agent lies outside ml-services/ (ARCHITECTURE section 12).
+      SERVICE_DIR: ${{ matrix.service == 'agentic-ai' && 'agentic-ai' || format('ml-services/{0}', matrix.service) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,11 +81,11 @@ jobs:
           cache-dependency-path: |
             ml-services/constraints.txt
             ml-services/common/pyproject.toml
-            ml-services/${{ matrix.service }}/pyproject.toml
+            ${{ env.SERVICE_DIR }}/pyproject.toml
       - name: Install (editable, as in the local venv; CPU-only PyTorch where pinned)
         run: |
           set -euo pipefail
-          pyproject="ml-services/$SERVICE/pyproject.toml"
+          pyproject="$SERVICE_DIR/pyproject.toml"
           torch_pin=$(grep -o '"torch==[^"]*"' "$pyproject" | tr -d '"' || true)
           if [ -n "$torch_pin" ]; then
             pip install --index-url https://download.pytorch.org/whl/cpu "$torch_pin"
@@ -91,13 +93,13 @@ jobs:
           if [ "$SERVICE" = common ]; then
             pip install -c ml-services/constraints.txt -e ./ml-services/common "pytest==9.2.0"
           else
-            pip install -c ml-services/constraints.txt -e ./ml-services/common -e "./ml-services/$SERVICE[test]"
+            pip install -c ml-services/constraints.txt -e ./ml-services/common -e "./$SERVICE_DIR[test]"
           fi
       - name: Tests (Testcontainers PostgreSQL, least-privilege logins, contract checks)
-        working-directory: ml-services/${{ matrix.service }}
+        working-directory: ${{ env.SERVICE_DIR }}
         run: |
           if [ -d tests ]; then
             python -m pytest -q
           else
-            echo "no tests in ml-services/$SERVICE"
+            echo "no tests in $SERVICE_DIR"
           fi
