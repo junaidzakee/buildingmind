@@ -59,7 +59,7 @@ import pandas as pd
 
 from bm_common import db, registry, validation
 from bm_common.problems import ApiError
-from twin import SERVICE, control, daily_energy, rc
+from twin import SERVICE, carry, control, daily_energy, rc
 from twin.data import LOOKBACK, Loaded, building_info, load, meter, window
 
 log = logging.getLogger("bm.twin.control")
@@ -316,6 +316,17 @@ def score_power(loaded: Loaded, rows: np.ndarray, tbundle: dict[str, Any], power
             dE = control.thermal_energy_kwh(building_power(closed(case))) - E_closed
             out["whatif_energy"][case] = {"runs": float(len(starts)), "mean_dE_kwh": float(dE.mean()),
                                           "direction_ok_share": float(np.mean(dE <= 1e-6))}
+    return out
+
+
+def carried_errors(bundle: dict[str, Any], tbundle: dict[str, Any], frames: dict[str, pd.DataFrame], rows: np.ndarray,
+                   prefix: str) -> dict[str, float]:
+    """Temperature errors with the carried error (twin.carry), per zone and pooled; empty for a model without it."""
+    per_zone = {z: carry.score(frames[z], rows, tbundle["zones"][z], p["controller"], p["carry"])
+                for z, p in bundle["zones"].items() if "carry" in p and z in frames}
+    out = {f"{z}_{prefix}_closed_loop_carried_rmse_{h}": e for z, s in per_zone.items() for h, e in s.items()}
+    for h in rc.HORIZONS if per_zone else ():
+        out[f"{prefix}_closed_loop_carried_rmse_{h}"] = float(np.mean([s[h] for s in per_zone.values()]))
     return out
 
 
@@ -802,6 +813,7 @@ def evaluate_locked(conn, row: dict[str, Any], name: str) -> dict[str, Any]:
         comp = score_power(loaded, rows, tbundle, bundle["power"], {z: p["base_controller"] for z, p in bundle["zones"].items()}, frames)
         power["energy"]["model_closed_loop_m21"] = comp.get("energy", {}).get("model_closed_loop", {})
     out = summarise(zones, power, name)
+    out.update(carried_errors(bundle, tbundle, frames, rows, name))
     if m22:
         out[f"{name}_meter_mode_clear_share"] = float(np.mean(frames[next(iter(frames))]["Mm"].to_numpy()[rows] != 0))
     for z, p in zones.items():

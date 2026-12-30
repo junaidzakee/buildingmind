@@ -36,12 +36,12 @@ from psycopg.types.json import Jsonb
 from bm_common import db
 from bm_common.problems import ApiError
 from bm_common.settings import get_settings
-from twin import CONTRACT_VERSION, SERVICE, comfort, control, daily_energy, execution_guard
+from twin import CONTRACT_VERSION, SERVICE, carry, comfort, control, daily_energy, execution_guard, rc
 from twin import control_training as ct
 from twin import scenario_actions as sa
 from twin import scenario_engine as se
 from twin import scenario_inputs as si
-from twin.data import building_info, load
+from twin.data import LOOKBACK, building_info, load
 from twin.execution_guard import CompatiblePairing
 from twin.scenario_request import INVALID, STEP_MIN, ScenarioRequest, parse_request
 
@@ -54,6 +54,8 @@ BATCH_FIELDS = {"building_id", "start", "horizon_min", "candidates", "backend", 
                 "include_trajectories", "reject_out_of_distribution"}
 DEFERRED_NOTE = ("the action leaves the building warmer or cooler than the baseline at the end of the horizon "
                  "(final_temp_delta_degc): energy to make up for that comes later and is not in this result")
+CARRIED_NOTE = ("temperatures include part of the error the twin made over the 24 h before the start, equally with and "
+                "without the actions")
 OCCUPANCY_ASSUMPTION = {"field": "occupancy", "value": None, "unit": None,
                         "reason": "occupancy not measured at every step and zone; treated as occupied"}
 
@@ -68,6 +70,8 @@ class Run:
     flags: tuple[str, ...]
     daily_weights: tuple[float, ...] | None = None       # the control model's daily energy weights, 24-h runs only
     day_before: tuple[float, float, float] | None = None  # metered kWh of the 24 h before, changes in weather since
+    carry: Mapping[str, tuple[float, float]] | None = None  # per zone (k, tau), where the control model has them
+    carried: Mapping[str, float] | None = None           # per zone, the error (K) carried into the temperatures
 
 
 def _iso(ts: Any) -> str:
@@ -158,6 +162,8 @@ def simulate(raws: list[dict[str, Any]], candidate_ids: list[str | None], shared
             loaded[key] = se.load(request, kinds)
         return loaded[key]
 
+    thermal: dict[str, Any] = {}
+
     def run_all(compatible: CompatiblePairing) -> list[Run]:
         runs = []
         for i, (request, validity) in enumerate(requests):
@@ -168,10 +174,13 @@ def simulate(raws: list[dict[str, Any]], candidate_ids: list[str | None], shared
                 named(i, lambda: _refuse_out_of_range(flags))
             power = compatible.control.power
             daily = power.daily_weights if power is not None and request.steps == daily_energy.STEPS else None
-            runs.append(Run(raws[i], candidate_ids[i], outcome, inputs, flags, daily))
+            carries = {z.zone_id: c for z in outcome.zones if (c := compatible.control.zones[z.zone_id].carry) is not None}
+            thermal.update({z: compatible.thermal.zones[z] for z in carries})
+            runs.append(Run(raws[i], candidate_ids[i], outcome, inputs, flags, daily, carry=carries or None))
         return runs
 
-    return execution_guard.run_guarded(pairing["id"], run_all), pairing
+    runs = execution_guard.run_guarded(pairing["id"], run_all)
+    return (with_carried_error(runs, thermal) if thermal else runs), pairing
 
 
 def _refuse_out_of_range(flags: tuple[str, ...]) -> None:
@@ -248,6 +257,30 @@ def _assumptions(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(found.values())
 
 
+def with_carried_error(runs: list[Run], thermal: Mapping[str, Any]) -> list[Run]:
+    """The runs with each zone's recent model error carried into its temperatures (twin.carry), equally with and
+    without the actions. Reads up to the start and the start temperature itself, nothing later."""
+    building, start = runs[0].inputs.building_id, runs[0].inputs.start
+    step = pd.Timedelta(minutes=STEP_MIN)
+    with db.connect() as conn:
+        loaded = load(conn, building_info(conn, building), start - carry.DAY * step - LOOKBACK, start + step)
+    errors = {z: float(carry.errors_at(rc.zone_frame(loaded.weather, loaded.zones[z]),
+                                       {"kind": t.kind, "structure": t.structure, "params": t.params})[-1])
+              for z, t in thermal.items()}
+    errors = {z: e for z, e in errors.items() if np.isfinite(e)}
+
+    def shifted(run: Run) -> Run:
+        zones = []
+        for z in run.outcome.zones:
+            if z.zone_id in errors and run.carry and z.zone_id in run.carry:
+                add = carry.correction(np.array([errors[z.zone_id]]), *run.carry[z.zone_id], len(z.result_T))[0]
+                T = z.result_T + add
+                z = replace(z, baseline_T=z.baseline_T + add, result_T=T, min_temp_degc=float(T.min()), max_temp_degc=float(T.max()))
+            zones.append(z)
+        return replace(run, outcome=replace(run.outcome, zones=tuple(zones)), carried=errors)
+    return [shifted(r) for r in runs]
+
+
 def day_before(conn: psycopg.Connection, building_id: str, start: pd.Timestamp) -> tuple[float, float, float] | None:
     """The metered HVAC energy of the 24 h before the start and the change in weather since (twin.daily_energy);
     None when a meter or weather value is missing."""
@@ -305,6 +338,7 @@ def answer(run: Run, zones: Mapping[tuple[str, str], ZoneComfort], assumptions: 
             "baseline_max_temp_degc": _round(z.baseline_T.max()), "final_temp_delta_degc": _round(final),
             "comfort_violation_h": _round(result.violation_h), "baseline_comfort_violation_h": _round(base.violation_h)})
     notes = [*o.validity_notes, *(f"out of distribution: {f}" for f in run.flags), *o.notes,
+             *([CARRIED_NOTE] if run.carried else []),
              *([DEFERRED_NOTE] if deferred and o.baseline.energy_kwh is not None else [])]
     unknowns = [] if comfort_of["occupancy_known"] else [OCCUPANCY_ASSUMPTION]
     return {"scenario_id": scenario_id, "candidate_id": run.candidate_id,
@@ -334,6 +368,8 @@ def inputs_sha256(run: Run) -> str:
                          _iso(o.request.start), o.request.horizon_min,
                          [[a.zone_id, a.action_type, a.value, a.start_offset_min, a.duration_min] for a in o.request.actions]],
                         sort_keys=True).encode())
+    if run.carried:
+        h.update(json.dumps(dict(sorted(run.carried.items()))).encode())
     if run.day_before is not None:
         h.update(json.dumps(run.day_before).encode())
     for zone, zi in run.inputs.zones.items():

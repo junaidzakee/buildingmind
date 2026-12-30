@@ -2554,3 +2554,38 @@ the frozen model's, and temperature RMSE at 1, 6 and 24 h at most 1% higher on a
 building with fewer than 10 setpoint changes in a fold cannot be judged and keeps its model. E5 is adopted if the mean
 of the 6-h and 24-h temperature RMSE is at least 3% lower on average over the folds, lower in both, and lower on
 validation. Development on seeds 1 to 5.
+
+**Results (2026-12-30). E5 passed for DFAB and SolAce; E4 is not adopted. The test year was not read.**
+
+E4, development buildings 1 to 5: RMSE of the temperature change 0.232 to 0.147 K (-37%), but energy-change RMSE +7.3%,
+above the 5% limit. Real buildings: UMAR's temperature RMSE rose 6.0% and 7.8% (limit 1%). DFAB has 26 and 2 setpoint
+changes in the folds and SolAce 1 and 4, too few to judge under rule (2). No building could adopt it, so
+buildings 201 to 205 were not run and the code was not added. **The understated fast temperature response remains.** Closing
+it needs setpoint or on/off changes made on purpose in a real building.
+
+E5, closed-loop temperature RMSE (K), mean over zones, held-out fold (fitted on the other):
+
+| Building, fitted on | 6 h | 24 h | Mean of both |
+| --- | --- | --- | --- |
+| DFAB, A | 0.516 to 0.506 | 0.722 to 0.664 | -5.5% |
+| DFAB, B | 0.556 to 0.553 | 0.730 to 0.697 | -2.8% |
+| SolAce, A | 1.015 to 0.997 | 1.256 to 1.181 | -4.1% |
+| SolAce, B | 1.003 to 0.977 | 1.213 to 1.161 | -3.6% |
+| UMAR, A | 1.258 to 1.239 | 1.396 to 1.385 | -1.2% (failed) |
+| UMAR, B | 1.258 to 1.254 | 1.264 to 1.262 | -0.2% (failed) |
+
+Validation, 24 h: DFAB 0.656 to 0.612 K, SolAce 1.217 to 1.155 K; mean of 6 and 24 h -4.3% (95% interval -5.8 to -2.8) and
+-2.9% (-3.7 to -2.0). At 6 h the gain is about 1% or less; most of it is at 24 h.
+
+*Deviation.* Validation was looked at twice. The first form also passed the corrected temperature to the controller (-4.0% and
+-2.8%). The second corrects only the reported temperature. It was built because it leaves energy and all differences between
+with and without the actions exactly as they are; both forms pass every E5 rule.
+
+*Built in* (`twin/carry.py`): an optional `carry` (k, tau) per room in a control model. Scenario temperatures and comfort then
+include the carried error and say so in `validity_notes`. Energy, valves and temperature differences do not change.
+Scenarios start in the training period, where k and tau were fitted, so scenario results are not evidence of the gain.
+
+*Candidates*, local, not scored on the test year, not in the manifest, not active: DFAB
+`b859ebe9-b375-4187-af98-171cb086b8d7` (pairing `33dd4af8-8ac6-b1a5-aa9d-518a44bbd678`, DRAFT), SolAce
+`fab191c0-fd32-4c2a-8e31-d17f19053163` (pairing `63017a00-186b-7caf-c664-7b677fc06724`, DRAFT). With the new code and the
+unchanged active models, 36 live answers are identical to before.

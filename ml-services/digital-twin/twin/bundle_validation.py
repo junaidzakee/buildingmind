@@ -113,6 +113,7 @@ POWER_KEYS = frozenset({"zones", "fits", "weather_linear", "train_steps", "struc
 FIT_KEYS = frozenset({"C_kwh_per_k", "p0_kw", "at_zero"})
 POWER_FITS = {"m2": control.POWER_STRUCTURES, "m2.1": control.POWER_STRUCTURES_M21}
 DAILY_KEYS = frozenset({"weights", "runs"})                       # daily_energy.fit (optional, amendment 9)
+CARRY_KEYS = frozenset({"k", "tau_steps"})                        # carry.fit (optional, amendment 10)
 DAILY_WEIGHTS = 5                                                 # len(daily_energy.WEIGHTS)
 SPLIT_LABELS = ("heating", "cooling")
 _CONTROLLER_BASE = frozenset({"kp", "ki", "u0"})                  # control.full always writes these
@@ -177,6 +178,7 @@ class ControlZone:
     switch_over_trm_degc: float | None
     lag: ValveLag | None                # m2.1: always; m2: None
     instant_structure: str | None       # m2.1: always; m2: None
+    carry: tuple[float, float] | None = None    # (k, tau in steps) of twin.carry, optional (amendment 10)
     _seal: object = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -510,7 +512,16 @@ def _control_zone(record: object, structures: tuple[str, ...], protocol: str) ->
                        controller=controller, plausible=_plausible(zone),
                        setpoint_median_degc=_real(zone["setpoint_median_degc"]), setpoint_evidence=evidence,
                        switch_over_trm_degc=_real_or_none(zone["switch_over_trm_degc"]), lag=lag,
-                       instant_structure=instant, _seal=_SEAL)
+                       instant_structure=instant, carry=_carry(zone["carry"]) if "carry" in zone else None, _seal=_SEAL)
+
+
+def _carry(raw: object) -> tuple[float, float]:
+    carry = _mapping(raw)
+    _keys(carry, CARRY_KEYS, "zone")
+    k, tau = _bounded(carry["k"], 0.0, 1.0), _real(carry["tau_steps"])
+    if tau <= 0.0:
+        raise _Invalid("zone")
+    return k, tau
 
 
 def _controller(raw: object, structure: str) -> Mapping[str, float]:
