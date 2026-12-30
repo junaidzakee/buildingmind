@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bm-optimization"
+version = "0.1.0"
+description = "BuildingMind energy optimisation: minimise J = alpha*E + beta*C + gamma*D over the digital twin"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "bm-common",
+  "uvicorn==0.55.0",
+  "scipy==1.18.1",
+  "httpx==0.29.0",
+]
+
+[project.optional-dependencies]
+# The DQN/PPO investigation (optimization.rl) only; the service itself does not need it.
+rl = ["torch==2.15.0"]
+test = ["pytest==9.2.0", "testcontainers[postgres]==4.15.0", "jsonschema==4.26.0", "referencing>=0.36", "PyYAML>=6"]
+
+[tool.setuptools.packages.find]
+include = ["optimization*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
