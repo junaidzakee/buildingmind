@@ -48,6 +48,12 @@ spring:
             client-secret: ${BM_BACKEND_CLIENT_SECRET:}
             authorization-grant-type: client_credentials
             scope: anomaly:read,anomaly:write
+          digital-twin:
+            provider: keycloak
+            client-id: ${BM_SERVICE_CLIENT_ID:bm-backend}
+            client-secret: ${BM_BACKEND_CLIENT_SECRET:}
+            authorization-grant-type: client_credentials
+            scope: twin:read,twin:simulate
           agentic-ai:
             provider: keycloak
             client-id: ${BM_SERVICE_CLIENT_ID:bm-backend}
@@ -110,6 +116,11 @@ bm:
       connect-timeout: 2s
       # Detection on a 7-day window loads two extra days and scores every zone.
       read-timeout: ${BM_ANOMALY_READ_TIMEOUT:60s}
+    digital-twin:
+      url: ${BM_TWIN_URL:http://localhost:8104}
+      connect-timeout: 2s
+      # A batch of 200 candidates over 48 h, comfort included.
+      read-timeout: ${BM_TWIN_READ_TIMEOUT:120s}
     agentic-ai:
       # Empty: no decision cycles are started from anomalies.
       url: ${BM_AGENT_URL:}

@@ -56,7 +56,7 @@ import logging
 
 from bm_common import db, registry
 from bm_common.problems import ApiError
-from twin import SERVICE, evaluation, pairing, rc, training
+from twin import SERVICE, energy_upgrade, evaluation, pairing, rc, training
 from twin.data import building_info, filter_report
 
 
@@ -224,7 +224,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["train", "test", "filters", "table", "control-train", "control-test",
-                                            "control-table", "eval-cv", "r2-train", "r2-test", "r3-validate",
+                                            "control-table", "eval-cv", "r2-train", "r2-test", "r3-validate", "energy-upgrade", "carry-upgrade",
                                             *PAIRING_COMMANDS])
     parser.add_argument("--building")
     parser.add_argument("--activate", action="store_true")
@@ -275,6 +275,18 @@ def main() -> None:
         if not args.control:
             parser.error("eval-cv needs --control (an explicit control model id)")
         eval_cv(args.building, args.control, args.boot, args.r2, args.r3)
+    elif args.command == "carry-upgrade":
+        if not args.control:
+            parser.error("carry-upgrade needs --control (the control model to extend)")
+        row = energy_upgrade.add_carry(args.control)
+        print(json.dumps({k: row[k] for k in ("model_id", "version", "status", "artefact_sha256")}
+                         | {k: v for k, v in row["metrics"].items() if k.startswith("val_closed_loop_")}, indent=1))
+    elif args.command == "energy-upgrade":
+        if not args.control:
+            parser.error("energy-upgrade needs --control (the frozen m2.1 control model id)")
+        row = energy_upgrade.upgrade(args.control)
+        print(json.dumps({k: row[k] for k in ("model_id", "version", "status", "artefact_sha256")}
+                         | {k: v for k, v in row["metrics"].items() if k.startswith(("val_power", "val_energy"))}, indent=1))
     elif args.command == "r3-validate":
         if not args.control or not args.candidate:
             parser.error("r3-validate needs --control (the frozen m2.1 control model id) and --candidate")

@@ -58,6 +58,12 @@ docker compose --profile app up -d --build backend
 ./tests/e2e/smoke-backend.sh
 ```
 
+With the `ml` services running, the digital twin's building state and what-if answers (setpoint 23 or 24 °C, HVAC reduced for 30 minutes) can be shown and checked with:
+
+```bash
+python3 tests/e2e/check-digital-twin.py
+```
+
 Load the datasets (expects `data/raw/` and `data/external/`, see `data/external/README.md`):
 
 ```bash

@@ -29,6 +29,7 @@ import pytest
 
 from bm_common.problems import ApiError
 from bm_common.settings import get_settings
+from tests.test_manifest import assert_production_unchanged
 from twin import manifest, verified_loader
 from twin.manifest import ApprovedModel
 from twin.verified_loader import DETAIL, MAX_ARTEFACT_BYTES, VerifiedArtefact, load_verified
@@ -680,7 +681,7 @@ def test_calls_manifest_approved_at_call_time(root, monkeypatch):
     entry, _, _ = _make(root)
     seen, real = [], manifest.approved
     monkeypatch.setattr(manifest, "approved", lambda model_id: seen.append(model_id) or real(model_id))
-    with pytest.raises(ApiError) as exc:                 # installed after import: still the empty manifest
+    with pytest.raises(ApiError) as exc:                 # installed after import: still the production manifest
         load_verified(entry.model_id)
     assert exc.value.code == "FORBIDDEN"
     _install(monkeypatch, entry)                         # patched after import: takes effect at once
@@ -690,12 +691,13 @@ def test_calls_manifest_approved_at_call_time(root, monkeypatch):
 
 
 def test_production_manifest_refuses_before_artefact_access(root, monkeypatch):
-    entry, _, _ = _make(root)                            # a valid file exists, but nothing is approved
+    entry, _, _ = _make(root)                            # a valid file exists, but it is not approved
     calls = _spy_open(monkeypatch)
     with pytest.raises(ApiError) as exc:
         load_verified(entry.model_id)
     assert exc.value.code == "FORBIDDEN" and calls == []
-    assert manifest.APPROVED_SCENARIO_MODELS is PRODUCTION and len(PRODUCTION) == 0
+    assert manifest.APPROVED_SCENARIO_MODELS is PRODUCTION
+    assert_production_unchanged()
 
 
 def test_does_not_use_the_registry_loader(root, monkeypatch):

@@ -2344,3 +2344,288 @@ implemented here.
 | Re-audit of `d55074b` | N1 | Low (test gap) | no same-count zone substitution test | resolved (`6ab7f17`, re-audited) |
 | Re-audit of `d55074b` | N2 | Info | "8 of 8" F1 mutations counted the implementer's set only | noted (re-audit of `6ab7f17`: 10 of 10 of its own set) |
 | Re-audit of `6ab7f17` | — | — | no findings | — |
+
+### 13.20 Amendment 8: real-building scenarios, service and validation (2026-12-30)
+
+**Authorization.** On 2026-12-30 the owner asked for the remaining S4 module to be built as the project document
+describes it (building state, what-if engine, scenario evaluator, API for the agent, experiments). That lifts the
+pause on real-building scenario execution. Work done under it stays local until the owner approves a push.
+
+**Decisions.**
+
+| Item | Decision |
+| --- | --- |
+| Approved models | the six models behind the ACTIVE pairings of DFAB, SolAce and UMAR, frozen m1 thermal and m2.1 control, by id, version and artefact hash (`twin/manifest.py`) |
+| Split (D4) | unchanged, option A: a scenario must lie in the training period. The validation year is read only by the setpoint-change experiment below; the test year is not read at all |
+| SET_SETPOINT (D-2b3-11) | enabled in the engine; a pairing's scope still decides, so only the seven DFAB zones accept it, marked assumption-dependent |
+| Training range (D-ENV) | start temperature, mean outdoor temperature, setpoint and length of an HVAC_OFF against the pairing's stored 1st to 99th percentiles. Outside: flagged, or refused on request |
+| Input hash (D14) | SHA-256 over engine version, model ids, request and every input array |
+| Comfort | asked from S2 for baseline and what-if, at every step. No answer from S2, no scenario (503) |
+| Occupancy | measured (quality 0) only; otherwise the zone counts as occupied, which can only overstate discomfort. Never the synthetic schedule |
+| Not done | D9 (6-h HVAC_OFF rule), stored heat, R4 to R7, SCHEDULE_SHIFT, BOPTEST. A result that ends warmer or cooler than its baseline says so (`final_temp_delta_degc`) |
+
+**What each building supports.** DFAB: temperature, energy, all actions. SolAce and UMAR (272 to 274): temperature and
+comfort for HVAC_REDUCE and HVAC_OFF; no energy (no power model) and no setpoints. ROBOD: state only.
+
+**Experiment 1: prediction errors on measured data.** Stored when the models were accepted, not rescored. Test year,
+RMSE; the reference is "stays as it is" for temperature, weather-only regression for load, yesterday's value for energy.
+
+| Building | Temperature 6 h (K) | Temperature 24 h (K) | HVAC load, 15 min (kW) | HVAC energy, 24 h (kWh, mean 25.2) |
+| --- | --- | --- | --- | --- |
+| DFAB | 0.55 (0.81) | 0.75 (0.87) | 0.94 (1.01) | 13.8 (**9.8**) |
+| SolAce | 0.97 (1.59) | 1.12 (1.20) | none | none |
+| UMAR | 0.97 (1.05) | 1.23 (**1.11**) | none | none |
+
+Bold: the simple reference is better. The twin should not be used to forecast a day's energy; that is S1's task.
+
+**Experiment 2: setpoint changes people really made** (DFAB, validation year; a change of at least 1 K, one steady hour
+before, six after). Thirteen changes in eight weeks. Six hours later the twin's error is 0.574 K with the change and
+0.576 K with the old setpoint kept (-0.2%, 95% interval -6.0 to +0.1): **inconclusive**. Too few changes, and too small a
+predicted effect (0.008 K on average), to say that the twin knows the effect of a setpoint. The changes are observed,
+not controlled, so a clear result would not have been causal evidence either.
+
+**Experiment 3: scenario accuracy on a simulated reference building** (`twin/reference.py`). A made-up two-zone building
+with known 5-minute physics is run with and without each action; a twin is fitted to its noisy sensor data by the same
+code as the real ones. Five buildings (seeds 20261230 to 20261234; the first was run alone first, nothing was tuned),
+50 starts, seven actions, 4 h: 1,750 scenarios.
+
+| Measure | Mean | Range over the five |
+| --- | --- | --- |
+| Error of the energy change (RMSE, kWh) | 2.71 | 2.29 to 3.48 |
+| The same if no effect is assumed | 6.62 | 6.50 to 6.73 |
+| Pairs of actions ranked correctly | 92.7% | 89.9 to 94.8% |
+| Share of the best possible saving reached by the twin's choice | 96% | 95 to 99% |
+| Baseline temperature error (RMSE, K) | 0.28 | 0.27 to 0.31 |
+| Baseline energy error (RMSE, kWh; mean 11.6) | 3.94 | 3.33 to 4.67 |
+
+| Action | Energy change, true / twin (kWh) | Final temperature change, true / twin (K) |
+| --- | --- | --- |
+| half power for 30 min | -0.50 / -0.52 | -0.01 / -0.01 |
+| off for 60 min | -2.16 / -2.16 | -0.03 / -0.04 |
+| off for 120 min | -4.77 / -4.50 | -0.06 / -0.08 |
+| setpoint -1 K | -4.20 / -3.31 | -0.29 / -0.08 |
+| setpoint +1 K | +3.69 / +3.39 | +0.25 / +0.08 |
+| setpoint -2 K | -6.83 / -5.75 | -0.49 / -0.15 |
+| setpoint +2 K | +6.27 / +6.01 | +0.42 / +0.15 |
+
+Reductions and switch-offs are predicted well. For setpoints the energy is close on average, but the twin shows only
+about a third of the true temperature change: its comfort answers for setpoint changes are too optimistic. This
+experiment scores the method on a building whose rules are known; it does not validate the twin of a real building.
+
+**What may be claimed.** That the twin answers what-if questions consistently, ranks actions well on a simulated
+building, and predicts DFAB and SolAce temperatures better than persistence. Not that a saving it shows would be reached
+in a real building: there is still no intervention ground truth.
+
+**Items of 13.18 closed here:** 2b.6 (real-data runs, training period), S2 comfort, D14, D-ENV, persistence, HTTP and
+contracts, SET_SETPOINT for DFAB. Still open: R4 to R7, stored heat, D9.
+
+### 13.21 Amendment 9: improving the weak results (rules fixed 2026-12-30, before any fit)
+
+The owner asked for stronger results. Three weaknesses of 13.20 have a known cause, and each gets one remedy. Models are
+fitted and chosen on the training period only, by two folds (fit July 2019 to June 2020, score July 2020 to June 2021,
+and the reverse; 4 days left out at the border). The validation year then confirms once. **The test year is not read.**
+The validation year has been used before (model selection of milestones 1 and 2, R3, 13.20), so it is a check, not fresh
+evidence. A remedy that fails its rule is reported and not adopted.
+
+| | Remedy | Adopted if, on the training folds | and the validation year |
+| --- | --- | --- | --- |
+| E1 | HVAC power of SolAce and UMAR from `heating_power - cooling_power`, structure 'split' as DFAB | 15-min RMSE at least 5% below the weather-only regression on average, and below it in both folds | below weather-only |
+| E2 | Daily energy that also starts from yesterday's meter: non-negative weights on the twin's energy and yesterday's energy, plus a constant (a); the same plus the change in weather since yesterday (b) | 24-h energy RMSE at least 5% below the better of twin and yesterday on average, and below it in both folds; (b) only if 2% better than (a) | below yesterday's energy |
+| E3 | A share of the HVAC heat goes straight into the room air (one more parameter, `h` >= 0, in the 2R2C model) | 6-h and 24-h temperature RMSE of the building no more than 1% worse; plausible as before | the same, against the frozen model |
+
+E3 must also bring the predicted temperature change of setpoint actions closer to the truth on simulated buildings:
+developed on seeds 1 to 5, reported on seeds 101 to 105, which are run once at the end. The reference building itself
+is not changed.
+
+**Results (2026-12-30).** RMSE; fold A is fitted on the first training year and scored on the second, fold B the reverse.
+
+E1, 15-min HVAC power (kW), twin against weather-only:
+
+| Building | Fold A | Fold B | Validation | Decision |
+| --- | --- | --- | --- | --- |
+| SolAce | 0.592 / 0.628 | 0.468 / 0.597 | 0.408 / 0.492 | adopted |
+| UMAR | 0.827 / 0.944 | 0.685 / 0.875 | 0.994 / 1.004 | adopted; on validation only 1% better |
+
+E2, energy of 24 h (kWh), new estimate (b) against the better of twin and yesterday on the folds, yesterday on validation:
+
+| Building | Fold A | Fold B | Validation (new / yesterday / twin alone; mean) | Decision |
+| --- | --- | --- | --- | --- |
+| DFAB | 9.22 / 10.44 | 8.31 / 11.10 | 7.06 / 9.96 / 9.98; 32.2 | adopted: 29% better than yesterday (95% CI 22 to 34) |
+| UMAR | 9.32 / 10.63 | 8.75 / 9.65 | 9.08 / 10.91 / 14.78; 22.4 | adopted: 17% better (6 to 27) |
+| SolAce | 7.27 / 7.10 | 6.41 / 7.63 | 5.70 / 7.00 / 7.88; 14.8 | **not adopted**: worse than yesterday in fold A, although better on validation |
+
+(b) was 3 to 4% better than (a) on average for DFAB and UMAR, so (b) is used. Like every scenario it uses the recorded
+weather of the day, which yesterday's meter does not; with a weather forecast the gain would be smaller.
+
+E3, heat share into the air: **failed**. In DFAB and SolAce `h` came out at or near 0 (or, once, at its upper bound with a
+worse error). In UMAR it was large and lowered the 6-h and 24-h temperature errors of rooms 272 and 273, but on fold A
+both rooms became physically implausible and the power error rose above weather-only, so it fails there too. For the development buildings (seeds 1 to 5) the usual selection rule never picked the larger model, so
+the results did not change. The code was removed and seeds 101 to 105 were not used. A setpoint's effect on temperature
+stays understated. The 41 clean setpoint changes of DFAB (training and validation, mean 5.2 K) say the same: after 6 h
+the room had moved 0.035 K per K (95% CI 0.012 to 0.068), the twin says 0.002; the valve moved 0.074 per K (0.055 to
+0.093), the twin says 0.042 (0.026 to 0.055). A possible cause, not tested: fitting on data where the controller reacts
+to the temperature hides the effect of heat.
+
+**Limits.** Without yesterday's meter the twin's own day is still weak: it runs 10.3 kWh too low for UMAR and 3.8 kWh too
+low for SolAce on validation (means 22.4 and 14.8), so `baseline.energy_kwh` there is a rough figure. UMAR's meter also
+covers rooms 275 and 276, which the twin does not simulate; adding their valves to the fit lowers the cooling coefficient
+from 6.8 to 5.6. The estimate describes the day without actions; `delta` stays the twin's own difference.
+
+**What was built.** `twin/energy_upgrade.py` makes a new control model from a frozen one: the controllers are copied
+unchanged, a power model (E1) and the daily weights (E2, `twin/daily_energy.py`) are added. 24-h scenarios answer
+`expected_daily_energy_kwh` when the model has the weights (contract 1.3.0). Candidates, stored with DRAFT pairings:
+
+| Building | Control model | Pairing |
+| --- | --- | --- |
+| DFAB | `c3d3659b-4222-4d89-903c-6fcc6619a3e7` | `4ddf31ad-4b4a-58e2-682d-d5af8f08c50d` |
+| SolAce | `0c6e0700-bd9f-4d1d-8332-634bc8de04be` | `495703b2-128c-b33c-fa17-6e6223cebb77` |
+| UMAR | `770a939a-81ac-42ed-84c7-150bf20017ee` | `75caa8ed-fce6-c71c-45c9-e83e200c7de8` |
+
+They serve nothing yet. The only failed activation check is `control_test_scored`. **Owner decision:** score each once on
+the test year, then list it in `twin/manifest.py` and activate its pairing. Until then the models of amendment 8 answer.
+
+**Test scoring (approved by the owner on 2026-12-30; rule written before the test year was read).** Each candidate is
+scored once and every number is reported. Going live is recommended for a building only if, on the test year, what the
+candidate adds beats its simple reference: power below weather-only (SolAce, UMAR), daily estimate below yesterday's
+energy (DFAB, UMAR). Nothing is refitted afterwards. Activation is a separate owner decision.
+
+**Test results (July 2022 to June 2023, scored once on 2026-12-30; RMSE, simple reference in brackets).**
+
+| Building | 15-min power (weather-only), kW | Energy of 24 h: daily estimate (yesterday), kWh | Twin's own day, kWh; bias | Metered mean, kWh | Rule |
+| --- | --- | --- | --- | --- | --- |
+| DFAB | 0.943 (1.012), as before | 8.67 (9.80) | 13.77; +2.5 | 25.2 | passed: 12% better than yesterday |
+| SolAce | 0.401 (0.461) | none (5.77) | 7.43; -2.0 | 13.0 | passed: 13% better than weather-only |
+| UMAR | 1.064 (0.972) | 10.16 (11.08) | 16.66; -9.8 | 22.2 | **failed**: power 9% worse than weather-only, although the daily estimate is 8% better |
+
+DFAB's gain is smaller than on validation (29%), and its estimate runs 2.9 kWh too high. Going live is recommended for
+DFAB and SolAce, not for UMAR. For SolAce the energy of a whole day stays worse than yesterday's meter.
+
+**Local activation (2026-12-30, approved by the owner for this computer only).** Nothing was pushed, merged or deployed.
+No model was retrained and the test year was not read again.
+
+| Building | Active control model | Version | Pairing | Replaces (kept, still approved) |
+| --- | --- | --- | --- | --- |
+| DFAB | `c3d3659b-4222-4d89-903c-6fcc6619a3e7` | `pi-20261230123218-b13c743b` | `4ddf31ad-4b4a-58e2-682d-d5af8f08c50d` | `90c0fa5c-c8f2-4d9a-a058-afec4e15f82c`, `pi-20261209104457-4f10aaba`, pairing `0ecb5982-fe7d-5d44-2030-433d52637ff1` (RETIRED) |
+| SolAce | `0c6e0700-bd9f-4d1d-8332-634bc8de04be` | `pi-20261230123206-fce0b3dd` | `495703b2-128c-b33c-fa17-6e6223cebb77` | `13ce60bb-7d45-4d6b-840e-1cc48479e562`, `pi-20261209104436-60b834d6`, pairing `d8313693-e5ab-e527-0184-4e045c9974af` (RETIRED) |
+| UMAR | `6688670c-a694-4e4b-be07-a72d8767e8e6`, unchanged | `pi-20261209104505-5f057120` | `dabf6ada-5e85-2f77-371b-0379df30d133` | none; the failed candidate `770a939a-81ac-42ed-84c7-150bf20017ee` stays DRAFT and is not in the manifest |
+
+*Changes.* Two entries added to `twin/manifest.py` (artefacts `022f4fa2...` and `5e405172...`), none changed; the pinned
+lists in `tests/test_manifest.py` and `tests/test_scenario_engine.py` updated. The thermal models are the same. No row of
+`ml.model` changed; only the status, activation time and checks of the four pairings did.
+
+*Checks on the running service.* 36 requests (three buildings, two dates, 2 and 24 h, three actions) were asked before,
+after activation, after rollback and after the second activation. After rollback all 36 answers equalled the first ones;
+UMAR's never changed. DFAB keeps its energy, deltas and temperatures and gains `expected_daily_energy_kwh` (33.9 kWh for
+2020-07-15 08:00 UTC; the twin's own day 29.7). SolAce keeps its temperatures and gains energy (HVAC off for 1 h:
+-0.49 kWh of 1.53 over 2 h in July, -0.80 of 4.16 in January). The 24-h requests for January were refused before and
+after, for a gap in the measured history. `check-digital-twin.py`: 0 failures.
+
+*Tests.* Digital twin 2,628 passed, 1 failed, 3 skipped; other Python services 603 passed; backend 84 passed; contracts 0
+failures. The failure is in `test_execution_guard_db.py`, which counts database connections immediately after they are
+closed, before PostgreSQL has always ended them. It hits a different case from run to run, also happens in the code from
+before this amendment (4 of 10 repeated runs), and the file passed 3 of 3 times on its own. The test was not changed.
+
+*Rollback.* `./infrastructure/scripts/run-ml.sh twin twin.experiments pairing-activate --pairing <old pairing> --replace`,
+once per building. No code change is needed. Backup: `data/derived/backups/before-s4-amendment9-activation`; image
+`buildingmind-digital-twin:before-amendment-9-activation`.
+
+*Remaining limitations.* SolAce's energy over a whole day is weaker than yesterday's meter (test RMSE 7.43 against 5.77
+kWh). SolAce now needs complete data from both its rooms, since building energy needs both. DFAB's daily estimate runs 2.9
+kWh too high on the test year and uses recorded weather. The effect of setpoints on temperature stays understated. UMAR
+has no energy. Savings are simulated: there is no intervention ground truth.
+
+### 13.22 Amendment 10: the fast response of a room (rules written 2026-12-30, before any fit)
+
+**Correction to 13.20.** "Reductions and switch-offs are predicted well" holds for energy and for the temperature at the end
+of the 4 hours only. During the action the twin is far off: on development building 1 two hours without HVAC cool the rooms
+by 0.39 K, the twin says 0.08 K. The room air reacts to a change of heat within about an hour; the twin has no such part.
+E3 could not find it because a 24-h fit is dominated by other influences, and because the controller heats when the room is
+cold, which hides the effect of heat.
+
+| | Remedy | Fitted on |
+| --- | --- | --- |
+| E4 | Room temperature = frozen model + x, where x follows the heat q: x' = x + r (h q - x), h >= 0, 0 < r <= 1. One r and h per building | only the hours after setpoint changes, which do not depend on the room's temperature; compared with runs at the same hour without a change |
+| E5 | The error the frozen model made over the last 24 h is carried forward: + k (1 - exp(-t/tau)) times that error, 0 <= k <= 1 | all training runs |
+
+Folds, embargo and validation as in 13.21. **No test year.** E4 is adopted for a building if all hold: (1) simulated
+buildings, seeds 201 to 205, run once at the end: RMSE of the temperature change over all actions and steps at least 30%
+lower, energy-change RMSE at most 5% higher; (2) both folds: error of the measured response to setpoint changes lower than
+the frozen model's, and temperature RMSE at 1, 6 and 24 h at most 1% higher on average; (3) the same on validation. A
+building with fewer than 10 setpoint changes in a fold cannot be judged and keeps its model. E5 is adopted if the mean
+of the 6-h and 24-h temperature RMSE is at least 3% lower on average over the folds, lower in both, and lower on
+validation. Development on seeds 1 to 5.
+
+**Results (2026-12-30). E5 passed for DFAB and SolAce; E4 is not adopted. The test year was not read.**
+
+E4, development buildings 1 to 5: RMSE of the temperature change 0.232 to 0.147 K (-37%), but energy-change RMSE +7.3%,
+above the 5% limit. Real buildings: UMAR's temperature RMSE rose 6.0% and 7.8% (limit 1%). DFAB has 26 and 2 setpoint
+changes in the folds and SolAce 1 and 4, too few to judge under rule (2). No building could adopt it, so
+buildings 201 to 205 were not run and the code was not added. **The understated fast temperature response remains.** Closing
+it needs setpoint or on/off changes made on purpose in a real building.
+
+E5, closed-loop temperature RMSE (K), mean over zones, held-out fold (fitted on the other):
+
+| Building, fitted on | 6 h | 24 h | Mean of both |
+| --- | --- | --- | --- |
+| DFAB, A | 0.516 to 0.506 | 0.722 to 0.664 | -5.5% |
+| DFAB, B | 0.556 to 0.553 | 0.730 to 0.697 | -2.8% |
+| SolAce, A | 1.015 to 0.997 | 1.256 to 1.181 | -4.1% |
+| SolAce, B | 1.003 to 0.977 | 1.213 to 1.161 | -3.6% |
+| UMAR, A | 1.258 to 1.239 | 1.396 to 1.385 | -1.2% (failed) |
+| UMAR, B | 1.258 to 1.254 | 1.264 to 1.262 | -0.2% (failed) |
+
+Validation, 24 h: DFAB 0.656 to 0.612 K, SolAce 1.217 to 1.155 K; mean of 6 and 24 h -4.3% (95% interval -5.8 to -2.8) and
+-2.9% (-3.7 to -2.0). At 6 h the gain is about 1% or less; most of it is at 24 h.
+
+*Deviation.* Validation was looked at twice. The first form also passed the corrected temperature to the controller (-4.0% and
+-2.8%). The second corrects only the reported temperature. It was built because it leaves energy and all differences between
+with and without the actions exactly as they are; both forms pass every E5 rule.
+
+*Built in* (`twin/carry.py`): an optional `carry` (k, tau) per room in a control model. Scenario temperatures and comfort then
+include the carried error and say so in `validity_notes`. Energy, valves and temperature differences do not change.
+Scenarios start in the training period, where k and tau were fitted, so scenario results are not evidence of the gain.
+
+*Candidates*, local, not scored on the test year, not in the manifest, not active: DFAB
+`b859ebe9-b375-4187-af98-171cb086b8d7` (pairing `33dd4af8-8ac6-b1a5-aa9d-518a44bbd678`, DRAFT), SolAce
+`fab191c0-fd32-4c2a-8e31-d17f19053163` (pairing `63017a00-186b-7caf-c664-7b677fc06724`, DRAFT). With the new code and the
+unchanged active models, 36 live answers are identical to before.
+
+**Test scoring of the E5 candidates (approved by the owner on 2026-12-30; rule written before they were scored).** Both
+are scored once and every horizon is reported. Going live is recommended for a building only if, on the test year, the mean
+of the 6-h and 24-h closed-loop temperature RMSE with the carried error is lower than that of the same model without it,
+and the 1-h RMSE is not more than 1% higher. Nothing is refitted afterwards. The manifest entry and activation are separate
+owner decisions.
+
+**Test results (July 2022 to June 2023, scored once on 2026-12-30; closed-loop temperature RMSE in K, without and with the
+carried error).**
+
+| Building | 1 h | 6 h | 24 h | Mean of 6 and 24 h | Persistence, 24 h | Rule |
+| --- | --- | --- | --- | --- | --- | --- |
+| DFAB | 0.238 to 0.237 | 0.548 to 0.542 | 0.724 to 0.679 | -3.9% | 0.875 | passed |
+| SolAce | 0.416 to 0.403 | 0.964 to 0.959 | 1.125 to 1.068 | -2.9% | 1.217 | passed |
+
+The 24-h error is 6.2% (DFAB) and 5.0% (SolAce) lower, and lower in all nine rooms; at 6 h the gain is 1% or less. This is
+close to validation (-4.3% and -2.9%). Power and energy scores are those of the active models. The rule asked only for a
+lower error; no confidence interval was computed on the test year. Going live is recommended for both. They remain DRAFT
+pairings, not in the manifest.
+
+**Local activation (2026-12-30, approved by the owner for this computer only).** Nothing was pushed, merged or deployed. No
+model was retrained and the test year was not read again.
+
+| Building | Active control model | Pairing | Replaces (kept, still approved) |
+| --- | --- | --- | --- |
+| DFAB | `b859ebe9-b375-4187-af98-171cb086b8d7`, `pi-20261230130452-52e4269e` | `33dd4af8-8ac6-b1a5-aa9d-518a44bbd678` | pairing `4ddf31ad-4b4a-58e2-682d-d5af8f08c50d` (RETIRED) |
+| SolAce | `fab191c0-fd32-4c2a-8e31-d17f19053163`, `pi-20261230130443-66b9fa4c` | `63017a00-186b-7caf-c664-7b677fc06724` | pairing `495703b2-128c-b33c-fa17-6e6223cebb77` (RETIRED) |
+| UMAR | unchanged | `dabf6ada-5e85-2f77-371b-0379df30d133` | none |
+
+Two manifest entries added, none changed; the pinned lists in the tests updated. No row of `ml.model` changed. The same 36
+requests as in 13.21 were asked before, after activation, after rollback and after the second activation: after rollback
+all equalled the first ones, and UMAR's never changed. For DFAB and SolAce only temperatures, comfort values, the note and
+the model version change. Energy and savings do not. Comfort hours can move noticeably, because a small shift crosses a comfort
+limit: DFAB, 24 h from 2020-07-15 08:00 UTC, 8.5 to 16.0 zone-hours outside the limits, equally with and without the actions.
+
+*Tests.* Digital twin 2,636 passed, 3 skipped (with the uncommitted correction of `test_execution_guard_db.py`; without it
+that file can fail from time to time); other Python services 603, backend 84, contracts and `check-digital-twin.py` 0 failures.
+
+*Rollback.* As in 13.21, with the two replaced pairings above. Backup `data/derived/backups/before-s4-amendment10-activation`,
+image `buildingmind-digital-twin:before-amendment-10-activation`.

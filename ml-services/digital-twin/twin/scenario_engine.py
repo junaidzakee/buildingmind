@@ -2,8 +2,9 @@
 
 run_scenario(raw_request, pairing_id) runs one what-if scenario end to end, in memory:
 
-1. parse_request and assess_validity (stage 2b.2), and the engine's own action gate (SET_SETPOINT is not
-   enabled: D-2b3-11 is not approved), all before any database access;
+1. parse_request and assess_validity (stage 2b.2), and the engine's own action gate (ENABLED_ACTIONS;
+   SET_SETPOINT was enabled by amendment 8, research doc 13.20, and stays limited to the zones whose
+   stored scope lists it), all before any database access;
 2. execution_guard.run_guarded (stage 2a): the pairing must be ACTIVE, approved in the production manifest,
    verified (artefact hashes) and compatible; the callback runs while its rows are locked FOR SHARE;
 3. inside the callback: the pairing's stored scope is read and cross-checked against the verified views
@@ -14,14 +15,14 @@ run_scenario(raw_request, pairing_id) runs one what-if scenario end to end, in m
    (2b.1), with the verified thermal parameters and controller;
 5. energy and peak (2b.4) from the simulated valves of every power zone, and the delta.
 
-Nothing is persisted, hashed or logged; there is no HTTP route, CLI or contract change. Because the
-production manifest is empty (manifest.APPROVED_SCENARIO_MODELS), every real pairing is refused by the
-guard: this engine can run only on synthetic models approved in a test's monkeypatched manifest.
+Nothing is persisted, hashed or logged here: twin.scenario_service adds the comfort check, the training-range
+check, storage and the HTTP answer around this engine. Only the models listed in
+manifest.APPROVED_SCENARIO_MODELS can run; every other pairing is refused by the guard.
 
 Outcome boundary (research doc 13.15 part 4). Results are simulated digital-twin outputs on historical
 replay inputs (the training split only, option A): never measurements, never forecasts, and never
-evidence of an intervention effect or a saving. seg.Y is not used. Comfort KPIs (S2), stored heat, input
-hashing (D14), envelope checks (D-ENV) and D9 are not applied; their absence is stated in the notes.
+evidence of an intervention effect or a saving. seg.Y is not used. D9 (the 6-h HVAC_OFF rule) is not
+applied; its absence is stated in the notes.
 
 Errors: request errors are 400/422 from 2b.2; guard refusals MODEL_NOT_READY or DEPENDENCY_UNAVAILABLE;
 policy and history refusals from 2b.3 (fixed payloads). A stored scope that does not match the verified
@@ -48,11 +49,10 @@ from twin.execution_guard import CompatiblePairing
 from twin.scenario_request import ScenarioRequest, parse_request
 from twin.scenario_timeline import Timeline, simulate_timeline
 
-ENGINE_VERSION = "m3-2b.5"
-ENABLED_ACTIONS = ("NO_ACTION", "HVAC_REDUCE", "HVAC_OFF")       # SET_SETPOINT: D-2b3-11 not approved
+ENGINE_VERSION = "m3-3"
+ENABLED_ACTIONS = ("NO_ACTION", "HVAC_REDUCE", "HVAC_OFF", "SET_SETPOINT")
 CAPABILITY_DETAIL = "Scenario request needs a capability the twin does not have"
-NOT_APPLIED = ("not applied: S2 comfort KPIs, stored heat, input hashing (D14), envelope checks (D-ENV) "
-               "and the 6-h HVAC_OFF rule (D9)")
+NOT_APPLIED = "not applied: the 6-h HVAC_OFF rule (D9)"
 ENGINE_NOTE = "digital-twin simulation on historical replay inputs: not a forecast and not a measurement"
 
 
@@ -62,7 +62,7 @@ class ZoneResult:
     has_actions: bool
     min_temp_degc: float              # simulated what-if air temperature over the horizon
     max_temp_degc: float
-    max_abs_pmv: None                 # S2 comfort is not integrated (not authorized)
+    max_abs_pmv: None                 # comfort is added by scenario_service, outside the guard's transaction
     baseline_T: np.ndarray | None     # trajectories [H], read-only, only when the request asks for them
     baseline_u: np.ndarray | None
     result_T: np.ndarray | None
@@ -99,11 +99,13 @@ def _model_not_ready() -> ApiError:
 
 
 def enabled_actions(request: ScenarioRequest) -> None:
-    """The engine's action gate: SET_SETPOINT is refused (422) until D-2b3-11 is approved."""
+    """The engine's action gate: an effectful action type outside ENABLED_ACTIONS is refused (422).
+    SCHEDULE_SHIFT is left to check_capability, which gives the scope's own reason."""
     if type(request) is not ScenarioRequest:
         raise TypeError("request must come from scenario_request.parse_request")
-    if any(a.action_type == "SET_SETPOINT" for a in request.actions):
-        raise _capability_refused("actions", "SET_SETPOINT is not enabled for scenario execution")
+    for a in request.actions:
+        if a.effectful and a.action_type not in ENABLED_ACTIONS:
+            raise _capability_refused("actions", f"{a.action_type} is not enabled for scenario execution")
 
 
 def check_scope(scope: object, compatible: CompatiblePairing) -> Mapping[str, Any]:

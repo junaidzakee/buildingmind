@@ -85,6 +85,7 @@ services:
       BM_FORECASTING_URL: http://forecasting:8101
       BM_OCCUPANCY_URL: http://occupancy-comfort:8102
       BM_ANOMALY_URL: http://anomaly-detection:8103
+      BM_TWIN_URL: http://digital-twin:8104
       # Decision cycles for HIGH and CRITICAL anomalies: off while empty; http://agentic-ai:<port> once S5 exists.
       BM_AGENT_URL: ${BM_AGENT_URL:-}
     volumes:
@@ -250,6 +251,48 @@ services:
       postgres:
         condition: service_healthy
     networks: [data]
+
+  digital-twin:
+    profiles: [ml]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/digital-twin.Dockerfile
+    restart: unless-stopped
+    environment: &twin-env
+      BM_DB_HOST: postgres
+      BM_DB_USER: bm_twin
+      BM_DB_PASSWORD: ${BM_TWIN_DB_PASSWORD:?run infrastructure/scripts/create-service-logins.sh}
+      BM_JWT_ISSUER: http://localhost:8081/realms/buildingmind
+      BM_JWT_JWKS_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/certs
+      # S2 comfort of simulated temperatures, called with this service's own token (create-service-clients.sh).
+      # Without the secret, S2 refuses the call and every scenario is refused with 503.
+      BM_OCCUPANCY_URL: http://occupancy-comfort:8102
+      BM_TOKEN_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/token
+      BM_CLIENT_ID: bm-digital-twin
+      BM_CLIENT_SECRET: ${BM_TWIN_CLIENT_SECRET:-}
+    volumes: &twin-volumes
+      - ./data/derived:/repo/data/derived
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data, internal]
+
+  digital-twin-worker:
+    profiles: [ml]
+    image: buildingmind-digital-twin
+    build:
+      context: .
+      dockerfile: infrastructure/docker/digital-twin.Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "twin.worker"]
+    environment: *twin-env
+    volumes: *twin-volumes
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data, internal]     # internal: batches ask S2 for comfort
 
 volumes:
   pgdata:

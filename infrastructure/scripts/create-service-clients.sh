@@ -20,14 +20,14 @@ cd "$(dirname "$0")/../.."
 SCOPES="forecast:read occupancy:read comfort:evaluate anomaly:read anomaly:write twin:read twin:simulate optimize:run ml:train ingest:run agent:run agent:recommend jobs:read"
 
 # client id | .env variable with its secret | allowed scopes (comma-separated)
-# Who may call what: docs/architecture/ARCHITECTURE.md section 1. The last three services are not built
-# yet and can only call S2 (the agent also S3); the step that builds one adds the scopes of its other calls. No client may
-# ask for ml:train: activating a model stays a deliberate manual step.
+# Who may call what: docs/architecture/ARCHITECTURE.md section 1. The agent and the
+# optimiser are not built yet and can only call S2 and S4 (the agent also S3); the step that builds one adds
+# the scopes of its other calls. No client may ask for ml:train: activating a model stays a deliberate manual step.
 CLIENTS="
-bm-backend|BM_BACKEND_CLIENT_SECRET|forecast:read,occupancy:read,comfort:evaluate,anomaly:read,anomaly:write,agent:run
+bm-backend|BM_BACKEND_CLIENT_SECRET|forecast:read,occupancy:read,comfort:evaluate,anomaly:read,anomaly:write,twin:read,twin:simulate,agent:run
 bm-anomaly-detection|BM_ANOMALY_CLIENT_SECRET|forecast:read
-bm-agentic-ai|BM_AGENTIC_CLIENT_SECRET|occupancy:read,comfort:evaluate,anomaly:read
-bm-optimization|BM_OPTIMIZATION_CLIENT_SECRET|comfort:evaluate
+bm-agentic-ai|BM_AGENTIC_CLIENT_SECRET|occupancy:read,comfort:evaluate,anomaly:read,twin:read,twin:simulate
+bm-optimization|BM_OPTIMIZATION_CLIENT_SECRET|comfort:evaluate,twin:simulate
 bm-digital-twin|BM_TWIN_CLIENT_SECRET|comfort:evaluate
 "
 

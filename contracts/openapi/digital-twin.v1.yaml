@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S4 Digital Twin
-  version: 1.1.0
+  version: 1.3.0
   description: |
     Building state, what-if scenarios (single and batch) and twin validation, with a
     pluggable simulation backend (data-driven or BOPTEST). Consumers: backend,
@@ -16,6 +16,15 @@ info:
     widened to number-or-null; no field was removed or renamed. The widening is not purely
     additive: a client that assumes a number must handle null. No consumer of these schemas
     was implemented when it was made.
+
+    1.2.0: the state, scenario, batch and validate operations are implemented. New optional
+    properties: more of the measured building state (zone humidity, CO2, light, equipment; building
+    meters; wind, cloud cover), the comfort answer of a scenario, per-zone baseline figures and
+    inline trajectories, and the stored scenario's own request. New validation reference
+    SIMULATED_REFERENCE. One widening, not purely additive: BuildingState.twin_model may be null,
+    for a building that has measurements but no twin (b-robod). No consumer was implemented yet.
+
+    1.3.0: new optional ScenarioResult.expected_daily_energy_kwh (24-h scenarios). Additive only.
 servers:
   - url: http://digital-twin:8104
 security:
@@ -42,7 +51,11 @@ paths:
       operationId: getBuildingState
       tags: [state]
       summary: Building state at a time (default latest)
-      description: Passing at replays history, as used in experiments.
+      description: |
+        The last measured value of every point within the 2 hours up to `at` (default: the time of the
+        building's newest indoor measurement). Passing `at` replays history. Values are measurements, never
+        model output; a value that is not measured is null. Suspect readings (quality 3 and 4) are left
+        out; short gaps filled at ingestion (quality 1) are included, except for occupancy.
       security: [ { serviceAuth: [twin:read] } ]
       parameters:
         - $ref: 'common.v1.yaml#/components/parameters/BuildingIdQuery'
@@ -60,11 +73,11 @@ paths:
                 dfab:
                   value:
                     building_id: b-dfab
-                    at: '2022-07-15T08:00:00Z'
+                    at: '2020-07-15T08:00:00Z'
                     freshness_s: 120
                     weather: { outdoor_temperature_degc: 21.4, solar_irradiance_wm2: 412 }
                     zones:
-                      - zone_id: z-474
+                      - zone_id: z-dfab-474
                         air_temperature_degc: 23.1
                         setpoint_degc: 22.0
                         hvac_mode: COOLING
@@ -73,7 +86,8 @@ paths:
                         occupancy: { count: null, presence: true, source: MEASURED_PRESENCE }
                         relative_humidity_pct: null
                     building: { electric_power_kw: 2.4, pv_power_kw: -0.8 }
-                    twin_model: { id: t-11, backend: DATA_DRIVEN, version: rc-2026.12.1 }
+                    twin_model: { id: t-11, backend: DATA_DRIVEN, version: rc-20261209085828 }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
         '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
         '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
 
@@ -82,6 +96,15 @@ paths:
       operationId: runScenario
       tags: [scenarios]
       summary: Run one what-if scenario against a baseline
+      description: |
+        Simulates the building twice from the same measured start, weather and setpoints - as it was
+        operated (baseline) and with the actions - and compares energy, temperatures and comfort. Both are
+        simulations; no intervention was ever measured, so an effect is a model estimate, not a proven
+        saving. The horizon must lie in the training split of the building's datasets. Comfort comes from
+        occupancy-comfort; without it the scenario is refused with 503. Every result is stored.
+        SET_SETPOINT value is an absolute setpoint in degC. HVAC_REDUCE value is the fraction of the
+        heating or cooling that is KEPT (0.7 keeps 70 percent). Actions and zones a building does not support are
+        refused with 422; a building without an approved twin with 409 MODEL_NOT_READY.
       security: [ { serviceAuth: [twin:simulate] } ]
       parameters:
         - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
@@ -95,10 +118,10 @@ paths:
               setpoint:
                 value:
                   building_id: b-dfab
-                  start: '2022-07-15T08:00:00Z'
+                  start: '2020-07-15T08:00:00Z'
                   horizon_min: 120
                   actions:
-                    - { zone_id: z-474, action_type: SET_SETPOINT, value: 24.0, start_offset_min: 0, duration_min: 60 }
+                    - { zone_id: z-dfab-474, action_type: SET_SETPOINT, value: 24.0, start_offset_min: 0, duration_min: 60 }
                   backend: null
                   include_trajectories: true
       responses:
@@ -111,14 +134,15 @@ paths:
                 setpoint:
                   value:
                     scenario_id: s-5521
-                    baseline: { energy_kwh: 4.10, peak_kw: 2.6, energy_basis: HVAC_ELECTRIC, comfort_violation_zone_h: 0.0, cost: 0.68, co2_kg: 0.12 }
-                    result: { energy_kwh: 3.57, peak_kw: 2.2, energy_basis: HVAC_ELECTRIC, comfort_violation_zone_h: 0.0, cost: 0.59, co2_kg: 0.10 }
+                    baseline: { energy_kwh: 4.10, peak_kw: 2.6, energy_basis: HVAC_THERMAL, comfort_violation_zone_h: 0.0, cost: null, co2_kg: null }
+                    result: { energy_kwh: 3.57, peak_kw: 2.2, energy_basis: HVAC_THERMAL, comfort_violation_zone_h: 0.0, cost: null, co2_kg: null }
                     delta: { energy_kwh: -0.53, energy_pct: -12.9, peak_kw: -0.4 }
                     zones:
-                      - { zone_id: z-474, max_abs_pmv: 0.38, min_temp_degc: 22.0, max_temp_degc: 24.0, trajectory_uri: 'artefacts://twin/s-5521/z-474.parquet' }
+                      - { zone_id: z-dfab-474, max_abs_pmv: 0.38, min_temp_degc: 22.0, max_temp_degc: 24.0, trajectory_uri: 'artefacts://twin/s-5521/z-dfab-474.parquet' }
+                    comfort: { assessment: ACCEPTABLE, added_violation_zone_h: 0.0, occupancy_known: false }
                     in_distribution: true
                     validity_notes: []
-                    provenance: { module: digital-twin, model_version: rc-2026.12.1, contract_version: 1.1.0 }
+                    provenance: { module: digital-twin, model_version: rc-20261209085828, contract_version: 1.3.0 }
                 no_energy_meter:
                   summary: Building without an HVAC energy measurement (temperatures only)
                   value:
@@ -132,7 +156,7 @@ paths:
                     validity_notes: []
                     assumptions:
                       - { field: energy_kwh, value: null, unit: kWh, reason: 'b-umar has no HVAC power measurement' }
-                    provenance: { module: digital-twin, model_version: rc-2026.12.1, contract_version: 1.1.0 }
+                    provenance: { module: digital-twin, model_version: rc-20261209085828, contract_version: 1.3.0 }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
         '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
         '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
@@ -143,7 +167,11 @@ paths:
       operationId: runScenarioBatch
       tags: [scenarios]
       summary: Evaluate many candidates against one shared baseline
-      description: Up to 200 candidates synchronously; more returns 202 and a job.
+      description: |
+        Up to 200 candidates synchronously; more (at most 2000) returns 202 and a job. All candidates
+        simulate the same zones (every zone any of them names, plus every zone of the energy model), so they
+        share one baseline. One invalid candidate refuses the whole batch; errors name it. Inline
+        trajectories are available for at most 20 candidates.
       security: [ { serviceAuth: [twin:simulate] } ]
       parameters:
         - $ref: 'common.v1.yaml#/components/parameters/Traceparent'
@@ -162,6 +190,7 @@ paths:
         '202': { $ref: 'common.v1.yaml#/components/responses/Accepted' }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
         '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
         '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
 
   /v1/twin/scenarios/{scenario_id}:
@@ -187,8 +216,14 @@ paths:
     post:
       operationId: validateTwin
       tags: [models]
-      summary: Validate twin predictions against measured data or BOPTEST (async)
-      description: Job result holds energy, temperature and HVAC-load error and scenario-ranking accuracy.
+      summary: Validate twin predictions against measured data or a simulated reference (async)
+      description: |
+        Job result holds energy, temperature and HVAC-load error and scenario accuracy.
+        MEASURED_TEST_SPLIT: the errors of the building's active twin on the measured test split, as stored when
+        the model was scored (the test split is scored once, never again), and the response to setpoint
+        changes that people really made in the validation split. SIMULATED_REFERENCE: a simulated building
+        with known physics, on which the same modelling recipe is fitted and its scenario answers are
+        compared with the true ones. BOPTEST is not available and answers 422.
       security: [ { serviceAuth: [ml:train] } ]
       parameters:
         - $ref: 'common.v1.yaml#/components/parameters/IdempotencyKey'
@@ -200,6 +235,9 @@ paths:
       responses:
         '202': { $ref: 'common.v1.yaml#/components/responses/Accepted' }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409': { $ref: 'common.v1.yaml#/components/responses/Conflict' }
+        '422': { $ref: 'common.v1.yaml#/components/responses/Unprocessable' }
 
 components:
   schemas:
@@ -225,6 +263,22 @@ components:
             presence: { type: [boolean, 'null'] }
             source: { $ref: 'common.v1.yaml#/components/schemas/OccupancySource' }
         relative_humidity_pct: { type: [number, 'null'] }
+        co2_ppm: { type: [number, 'null'] }
+        illuminance_lux: { type: [number, 'null'] }
+        equipment:
+          type: object
+          description: Measured equipment of the zone. A property is present only if the zone has such a point; null when it has no recent value.
+          properties:
+            lighting_power_kw: { type: [number, 'null'] }
+            plug_power_kw: { type: [number, 'null'] }
+            fan_power_kw: { type: [number, 'null'], description: Sum over the zone's fans. }
+            fan_speed_hz: { type: [number, 'null'] }
+            cooling_power_kw: { type: [number, 'null'], description: Cooling delivered to the zone (thermal). }
+            damper_position: { type: [number, 'null'], minimum: 0, maximum: 1 }
+            supply_air_temperature_degc: { type: [number, 'null'] }
+            supply_air_flow_m3s: { type: [number, 'null'] }
+            window_open: { type: [boolean, 'null'], description: True if any window sensor of the zone reports open. }
+            blind_position: { type: [number, 'null'], minimum: 0, maximum: 1 }
 
     BuildingState:
       type: object
@@ -239,6 +293,8 @@ components:
             outdoor_temperature_degc: { type: [number, 'null'] }
             outdoor_humidity_pct: { type: [number, 'null'] }
             solar_irradiance_wm2: { type: [number, 'null'] }
+            wind_speed_ms: { type: [number, 'null'] }
+            cloud_cover_pct: { type: [number, 'null'] }
         zones:
           type: array
           items: { $ref: '#/components/schemas/ZoneState' }
@@ -250,8 +306,17 @@ components:
             hvac_power_kw:
               type: [number, 'null']
               description: Building-level HVAC heating/cooling power where only a building meter exists (signed, heating positive, cooling negative). Null when not measured.
+            electric_power_gross_kw: { type: [number, 'null'] }
+            heating_power_kw: { type: [number, 'null'] }
+            cooling_power_kw: { type: [number, 'null'] }
+            kitchen_power_kw: { type: [number, 'null'] }
+            dhw_power_kw: { type: [number, 'null'] }
+            occupancy_synthetic:
+              type: [number, 'null']
+              description: People expected by a synthetic schedule. Not a measurement; given only where the building has no counts of its own.
         twin_model:
-          type: object
+          type: [object, 'null']
+          description: The thermal model of the building's active twin. Null for a building without one; it then has a state but no scenarios.
           required: [id, backend, version]
           properties:
             id: { type: string }
@@ -332,6 +397,37 @@ components:
         min_temp_degc: { type: [number, 'null'] }
         max_temp_degc: { type: [number, 'null'] }
         trajectory_uri: { type: [string, 'null'] }
+        baseline_max_abs_pmv: { type: [number, 'null'] }
+        baseline_min_temp_degc: { type: [number, 'null'] }
+        baseline_max_temp_degc: { type: [number, 'null'] }
+        final_temp_delta_degc:
+          type: [number, 'null']
+          description: What-if minus baseline air temperature at the end of the horizon. Not zero means the HVAC still has to make up for the action afterwards, so energy over this horizon does not tell the whole story.
+        comfort_violation_h: { type: [number, 'null'], minimum: 0 }
+        baseline_comfort_violation_h: { type: [number, 'null'], minimum: 0 }
+        trajectory:
+          oneOf: [ { $ref: '#/components/schemas/ZoneTrajectory' }, { type: 'null' } ]
+
+    ZoneTrajectory:
+      type: object
+      description: Simulated values per 15-minute step, given when include_trajectories was true. timestamps are the ends of the steps for temperature and PMV; the valve position holds during the step.
+      required: [timestamps, baseline_temperature_degc, result_temperature_degc]
+      properties:
+        timestamps: { type: array, items: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' } }
+        baseline_temperature_degc: { type: array, items: { type: number } }
+        result_temperature_degc: { type: array, items: { type: number } }
+        baseline_valve_position: { type: array, items: { type: number } }
+        result_valve_position: { type: array, items: { type: number } }
+        baseline_pmv: { type: array, items: { type: number } }
+        result_pmv: { type: array, items: { type: number } }
+
+    ComfortAssessment:
+      type: string
+      enum: [ACCEPTABLE, NOT_WORSE, WORSE]
+      description: |
+        Does comfort remain acceptable? ACCEPTABLE - in no simulated zone does PMV leave plus or minus 0.5
+        while people are, or may be, there. NOT_WORSE - it does, but for no longer than in the baseline.
+        WORSE - the actions add hours outside the limits in at least one zone.
 
     ScenarioResult:
       type: object
@@ -350,10 +446,33 @@ components:
               type: [number, 'null']
               description: Null when energy is unavailable or the baseline energy is below 0.1 kWh (a percentage of a near-zero baseline is meaningless).
             peak_kw: { type: [number, 'null'] }
+        expected_daily_energy_kwh:
+          type: [number, 'null']
+          minimum: 0
+          description: >-
+            Expected HVAC thermal energy of the 24 h without the actions, starting from the energy metered in
+            the 24 h before the start. Closer to the meter than baseline.energy_kwh, which stays the reference
+            for delta. Null unless the horizon is 24 h, the model has this estimate and the meter was complete.
         zones:
           type: array
           items: { $ref: '#/components/schemas/ZoneOutcome' }
-        in_distribution: { type: boolean }
+        comfort:
+          type: object
+          required: [assessment]
+          properties:
+            assessment: { $ref: '#/components/schemas/ComfortAssessment' }
+            added_violation_zone_h: { type: number, minimum: 0, description: Sum over zones of the hours outside the limits that the actions add. }
+            occupancy_known: { type: boolean, description: False when some step had no measured occupancy and was treated as occupied. }
+        building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
+        start: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        horizon_min: { type: integer, minimum: 15 }
+        actions:
+          type: array
+          items: { $ref: 'common.v1.yaml#/components/schemas/Action' }
+        created_at: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
+        in_distribution:
+          type: boolean
+          description: False when the horizon is over 24 h, or the start, weather, setpoint or length of an action lies outside what the zone's model saw in training (validity_notes say which).
         validity_notes:
           type: array
           items: { type: string }
@@ -378,8 +497,8 @@ components:
       properties:
         building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
         twin_model_id: { type: [string, 'null'] }
-        reference: { type: string, enum: [MEASURED_TEST_SPLIT, BOPTEST] }
+        reference: { type: string, enum: [MEASURED_TEST_SPLIT, BOPTEST, SIMULATED_REFERENCE] }
         interventions:
           type: array
-          description: Interventions to compare against BOPTEST; ignored for MEASURED_TEST_SPLIT.
+          description: Interventions to compare against BOPTEST; ignored for the other references.
           items: { $ref: 'common.v1.yaml#/components/schemas/Candidate' }

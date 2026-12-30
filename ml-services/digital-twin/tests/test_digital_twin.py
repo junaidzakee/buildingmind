@@ -341,7 +341,7 @@ def test_service_envelope(client):
     assert client.get("/health").json() == {"status": "UP"}
     assert client.get("/ready").json()["checks"]["database"] == "UP"
     info = client.get("/v1/info").json()
-    assert info["service"] == "digital-twin" and info["contract_version"] == "1.1.0"
+    assert info["service"] == "digital-twin" and info["contract_version"] == "1.3.0"
     assert "zone_air_temperature" in info["required_capabilities"]
     assert client.get("/metrics").status_code == 200
 
