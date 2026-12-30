@@ -60,3 +60,8 @@ def comfort_limits(zone_id: str, time: str) -> dict[str, Any]:
     """S2 GET /v1/comfort/constraints."""
     return _call("The comfort service", "BM_OCCUPANCY_URL", "comfort:evaluate", "GET", "/v1/comfort/constraints",
                  params={"zone_id": zone_id, "time": time})
+
+
+def building_state(building_id: str, at: str) -> dict[str, Any]:
+    """S4 GET /v1/twin/state; only the DQN/PPO investigation needs it."""
+    return _call("The digital twin", "BM_TWIN_URL", "twin:read", "GET", "/v1/twin/state", params={"building_id": building_id, "at": at})
