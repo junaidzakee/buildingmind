@@ -2499,3 +2499,37 @@ energy (DFAB, UMAR). Nothing is refitted afterwards. Activation is a separate ow
 
 DFAB's gain is smaller than on validation (29%), and its estimate runs 2.9 kWh too high. Going live is recommended for
 DFAB and SolAce, not for UMAR. For SolAce the energy of a whole day stays worse than yesterday's meter.
+
+**Local activation (2026-12-30, approved by the owner for this computer only).** Nothing was pushed, merged or deployed.
+No model was retrained and the test year was not read again.
+
+| Building | Active control model | Version | Pairing | Replaces (kept, still approved) |
+| --- | --- | --- | --- | --- |
+| DFAB | `c3d3659b-4222-4d89-903c-6fcc6619a3e7` | `pi-20261230123218-b13c743b` | `4ddf31ad-4b4a-58e2-682d-d5af8f08c50d` | `90c0fa5c-c8f2-4d9a-a058-afec4e15f82c`, `pi-20261209104457-4f10aaba`, pairing `0ecb5982-fe7d-5d44-2030-433d52637ff1` (RETIRED) |
+| SolAce | `0c6e0700-bd9f-4d1d-8332-634bc8de04be` | `pi-20261230123206-fce0b3dd` | `495703b2-128c-b33c-fa17-6e6223cebb77` | `13ce60bb-7d45-4d6b-840e-1cc48479e562`, `pi-20261209104436-60b834d6`, pairing `d8313693-e5ab-e527-0184-4e045c9974af` (RETIRED) |
+| UMAR | `6688670c-a694-4e4b-be07-a72d8767e8e6`, unchanged | `pi-20261209104505-5f057120` | `dabf6ada-5e85-2f77-371b-0379df30d133` | none; the failed candidate `770a939a-81ac-42ed-84c7-150bf20017ee` stays DRAFT and is not in the manifest |
+
+*Changes.* Two entries added to `twin/manifest.py` (artefacts `022f4fa2...` and `5e405172...`), none changed; the pinned
+lists in `tests/test_manifest.py` and `tests/test_scenario_engine.py` updated. The thermal models are the same. No row of
+`ml.model` changed; only the status, activation time and checks of the four pairings did.
+
+*Checks on the running service.* 36 requests (three buildings, two dates, 2 and 24 h, three actions) were asked before,
+after activation, after rollback and after the second activation. After rollback all 36 answers equalled the first ones;
+UMAR's never changed. DFAB keeps its energy, deltas and temperatures and gains `expected_daily_energy_kwh` (33.9 kWh for
+2020-07-15 08:00 UTC; the twin's own day 29.7). SolAce keeps its temperatures and gains energy (HVAC off for 1 h:
+-0.49 kWh of 1.53 over 2 h in July, -0.80 of 4.16 in January). The 24-h requests for January were refused before and
+after, for a gap in the measured history. `check-digital-twin.py`: 0 failures.
+
+*Tests.* Digital twin 2,628 passed, 1 failed, 3 skipped; other Python services 603 passed; backend 84 passed; contracts 0
+failures. The failure is in `test_execution_guard_db.py`, which counts database connections immediately after they are
+closed, before PostgreSQL has always ended them. It hits a different case from run to run, also happens in the code from
+before this amendment (4 of 10 repeated runs), and the file passed 3 of 3 times on its own. The test was not changed.
+
+*Rollback.* `./infrastructure/scripts/run-ml.sh twin twin.experiments pairing-activate --pairing <old pairing> --replace`,
+once per building. No code change is needed. Backup: `data/derived/backups/before-s4-amendment9-activation`; image
+`buildingmind-digital-twin:before-amendment-9-activation`.
+
+*Remaining limitations.* SolAce's energy over a whole day is weaker than yesterday's meter (test RMSE 7.43 against 5.77
+kWh). SolAce now needs complete data from both its rooms, since building energy needs both. DFAB's daily estimate runs 2.9
+kWh too high on the test year and uses recorded weather. The effect of setpoints on temperature stays understated. UMAR
+has no energy. Savings are simulated: there is no intervention ground truth.

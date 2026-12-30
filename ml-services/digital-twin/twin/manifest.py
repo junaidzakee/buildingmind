@@ -64,6 +64,12 @@ APPROVED_SCENARIO_MODELS: Mapping[str, ApprovedModel] = MappingProxyType({m.mode
                   "9f38a837851d98f61a50b16870a7b50b68f30fd93702662d1b42efb02e3eaf68"),
     ApprovedModel("6688670c-a694-4e4b-be07-a72d8767e8e6", SERVICE, "control", "b-umar", "pi-20261209104505-5f057120", "m2.1",
                   "e7e1a4fc6e7ef9cb13e0b649fdc573b7af280610a3030a64cf50f32f38d3e025"),
+    # Amendment 9 (research doc 13.21), approved by the owner on 2026-12-30 for local activation. The models above stay
+    # approved, so a rollback needs no code change. The UMAR candidate failed its test rule and is not listed.
+    ApprovedModel("c3d3659b-4222-4d89-903c-6fcc6619a3e7", SERVICE, "control", "b-dfab", "pi-20261230123218-b13c743b", "m2.1",
+                  "022f4fa2ce1e1f1addf5768b272c96be7a02b9f57436e3dab33756f47da72c6a"),
+    ApprovedModel("0c6e0700-bd9f-4d1d-8332-634bc8de04be", SERVICE, "control", "b-solace", "pi-20261230123206-fce0b3dd", "m2.1",
+                  "5e4051727aafcc74f5182bbf1cf58c52820c04df12b32bed71b4846acbd7434f"),
 )})
 
 

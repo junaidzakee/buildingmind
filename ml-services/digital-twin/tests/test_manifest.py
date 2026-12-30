@@ -1,6 +1,7 @@
 """Approved-model manifest (milestone 3, stage 2a, decision D3; research doc 13.13 part 9).
 
-The production manifest holds exactly the six models of amendment 8 (research doc 13.20) and is read-only.
+The production manifest holds exactly the six models of amendment 8 and the two of amendment 9 (research doc 13.20, 13.21) and is
+read-only.
 Everything else is exercised through synthetic entries swapped in with monkeypatch: random ids, made-up versions and hashes of
 made-up bytes, never a real model row or artefact. No database is needed.
 """
@@ -25,18 +26,20 @@ from twin.manifest import ApprovedModel, approved, validate_entry
 PRODUCTION = manifest.APPROVED_SCENARIO_MODELS    # the object as imported, before any test patches it
 # Written out, not read from the code: a changed, added or removed approval must show up here as well.
 APPROVED_IDS = {
-    ("b-dfab", "thermal"): ("2445844f-3c9e-4463-9054-bd40721e5b99", "f4a2514750d2675b0f014724c16e1410e006fd7f9e832ec43a4db246f44b242b"),
-    ("b-dfab", "control"): ("90c0fa5c-c8f2-4d9a-a058-afec4e15f82c", "61dd1aa58389f152d2708132919c800a504a5a33822752e49e25f8016d33468c"),
-    ("b-solace", "thermal"): ("3ee761f4-87f6-4868-a42b-ae0aa940fe65", "810e71d0b39d08444157579630c03e108dab826cbe8fb55f597a06f5c48b6d7f"),
-    ("b-solace", "control"): ("13ce60bb-7d45-4d6b-840e-1cc48479e562", "a4a3a9e41397d3e0653e5e4da8b564cde55aa28b2bfd9f04e57e648b42578390"),
-    ("b-umar", "thermal"): ("cc35eef7-bd08-4fd6-84b3-73fd26bba98c", "9f38a837851d98f61a50b16870a7b50b68f30fd93702662d1b42efb02e3eaf68"),
-    ("b-umar", "control"): ("6688670c-a694-4e4b-be07-a72d8767e8e6", "e7e1a4fc6e7ef9cb13e0b649fdc573b7af280610a3030a64cf50f32f38d3e025"),
+    "2445844f-3c9e-4463-9054-bd40721e5b99": ("b-dfab", "thermal", "f4a2514750d2675b0f014724c16e1410e006fd7f9e832ec43a4db246f44b242b"),
+    "90c0fa5c-c8f2-4d9a-a058-afec4e15f82c": ("b-dfab", "control", "61dd1aa58389f152d2708132919c800a504a5a33822752e49e25f8016d33468c"),
+    "3ee761f4-87f6-4868-a42b-ae0aa940fe65": ("b-solace", "thermal", "810e71d0b39d08444157579630c03e108dab826cbe8fb55f597a06f5c48b6d7f"),
+    "13ce60bb-7d45-4d6b-840e-1cc48479e562": ("b-solace", "control", "a4a3a9e41397d3e0653e5e4da8b564cde55aa28b2bfd9f04e57e648b42578390"),
+    "cc35eef7-bd08-4fd6-84b3-73fd26bba98c": ("b-umar", "thermal", "9f38a837851d98f61a50b16870a7b50b68f30fd93702662d1b42efb02e3eaf68"),
+    "6688670c-a694-4e4b-be07-a72d8767e8e6": ("b-umar", "control", "e7e1a4fc6e7ef9cb13e0b649fdc573b7af280610a3030a64cf50f32f38d3e025"),
+    "c3d3659b-4222-4d89-903c-6fcc6619a3e7": ("b-dfab", "control", "022f4fa2ce1e1f1addf5768b272c96be7a02b9f57436e3dab33756f47da72c6a"),      # amendment 9
+    "0c6e0700-bd9f-4d1d-8332-634bc8de04be": ("b-solace", "control", "5e4051727aafcc74f5182bbf1cf58c52820c04df12b32bed71b4846acbd7434f"),    # amendment 9
 }
 
 
 def assert_production_unchanged() -> None:
     assert isinstance(PRODUCTION, MappingProxyType)
-    assert {(m.building_id, m.kind): (k, m.artefact_sha256) for k, m in PRODUCTION.items()} == APPROVED_IDS
+    assert {k: (m.building_id, m.kind, m.artefact_sha256) for k, m in PRODUCTION.items()} == APPROVED_IDS
     assert len(PRODUCTION) == len(APPROVED_IDS)
 
 
@@ -114,7 +117,8 @@ def test_entries_are_slotted():
 
 
 def test_production_manifest_refuses_every_other_model():
-    for model_id in (str(uuid.uuid4()), uuid.uuid4()):
+    failed_umar_candidate = "770a939a-81ac-42ed-84c7-150bf20017ee"          # research doc 13.21
+    for model_id in (str(uuid.uuid4()), uuid.uuid4(), failed_umar_candidate):
         with pytest.raises(ApiError) as exc:
             approved(model_id)
         assert exc.value.code == "FORBIDDEN" and exc.value.status == 403
