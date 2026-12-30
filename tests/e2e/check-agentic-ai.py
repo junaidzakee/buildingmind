@@ -57,9 +57,30 @@ def wait_for(cycle, user_token, *states):
 
 def main(building="b-solace", at="2020-07-06T10:00:00Z", policy="OPTIMISATION"):
     viewer, operator, admin = token("viewer"), token("operator"), token("admin")
+    before = call("GET", f"/agent/policy?building_id={building}", viewer)[1]
+    try:
+        steps(building, at, policy, viewer, operator, admin, before)
+    finally:
+        status, after = call("PUT", "/agent/policy", token("admin"), before)
+        check("the building's safety limits are as before", status == 200 and after == before, (status, after))
+
+
+def steps(building, at, policy, viewer, operator, admin, before):
+    def limit(concurrent):
+        status, answer = call("PUT", "/agent/policy", admin, {
+            "building_id": building, "max_concurrent_actions": concurrent,
+            "zones": [{"zone_id": z["zone_id"], "max_actions_per_hour": 1000} for z in before["zones"]]})
+        assert status == 200, answer
+
     ended = ("COMPLETED", "FELL_BACK", "NO_ACTION", "FAILED")
     request = {"building_id": building, "policy": policy, "simulation_time": at}
-    before = call("GET", f"/agent/policy?building_id={building}", viewer)[1]
+
+    # An applied action lasts an hour of real time, so one of an earlier run of this script may still be active and would
+    # rightly block this one. Make room for exactly one more; main() puts the limits back.
+    running = len(call("GET", f"/agent/recommendations?building_id={building}&status=APPLIED", viewer)[1]["recommendations"])
+    limit(running + 1)
+    if running:
+        print(f"{running} action(s) of earlier runs still active: the limit is {running + 1} during this check.")
 
     print("Recommendation")
     check("a viewer may not start a cycle", call("POST", "/agent/cycles", viewer, request)[0] == 403)
@@ -91,6 +112,7 @@ def main(building="b-solace", at="2020-07-06T10:00:00Z", policy="OPTIMISATION"):
               f"comfort violations {o['comfort_violation_zone_h']} zone-h, unnecessary: {o['unnecessary']}")
 
     print("Limits")
+    limit(1)
     status, answer = call("POST", "/agent/cycles", operator, request)
     c = wait_for(answer.get("cycle_id", ""), viewer, "AWAITING_APPROVAL", *ended)
     if c.get("recommendation"):
@@ -99,12 +121,9 @@ def main(building="b-solace", at="2020-07-06T10:00:00Z", policy="OPTIMISATION"):
         check("a second action while the first still runs is blocked", c["status"] == "NO_ACTION" and c["recommendation"]["status"] == "BLOCKED",
               (c["status"], c["recommendation"]["status"]))
         print(f"        {c['no_action_reason']}")
-    try:
-        check("only an admin sets the kill switch", call("PUT", "/agent/policy", operator, {"building_id": building, "kill_switch": True})[0] == 403)
-        call("PUT", "/agent/policy", admin, {"building_id": building, "kill_switch": True})
-        check("with the kill switch on, no cycle starts", call("POST", "/agent/cycles", operator, request)[0] == 409)
-    finally:
-        call("PUT", "/agent/policy", admin, before)
+    check("only an admin sets the kill switch", call("PUT", "/agent/policy", operator, {"building_id": building, "kill_switch": True})[0] == 403)
+    call("PUT", "/agent/policy", admin, {"building_id": building, "kill_switch": True})
+    check("with the kill switch on, no cycle starts", call("POST", "/agent/cycles", operator, request)[0] == 409)
 
 
 if __name__ == "__main__":
