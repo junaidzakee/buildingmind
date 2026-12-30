@@ -134,6 +134,10 @@ bm:
     # Objective weights sent with cycles started from anomalies (J = alpha*E + beta*C + gamma*D).
     weights: { alpha: 0.6, beta: 0.3, gamma: 0.1 }
     retry-delay: 5s
+    # How often expired recommendations and ended actions are looked for.
+    sweep-interval: 30s
+    # Cron expression (UTC) for a cycle of every building with an autonomy policy; "-" means none.
+    schedule: "${BM_AGENT_SCHEDULE:-}"
 
 logging:
   pattern:
