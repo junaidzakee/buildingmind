@@ -109,6 +109,11 @@ class Guarded:
     def twin_backends(self) -> int:
         return self.admin.execute("SELECT count(*) FROM pg_stat_activity WHERE usename = 'bm_twin'").fetchone()[0]
 
+    def all_closed(self, timeout: float = WAIT) -> bool:
+        """No connection of the service is left. PostgreSQL ends a session a moment after the client has closed it, so
+        this waits for zero; a connection that is really still open stays counted and makes it False."""
+        return wait_for(lambda: self.twin_backends() == 0, timeout)
+
     def state(self, pid: int) -> str | None:
         row = self.admin.execute("SELECT state FROM pg_stat_activity WHERE pid = %s", (pid,)).fetchone()
         return None if row is None else row[0]
@@ -126,7 +131,7 @@ class Guarded:
         for pid in self.pids:
             calls = [e for p, e in self.events if p == pid]
             assert "commit" not in calls and "rollback" in calls and calls[-1] == "close", calls
-        assert self.twin_backends() == 0
+        assert self.all_closed()
         assert self.locks() == [False] * 4
 
 
@@ -326,18 +331,24 @@ def test_a_second_guarded_run_is_not_blocked_by_the_first(guarded):
     g.assert_clean()
 
 
+def test_the_open_connection_check_sees_a_connection_left_open(guarded):
+    with db.connect():
+        assert not guarded.all_closed(timeout=0.5)
+    assert guarded.all_closed()
+
+
 def test_no_guard_connection_is_open_while_artefacts_load(guarded, monkeypatch):
     g = guarded
     real = verified_loader.load_verified
     during = []
 
     def load(model_id):
-        during.append((model_id, g.twin_backends(), g.locks()))
+        during.append((model_id, g.all_closed(), g.locks()))
         return real(model_id)
 
     monkeypatch.setattr(verified_loader, "load_verified", load)
     run_guarded(PAIRING_ID, lambda pair: None)
-    assert during == [(THERMAL_ID, 0, [False] * 4), (CONTROL_ID, 0, [False] * 4)]
+    assert during == [(THERMAL_ID, True, [False] * 4), (CONTROL_ID, True, [False] * 4)]
     g.assert_clean()
 
 
@@ -529,7 +540,7 @@ def test_an_unreachable_database_is_dependency_unavailable(guarded, monkeypatch)
         refused(guarded, "db_connect", code="DEPENDENCY_UNAVAILABLE")
     finally:
         get_settings.cache_clear()
-    assert guarded.twin_backends() == 0
+    assert guarded.all_closed()
 
 
 # ---------------------------------------------------------------- M2a.4c: concurrency and regression closure
@@ -666,7 +677,7 @@ def test_a_connection_lost_during_fn_discards_the_result(guarded):
     finally:
         pool.shutdown(wait=True)
     assert observed == {"writer_done_inside_fn": True}
-    assert g.twin_backends() == 0 and g.locks() == [False] * 4
+    assert g.all_closed() and g.locks() == [False] * 4
     assert all("commit" not in e for _, e in g.events)
 
 
