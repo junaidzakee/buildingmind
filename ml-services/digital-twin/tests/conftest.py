@@ -149,6 +149,15 @@ def seed(admin) -> None:
                 copy.write_row(r)
 
 
+NEED_UNSCORED_MODELS = ("test_control.py", "test_digital_twin.py")
+
+
+def pytest_collection_modifyitems(items):
+    """The session's models are test-scored once. These files check them before and during that scoring, so they run
+    before every file that needs scored models (fixture `scored`), whatever the files are called."""
+    items.sort(key=lambda item: item.path.name not in NEED_UNSCORED_MODELS)          # stable: the rest keeps its order
+
+
 @pytest.fixture(scope="session")
 def pg():
     with PostgresContainer("postgres:16.16-alpine", username="postgres", password="postgres", dbname="buildingmind") as c:
