@@ -1,11 +1,11 @@
 openapi: 3.1.0
 info:
   title: BuildingMind Optimisation
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Minimise J = alpha*E + beta*C + gamma*D with E, C, D normalised to 0-1, using
-    SciPy (differential evolution) , PSO, PuLP (MILP on a linearised surrogate),
-    grid or exhaustive search. Consumers: agentic-ai (Decision/Optimisation Agent),
+    SciPy (differential evolution), PSO, MILP (HiGHS, on a linearised surrogate of
+    the twin whose answer is then checked by the twin), grid or exhaustive search. Consumers: agentic-ai (Decision/Optimisation Agent),
     backend (experiments). Calls digital-twin /v1/twin/scenarios:batch and
     occupancy-comfort /v1/comfort/constraints.
     See docs/architecture/API_CONTRACTS.md section 8.
@@ -107,10 +107,17 @@ components:
     Solver:
       type: string
       enum: [DIFFERENTIAL_EVOLUTION, PSO, MILP, GRID, EXHAUSTIVE]
-      description: EXHAUSTIVE is used to define decision accuracy.
+      description: |
+        EXHAUSTIVE is used to define decision accuracy; it needs every variable to have a step and refuses a
+        problem with more combinations than budget.max_evaluations. GRID takes evenly spread values instead.
+        Null uses DIFFERENTIAL_EVOLUTION.
 
     DecisionVariable:
       type: object
+      description: |
+        One action on one zone, starting at the start of the horizon; at most one variable per zone and window.
+        A value that changes nothing (HVAC_REDUCE 1) leaves the zone alone, so "do nothing" is always a candidate.
+        HVAC_OFF has no value: min 0 and max 1 mean "leave alone" (0) or "switch off" (1).
       required: [zone_id, action_type, min, max, duration_min]
       properties:
         zone_id: { $ref: 'common.v1.yaml#/components/schemas/ZoneId' }
@@ -157,6 +164,8 @@ components:
         candidate_id: { type: string }
         objective: { type: number }
         feasible: { type: boolean }
+        expected_saving_pct: { type: [number, 'null'] }
+        reasons: { type: array, items: { type: string }, description: Why the candidate is not feasible. }
 
     BestCandidate:
       type: object
@@ -174,9 +183,18 @@ components:
             E: { type: number }
             C: { type: number }
             D: { type: number }
+          description: |
+            E - energy with the actions over energy without. C - zone-hours outside S2's PMV limits over simulated
+            zone-hours. D - largest temperature change the actions cause, times a safety factor, over 2 K, mean over
+            the acted zones. Each limited to 0-1.
         scenario_id: { type: [string, 'null'] }
         expected_saving_pct: { type: number }
         feasible: { type: boolean }
+        expected_comfort:
+          type: object
+          properties:
+            max_abs_pmv: { type: [number, 'null'] }
+            violation_zone_h: { type: number, minimum: 0 }
 
     OptimizeResult:
       type: object
@@ -191,6 +209,9 @@ components:
           items: { $ref: '#/components/schemas/RankedCandidate' }
         evaluations: { type: integer }
         solver_seconds: { type: number }
+        solver: { $ref: '#/components/schemas/Solver' }
+        no_action_objective: { type: [number, 'null'], description: J of leaving everything alone. }
+        notes: { type: array, items: { type: string } }
         provenance: { $ref: 'common.v1.yaml#/components/schemas/Provenance' }
 
     SweepRequest:

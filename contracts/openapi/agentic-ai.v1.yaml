@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S5 Agentic AI
-  version: 1.0.0
+  version: 1.1.0
   description: |
     LangGraph decision cycles (Observe, Reason, Plan, Simulate, Decide,
     Recommend/Act, Evaluate) and the policy comparison experiments.
@@ -176,6 +176,11 @@ paths:
       responses:
         '202': { $ref: 'common.v1.yaml#/components/responses/Accepted' }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '409':
+          description: AGENTIC was asked for but no Claude API key is configured (MODEL_NOT_READY); a fallback is never reported as an agentic result.
+          content:
+            application/problem+json:
+              schema: { $ref: 'common.v1.yaml#/components/schemas/Problem' }
 
 components:
   parameters:
@@ -206,7 +211,9 @@ components:
         weights: { $ref: 'common.v1.yaml#/components/schemas/Weights' }
         simulation_time:
           oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }, { type: 'null' } ]
-          description: Replay a historical moment (experiments); null means now.
+          description: |
+            Replay a historical moment (experiments, demonstrations). Null means now; a cycle started by an anomaly
+            then uses the time of that anomaly, so that it also works on replayed data.
         experiment_run_id: { type: [string, 'null'] }
 
     CycleStatus:
@@ -279,6 +286,7 @@ components:
         status: { $ref: '#/components/schemas/CycleStatus' }
         policy: { $ref: 'common.v1.yaml#/components/schemas/Policy' }
         autonomy_mode: { $ref: 'common.v1.yaml#/components/schemas/AutonomyMode' }
+        weights: { $ref: 'common.v1.yaml#/components/schemas/Weights' }
         started_at: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
         finished_at:
           oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }, { type: 'null' } ]
@@ -289,6 +297,11 @@ components:
         recommendation:
           oneOf: [ { $ref: '#/components/schemas/Recommendation' }, { type: 'null' } ]
         no_action_reason: { type: [string, 'null'] }
+        simulation_time:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }, { type: 'null' } ]
+          description: The moment in the building's data the decision is about.
+        outcome:
+          oneOf: [ { $ref: 'backend-internal.v1.yaml#/components/schemas/ActionOutcome' }, { type: 'null' } ]
         fallback_reason: { type: [string, 'null'], description: Why the cycle fell back to the optimisation-only policy. }
 
     ExperimentEnvironment:
@@ -332,6 +345,11 @@ components:
         cycles: { type: integer }
         actions: { type: integer }
         fallbacks: { type: integer, description: Cycles where the LLM was unavailable. }
+        no_action_cycles: { type: integer }
+        added_comfort_violation_zone_h: { type: number, description: Against the same days without actions. }
+        mean_prediction_error_pct: { type: [number, 'null'], description: Mean absolute difference between expected and realised saving of an action. }
+        llm_input_tokens: { type: integer }
+        llm_output_tokens: { type: integer }
 
     ExperimentResult:
       type: object
@@ -349,3 +367,6 @@ components:
         metrics:
           type: array
           items: { $ref: '#/components/schemas/PolicyMetrics' }
+        days_used: { type: integer }
+        days_skipped: { type: array, items: { type: string, format: date }, description: Days without complete measurements. }
+        notes: { type: array, items: { type: string } }

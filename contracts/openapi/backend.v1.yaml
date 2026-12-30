@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind Backend public API
-  version: 1.4.0
+  version: 1.5.0
   description: |
     The only API the frontend calls (AD-1). Served behind the reverse proxy at /api/v1.
     Users authenticate with Keycloak (OIDC). Each operation lists the minimum role in
@@ -20,6 +20,8 @@ info:
     zone_id and limit.
     1.4.0 (additive): the /twin routes are implemented and document their errors, passed through from S4;
     POST /twin/scenarios/batch is new.
+    1.5.0 (additive): the /agent and /experiments routes are implemented and document their errors; POST /agent/cycles
+    takes weights and simulation_time.
 servers:
   - url: /api/v1
 security:
@@ -655,6 +657,10 @@ paths:
               properties:
                 building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
                 policy: { $ref: 'common.v1.yaml#/components/schemas/Policy' }
+                weights: { $ref: 'common.v1.yaml#/components/schemas/Weights' }
+                simulation_time:
+                  oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }, { type: 'null' } ]
+                  description: Replay this moment of the building's data; null means now.
       responses:
         '202':
           description: Started
@@ -665,6 +671,14 @@ paths:
                 required: [cycle_id]
                 properties:
                   cycle_id: { type: string }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409':
+          description: The kill switch is on, or a cycle of this building is running
+          content:
+            application/problem+json:
+              schema: { $ref: 'common.v1.yaml#/components/schemas/Problem' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
   /agent/cycles/{cycle_id}:
     get:
       operationId: getCycleDetail
@@ -800,6 +814,14 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Experiment' }
+        '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
+        '409':
+          description: AGENTIC was asked for but the agent has no Claude API key (MODEL_NOT_READY)
+          content:
+            application/problem+json:
+              schema: { $ref: 'common.v1.yaml#/components/schemas/Problem' }
+        '503': { $ref: 'common.v1.yaml#/components/responses/Unavailable' }
   /experiments/{experiment_id}:
     get:
       operationId: getExperiment
