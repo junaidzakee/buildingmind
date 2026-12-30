@@ -15,7 +15,7 @@ flowchart TD
   SIM["SIMULATE - Digital Twin Agent: batch what-if per candidate + baseline"]
   COMF["VALIDATE COMFORT - PMV within 0.5 per zone, Tmin to Tmax hard limit"]
   FEAS{"Any feasible candidate?"}
-  OPTN["OPTIMISE - Decision agent calls optimization: minimise J = aE + bC + gD"]
+  OPTN["OPTIMISE - Decision agent calls optimization over all zones: minimise J = aE + bC + gD"]
   DEC{"DECIDE - saving above threshold?"}
   EXPL["EXPLAIN - LLM writes rationale from tool evidence"]
   GUARD{"SAFETY GUARD - deterministic policy check"}
@@ -38,8 +38,8 @@ flowchart TD
   TRIAGE -- "yes" --> PLAN
   PLAN -- "LLM error or refusal" --> FALLBACK --> SIM
   PLAN --> SIM --> COMF --> FEAS
-  FEAS -- "no" --> NOACT
-  FEAS -- "yes" --> OPTN --> DEC
+  FEAS -- "no: search without a starting point" --> OPTN
+  FEAS -- "yes: as starting points" --> OPTN --> DEC
   DEC -- "no" --> NOACT
   DEC -- "yes" --> EXPL --> GUARD
   GUARD -- "blocked" --> NOACT

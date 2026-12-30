@@ -39,17 +39,27 @@ def test_the_full_agentic_cycle(tools):
     s = run(tools)
     assert nodes(s)[0] == "observe" and set(nodes(s)) == set(NODES) and nodes(s)[4:] == NODES[4:]
     assert s["status"] == "COMPLETED" and not s.get("fallback_reason")
-    assert s["decision"]["actions"] == [{"zone_id": "z-a", "action_type": "HVAC_REDUCE", "value": 0.5, "duration_min": 60}]    # refined from 0.6
+    assert s["decision"]["actions"] == [{"zone_id": "z-a", "action_type": "HVAC_REDUCE", "value": 0.5, "duration_min": 60},     # refined from 0.6
+                                         {"zone_id": "z-b", "action_type": "HVAC_REDUCE", "value": 0.5, "duration_min": 60}]     # added by the optimiser
     assert s["recommendation"]["rationale"].startswith("Zone z-a is empty") and s["llm_calls"] == 2 and s["llm_tokens"] == 240
     assert step(s, "plan")["llm"]["model"] == "stand-in"
-    assert s["outcome"]["predicted_saving_pct"] == s["outcome"]["realised_saving_pct"] == 10.0 and not s["outcome"]["unnecessary"]
+    assert s["outcome"]["predicted_saving_pct"] == s["outcome"]["realised_saving_pct"] == 12.5 and not s["outcome"]["unnecessary"]
     assert tools.outcomes == [s["outcome"]]
 
 
-def test_the_optimiser_gets_the_candidates_as_seeds_and_only_their_zones(tools):
+def test_the_optimiser_starts_from_the_candidates_and_varies_every_zone(tools):
     run(tools, FakeLlm([("z-a", "HVAC_REDUCE", 0.72, 90)]))
     assert tools.last_optimise["seed_candidates"] == [{"candidate_id": "plan-1", "actions": [{"zone_id": "z-a", "action_type": "HVAC_REDUCE", "duration_min": 90, "value": 0.7}]}]
-    assert [v["zone_id"] for v in tools.last_optimise["decision_variables"]] == ["z-a"]
+    assert [(v["zone_id"], v["action_type"], v["duration_min"]) for v in tools.last_optimise["decision_variables"]] == [("z-a", "HVAC_REDUCE", 90), ("z-b", "HVAC_REDUCE", 60)]
+    run(tools, FakeLlm([("z-b", "SET_SETPOINT", 21.5, 60)]))
+    assert [(v["zone_id"], v["action_type"]) for v in tools.last_optimise["decision_variables"]] == [("z-b", "SET_SETPOINT"), ("z-a", "HVAC_REDUCE")]
+
+
+def test_weak_proposals_do_not_make_the_agent_worse_than_the_optimiser(tools):
+    alone = run(tools, policy="OPTIMISATION")["decision"]
+    for proposal in ([("z-b", "HVAC_REDUCE", 0.9, 60)], [("z-ghost", "HVAC_REDUCE", 0.6, 60)]):
+        s = run(tools, FakeLlm(proposal))
+        assert s["status"] == "COMPLETED" and s["decision"]["objective"] == alone["objective"] and not s.get("fallback_reason")
 
 
 def test_the_planner_sees_findings_catalogue_and_earlier_outcomes(tools):
@@ -64,7 +74,8 @@ def test_the_planner_sees_findings_catalogue_and_earlier_outcomes(tools):
                                  ("z-a", "SET_SETPOINT", 35.0, 60), ("z-a", "HVAC_REDUCE", 1.0, 60), ("z-a", "HVAC_REDUCE", None, 60)])
 def test_a_proposal_outside_the_catalogue_never_reaches_the_twin(tools, bad):
     s = run(tools, FakeLlm([bad]))
-    assert s["status"] == "NO_ACTION" and "simulate" not in tools.calls and "optimise" not in tools.calls
+    assert "simulate" not in nodes(s) and "0 candidates; 1 refused" in step(s, "plan")["summary"]
+    assert tools.last_optimise["seed_candidates"] == [] and {v["action_type"] for v in tools.last_optimise["decision_variables"]} == {"HVAC_REDUCE"}
     s = run(tools, FakeLlm([bad], [("z-a", "HVAC_REDUCE", 0.6, 60)]))
     assert s["status"] == "COMPLETED" and "1 refused" in step(s, "plan")["summary"]
 
@@ -76,7 +87,8 @@ def test_a_candidate_the_twin_has_no_model_for_does_not_stop_the_others(tools):
     assert s["status"] == "COMPLETED" and "1 of 2 candidates simulated" in step(s, "simulate")["summary"]
     assert {a["action_type"] for a in s["decision"]["actions"]} == {"HVAC_REDUCE"}
     s = run(tools, FakeLlm(setpoint))
-    assert s["status"] == "NO_ACTION" and "none of the candidates" in s["no_action_reason"]
+    assert "none of the candidates" in step(s, "simulate")["summary"] and "validate_comfort" not in nodes(s)
+    assert {a["action_type"] for a in s["decision"]["actions"]} == {"HVAC_REDUCE"}
 
 
 @pytest.mark.parametrize("why", ["no Gemini API key is configured", "Claude gave no usable answer (stop reason refusal)"])
@@ -150,13 +162,15 @@ def test_kill_switch_off_mode_and_off_zones(tools):
 
 def test_candidates_that_break_comfort_are_dropped(tools):
     tools.uncomfortable = {"z-a"}
-    s = run(tools)
-    assert s["status"] == "NO_ACTION" and "comfort" in s["no_action_reason"]
-    s = run(tools, FakeLlm([("z-a", "HVAC_REDUCE", 0.6, 60)], [("z-b", "HVAC_REDUCE", 0.6, 60)]))
-    assert [a["zone_id"] for a in s["decision"]["actions"]] == ["z-b"]
+    for proposals in ([[("z-a", "HVAC_REDUCE", 0.6, 60)]], [[("z-a", "HVAC_REDUCE", 0.6, 60)], [("z-b", "HVAC_REDUCE", 0.6, 60)]]):
+        s = run(tools, FakeLlm(*proposals))
+        assert "plan-1" not in str(tools.last_optimise["seed_candidates"]) and [a["zone_id"] for a in s["decision"]["actions"]] == ["z-b"]
+    tools.uncomfortable = {"z-a", "z-b"}
+    assert run(tools)["status"] == "NO_ACTION"
 
 
 def test_a_saving_below_the_threshold_is_not_worth_an_action(tools):
+    tools.uncomfortable = {"z-a"}                                                    # leaves z-b
     s = run(tools, FakeLlm([("z-b", "HVAC_REDUCE", 0.9, 60)]), policy="AGENTIC")
     assert s["status"] == "COMPLETED"                                               # refined to 0.5: 2.5%
     tools.agent_policy["unnecessary_action_threshold_pct"] = 3.0
@@ -188,7 +202,7 @@ def test_a_blocked_action_is_not_evaluated(tools):
 def test_energy_made_up_later_lowers_the_realised_saving(tools):
     tools.rebound = 0.9
     s = run(tools)
-    assert s["outcome"]["realised_saving_pct"] == 1.0 and s["outcome"]["unnecessary"]
+    assert s["outcome"]["realised_saving_pct"] == 1.25 and s["outcome"]["unnecessary"]
 
 
 def test_realised_falls_back_to_the_window_when_the_day_cannot_be_simulated(tools):

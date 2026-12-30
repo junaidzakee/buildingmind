@@ -71,10 +71,12 @@ class CycleGraph:
             return lambda s: END if s.get("status") == "NO_ACTION" else then if isinstance(then, str) else then(s)
 
         g.add_conditional_edges("triage", go("plan"), ["plan", END])
-        # Without candidates of a planner (language model unavailable) there is nothing to simulate: the optimiser searches.
-        g.add_conditional_edges("plan", go(lambda s: "optimise" if s["candidates"] is None or s["request"]["policy"] == "RULE_BASED"
+        # Candidates are starting points. Without any (language model unavailable, or none that is allowed, can be simulated and
+        # keeps comfort) the optimiser searches from nothing.
+        g.add_conditional_edges("plan", go(lambda s: "optimise" if not s["candidates"] or s["request"]["policy"] == "RULE_BASED"
                                            else "simulate"), ["simulate", "optimise", END])
-        for a, b in (("simulate", "validate_comfort"), ("validate_comfort", "optimise"), ("optimise", "decide"),
+        g.add_conditional_edges("simulate", go(lambda s: "validate_comfort" if s["candidates"] else "optimise"), ["validate_comfort", "optimise", END])
+        for a, b in (("validate_comfort", "optimise"), ("optimise", "decide"),
                      ("decide", "explain"), ("explain", "guard")):
             g.add_conditional_edges(a, go(b), [b, END])
         g.add_conditional_edges("guard", go(lambda s: END if s["mode"] == "EXPERIMENT" else "approval"), ["approval", END])
@@ -185,9 +187,6 @@ class CycleGraph:
             else:
                 good.append({"candidate_id": f"plan-{i + 1}", "actions": actions})
         dropped = f"; {len(refused)} refused: {'; '.join(refused)}" if refused else ""
-        if not good:
-            reason = "no proposed action is allowed by the catalogue" if refused else "the planner found no action worth trying"
-            return {**update, "candidates": [], "status": "NO_ACTION", "no_action_reason": reason}, f"{reason}{dropped}. {plan.assessment}", extra
         return {**update, "candidates": good}, f"{len(good)} candidates{dropped}. {plan.assessment}", extra
 
     @staticmethod
@@ -240,7 +239,7 @@ class CycleGraph:
         except ApiError as exc:
             return _stop(f"the digital twin cannot simulate this moment: {exc.detail}", error=_problem(exc))
         if not results:
-            return _stop("the digital twin can simulate none of the candidates")
+            return {"candidates": []}, "the digital twin can simulate none of the candidates; the optimiser searches without them", {}
         found = {r["candidate_id"]: r for r in results}
         keep = [{**c, "simulated": {"saving_pct": None if (p := found[c["candidate_id"]]["delta"]["energy_pct"]) is None else -p,
                                     "added_violation_zone_h": found[c["candidate_id"]]["comfort"].get("added_violation_zone_h", 0.0),
@@ -254,8 +253,7 @@ class CycleGraph:
         """No added time outside the PMV limits, inside the twin's training range. The temperature limits, with the
         safety factor for what the twin understates, are checked by the optimiser for every candidate."""
         ok = [c for c in s["candidates"] if c["simulated"]["added_violation_zone_h"] <= 0 and c["simulated"]["in_distribution"]]
-        summary = f"{len(ok)} of {len(s['candidates'])} candidates keep comfort"
-        return ({"candidates": ok}, summary, {}) if ok else _stop("no candidate keeps comfort within limits", summary)
+        return {"candidates": ok}, f"{len(ok)} of {len(s['candidates'])} candidates keep comfort", {}
 
     # ------------------------------------------------------------ optimise, decide
     def optimise(self, s: CycleState) -> Result:

@@ -319,7 +319,7 @@ flowchart TD
   SIM["SIMULATE - Digital Twin Agent: batch what-if per candidate + baseline"]
   COMF["VALIDATE COMFORT - PMV within 0.5 per zone, Tmin to Tmax hard limit"]
   FEAS{"Any feasible candidate?"}
-  OPTN["OPTIMISE - Decision agent calls optimization: minimise J = aE + bC + gD"]
+  OPTN["OPTIMISE - Decision agent calls optimization over all zones: minimise J = aE + bC + gD"]
   DEC{"DECIDE - saving above threshold?"}
   EXPL["EXPLAIN - LLM writes rationale from tool evidence"]
   GUARD{"SAFETY GUARD - deterministic policy check"}
@@ -342,8 +342,8 @@ flowchart TD
   TRIAGE -- "yes" --> PLAN
   PLAN -- "LLM error or refusal" --> FALLBACK --> SIM
   PLAN --> SIM --> COMF --> FEAS
-  FEAS -- "no" --> NOACT
-  FEAS -- "yes" --> OPTN --> DEC
+  FEAS -- "no: search without a starting point" --> OPTN
+  FEAS -- "yes: as starting points" --> OPTN --> DEC
   DEC -- "no" --> NOACT
   DEC -- "yes" --> EXPL --> GUARD
   GUARD -- "blocked" --> NOACT
@@ -371,7 +371,7 @@ Source: [`03-agentic-workflow.mmd`](../diagrams/03-agentic-workflow.mmd)
 | Anomaly Agent | `reason.anomaly` | S3 `anomalies` | No |
 | Decision/Optimisation Agent | `triage`, `plan`, `validate_comfort`, `optimise`, `decide`, `explain`, `guard`, `act`, `evaluate` | Optimisation `optimize`, backend `/internal/agent/*` | Yes in `plan` and `explain` only |
 
-**Why this split.** The specialist agents produce structured findings with numbers; the LLM sees those findings and an **action catalogue** (`SET_SETPOINT`, `HVAC_REDUCE`, `HVAC_OFF`, `SCHEDULE_SHIFT`, `NO_ACTION`) with per-zone bounds, and returns candidate actions as **structured output** validated against a strict schema. The optimiser then sets exact numbers, the twin checks them, and a deterministic guard has the last word. A cheap `triage` node skips the LLM when nothing deviates, which keeps cost and response time down.
+**Why this split.** The specialist agents produce structured findings with numbers; the LLM sees those findings and an **action catalogue** (`SET_SETPOINT`, `HVAC_REDUCE`, `HVAC_OFF`, `SCHEDULE_SHIFT`, `NO_ACTION`) with per-zone bounds, and returns candidate actions as **structured output** validated against a strict schema. The optimiser starts from these candidates, searches every zone of the catalogue and sets exact numbers (for a zone the LLM names, the LLM's action type and duration hold), the twin checks them, and a deterministic guard has the last word. A cheap `triage` node skips the LLM when nothing deviates, which keeps cost and response time down.
 
 **Policies (for the specification's main experiment).** `RuleBasedPolicy` (IF occupancy < 5 THEN reduce HVAC), `OptimisationPolicy` (optimiser only, no LLM), and `AgenticPolicy` (full graph) implement one `Policy` interface. The experiment runner (`agentic-ai/evaluation`) replays the same test periods and scenarios through each policy in the twin or BOPTEST and writes the comparison metrics (energy, savings %, comfort violations, peak demand, unnecessary actions, decision accuracy, response time) to `exp.*`.
 

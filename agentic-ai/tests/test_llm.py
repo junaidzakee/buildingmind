@@ -124,7 +124,8 @@ def test_the_schema_for_gemini_has_no_references():
     ([refused(401, "authentication")], "key was refused", 0), ([refused(400, "invalid_request")], "HTTP 400", 0),
     ([refused(429, "quota_exceeded")], "daily limit", 0), ([refused(429, "rate_limit_exceeded")] * 4, "rate limit was reached", 3),
     ([(503, "busy")] * 4, "HTTP 503", 3), ([google(400, {"reason": "API_KEY_INVALID"})], "key was refused", 0), ([google(400)], "HTTP 400: Not possible", 0),
-    ([google(429, {"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]})], "daily limit", 0)])
+    ([google(429, {"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]})], "daily limit", 0),
+    ([(429, {"error": {"code": "too_many_requests", "message": "Rate limit exceeded for model m (limit: 500 requests per day on Free Tier)."}})], "daily limit", 0)])
 def test_every_gemini_failure_is_reported_as_unavailable(pauses, answers, reason, waits):
     with pytest.raises(LlmUnavailable, match=reason):
         gemini(*answers).plan({})
@@ -141,20 +142,27 @@ def test_gemini_is_given_the_time_it_asks_for(pauses):
     assert pauses == [34, 60]
 
 
+def test_the_retry_after_header_is_used(pauses):
+    left = [httpx.Response(429, headers={"retry-after": "7"}, json=refused(429, "too_many_requests")[1]), httpx.Response(200, json=interaction(GOOD)[1])]
+    Llm(Gemini(httpx.Client(transport=httpx.MockTransport(lambda request: left.pop(0))))).plan({})
+    assert pauses == [8]
+
+
 @pytest.mark.parametrize("times", [1, 2])
-def test_a_late_gemini_gets_one_more_try(times):
+@pytest.mark.parametrize("error, reason", [(httpx.ReadTimeout, "did not answer in time"), (httpx.RemoteProtocolError, "could not be reached .RemoteProtocolError.")])
+def test_a_late_or_dropped_answer_gets_one_more_try(times, error, reason):
     calls = []
 
     def handle(request):
         calls.append(1)
         if len(calls) <= times:
-            raise httpx.ReadTimeout("late")
+            raise error("late")
         return httpx.Response(200, json=interaction(GOOD)[1])
     model = Llm(Gemini(httpx.Client(transport=httpx.MockTransport(handle))))
     if times == 1:
         assert model.plan({})[0].candidates
     else:
-        with pytest.raises(LlmUnavailable, match="did not answer in time"):
+        with pytest.raises(LlmUnavailable, match=reason):
             model.plan({})
     assert len(calls) == 2
 

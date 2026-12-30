@@ -7,8 +7,10 @@ gives that action's own effect. An exhaustive search at every decision time says
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -23,6 +25,7 @@ from agentic.workflows.cycle import DAY_MIN, CycleGraph
 from agentic.workflows.state import iso, now_iso
 from bm_common.problems import ApiError
 
+log = logging.getLogger("agentic.experiment")
 POLICIES = ("RULE_BASED", "OPTIMISATION", "AGENTIC")
 MAX_COMBINATIONS = 200                  # of the exhaustive reference
 STEPS = (0.1, 0.25, 0.5)
@@ -41,7 +44,7 @@ class Decision:
     actions: list[dict[str, Any]]
     expected_pct: float | None
     seconds: float
-    fell_back: bool
+    fell_back: str | None               # why the language model was not used
     tokens_in: int
     tokens_out: int
     model: str | None = None
@@ -97,10 +100,12 @@ class Experiment:
         for step in s["steps"]:         # a module that is down would make a policy look bad: stop instead
             if (step.get("error") or {}).get("code") == "DEPENDENCY_UNAVAILABLE":
                 raise ApiError("DEPENDENCY_UNAVAILABLE", f"{at} {step['node']}: {step['error']['detail']}")
+        if s.get("fallback_reason"):
+            log.warning("%s: decided without the language model: %s", at, s["fallback_reason"])
         acts = s["status"] == "COMPLETED"
         usage = [x["llm"] for x in s["steps"] if x.get("llm")]
         return Decision(offset, s["decision"]["actions"] if acts else [], s["decision"]["expected_saving_pct"] if acts else None, seconds,
-                        bool(s.get("fallback_reason")), sum(u["input_tokens"] for u in usage), sum(u["output_tokens"] for u in usage),
+                        s.get("fallback_reason"), sum(u["input_tokens"] for u in usage), sum(u["output_tokens"] for u in usage),
                         usage[0]["model"] if usage else None)
 
     def judge(self, at: str, weights: dict[str, float], setup: dict[str, Any], decisions: dict[str, Decision]) -> None:
@@ -186,9 +191,10 @@ class Experiment:
         decisions = [d for x in days for d in x.decisions]
         own = [p for x in days for p in x.own_pct]
         errors = [abs(d.expected_pct - p) for x in days for d, p in zip([d for d in x.decisions if d.actions], x.own_pct) if d.expected_pct is not None]
-        energy, fallbacks = sum(x.kpis["energy_kwh"] for x in days), sum(d.fell_back for d in decisions)
+        energy, fallbacks = sum(x.kpis["energy_kwh"] for x in days), sum(d.fell_back is not None for d in decisions)
         if policy == "AGENTIC" and fallbacks > MAX_FALLBACK_SHARE * len(decisions):
-            raise ApiError("DEPENDENCY_UNAVAILABLE", f"The language model could not be used in {fallbacks} of {len(decisions)} decisions; that is not an agentic result")
+            raise ApiError("DEPENDENCY_UNAVAILABLE", f"The language model could not be used in {fallbacks} of {len(decisions)} decisions; that is not an agentic result. "
+                           + "; ".join(f"{n} x {why}" for why, n in Counter(d.fell_back for d in decisions if d.fell_back).most_common(3)))
         return {"policy": policy, "weights": weights, "energy_kwh": round(energy, 3), "energy_savings_pct": round(100 * (1 - energy / base_kwh), 2),
                 "comfort_violation_zone_h": round(sum(x.kpis["comfort_violation_zone_h"] for x in days), 2),
                 "added_comfort_violation_zone_h": round(sum(x.kpis["added"] for x in days), 2),

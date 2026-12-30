@@ -68,7 +68,7 @@ def test_a_cycle_waits_for_the_operator_and_then_acts(http, tools):
     assert decide(http, c).status_code == 409
     done = wait(http, c["cycle_id"], "COMPLETED")
     assert_contract(done, "agentic-ai.v1.yaml#/components/schemas/Cycle")
-    assert done["outcome"]["realised_saving_pct"] == 10.0 and done["response_time_ms"] == c["response_time_ms"] and done["finished_at"]
+    assert done["outcome"]["realised_saving_pct"] == 12.5 and done["response_time_ms"] == c["response_time_ms"] and done["finished_at"]
     assert tools.calls.count("request_action") == 1
     for x in tools.stored_cycles:
         assert_contract(x, "backend-internal.v1.yaml#/components/schemas/CycleRecord")
@@ -191,12 +191,13 @@ def test_the_experiment_measures_every_policy(tools):
     result = Experiment(experiment(), tools, FakeLlm([("z-b", "HVAC_REDUCE", 0.6, 60)])).run()
     assert_contract(result, "agentic-ai.v1.yaml#/components/schemas/ExperimentResult")
     by = {m["policy"]: m for m in result["metrics"]}
-    # 6 decisions a day, 2 days, 30 kWh a day. All zones at 0.5: 0.625 kWh a decision; z-a alone 0.5; z-b alone 0.125.
+    # 6 decisions a day, 2 days, 30 kWh a day. All zones at 0.5: 0.625 kWh a decision; z-a alone 0.5.
+    # The planner names only z-b, the smaller zone; the optimiser adds z-a.
     assert result["baseline"]["energy_kwh"] == 60 and result["days_used"] == 2
-    assert [by[p]["energy_kwh"] for p in ("OPTIMISATION", "RULE_BASED", "AGENTIC")] == [52.5, 54.0, 58.5]
+    assert [by[p]["energy_kwh"] for p in ("OPTIMISATION", "RULE_BASED", "AGENTIC")] == [52.5, 54.0, 52.5]
     assert by["OPTIMISATION"]["energy_savings_pct"] == 12.5 and by["OPTIMISATION"]["actions"] == by["OPTIMISATION"]["cycles"] == 12
-    # within 0.6 x 2% of the best J (12.5% saved): the optimiser is; 10% and 2.5% are not
-    assert [by[p]["decision_accuracy_pct"] for p in ("OPTIMISATION", "RULE_BASED", "AGENTIC")] == [100, 0, 0]
+    # within 0.6 x 2% of the best J (12.5% saved): 10% is not
+    assert [by[p]["decision_accuracy_pct"] for p in ("OPTIMISATION", "RULE_BASED", "AGENTIC")] == [100, 0, 100]
     assert by["AGENTIC"]["unnecessary_actions"] == 0 and by["AGENTIC"]["mean_prediction_error_pct"] == 0 and by["AGENTIC"]["llm_input_tokens"] == 1200
     assert [by[p]["llm_model"] for p in ("RULE_BASED", "OPTIMISATION", "AGENTIC")] == [None, None, "stand-in"]
     assert "store_recommendation" not in tools.calls
@@ -216,7 +217,7 @@ def test_incomplete_days_are_left_out_and_named(tools, gap):
 
 
 def test_a_module_that_is_down_or_a_missing_language_model_never_becomes_a_result(tools):
-    with pytest.raises(ApiError, match="not an agentic result"):
+    with pytest.raises(ApiError, match="12 of 12 decisions; that is not an agentic result. 12 x gone"):
         Experiment(experiment(), tools, FakeLlm(fail="gone")).run()
     tools.down["optimise"] = ApiError("DEPENDENCY_UNAVAILABLE", "gone")
     with pytest.raises(ApiError, match="gone"):

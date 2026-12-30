@@ -59,15 +59,13 @@ def check(actions: list[dict[str, Any]], catalogue: list[dict[str, Any]], durati
 
 
 def variables(catalogue: list[dict[str, Any]], candidates: list[dict[str, Any]] | None, duration: int = 60) -> list[dict[str, Any]]:
-    """What the optimiser may vary: with candidates only the zones and action types they name (the first type named
-    for a zone), without them HVAC_REDUCE in every zone."""
+    """What the optimiser may vary: every zone of the catalogue. The candidates choose the action type and duration of the
+    zones they name (the first one named for a zone); every other zone gets HVAC_REDUCE."""
     out: dict[str, dict[str, Any]] = {}
     ranges = {c["zone_id"]: c["actions"] for c in catalogue}
-    if candidates is None:
-        named = [{"zone_id": z, "action_type": OPTIMISED, "duration_min": duration} for z in ranges]
-    else:
-        named = [a for c in candidates for a in c["actions"]]
-    for a in named:
+    named = [a for c in candidates or [] for a in c["actions"]]
+    rest = [{"zone_id": z, "action_type": OPTIMISED, "duration_min": duration} for z in ranges]
+    for a in [*named, *rest]:
         limit = ranges.get(a["zone_id"], {}).get(a["action_type"])
         if limit and a["zone_id"] not in out:
             out[a["zone_id"]] = {"zone_id": a["zone_id"], "action_type": a["action_type"], **limit, "duration_min": a["duration_min"]}

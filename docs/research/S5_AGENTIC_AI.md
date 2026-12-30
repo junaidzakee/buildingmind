@@ -196,13 +196,38 @@ there: acting is not always best. The rows of the rule and the optimiser are the
 find the reason, the week was repeated once with the agent's workflow but the optimiser as planner (no language model; a diagnosis,
 not stored as a result): 300.4 kWh, 14.7%, 67 actions. So the gap to the optimiser of 18.8 kWh has two parts:
 
-- 8.3 kWh from the triage step. It stops when heating and cooling are off at the moment of the decision (35 of 147 decisions),
-  although they can start within the 4 hours that the decision is about.
+- 8.3 kWh from the triage step. It stops when heating and cooling are off at the moment of the decision (35 of 147 decisions).
+  **This part is not a real loss; see "Heating that is already off" below.**
 - 10.5 kWh from planning with the language model. The optimiser then varies only the zones and action types that the model named,
   so a poor proposal limits it. Which proposals cost most is not known, since an experiment does not store them.
 
-One week, one building and one run of a small model; answers of a language model vary between runs. Nothing in the agent was
-changed after this result. A change must be developed on other weeks and then be reported as made after it.
+One week, one building and one run of a small model; answers of a language model vary between runs.
+
+**Heating that is already off (found 2026-12-30, after the first agentic week).** The 24-hour run that scores every policy starts at
+midnight, and in it the twin can have heating on at hours when it was measured as off. An action at such an hour is then credited
+with energy that was not in use at that moment. In the February week heating and cooling were off at 35 of the 147 decision times. Reducing both
+zones to 0.5 for an hour at each of them saves 0.34 kWh in total when the twin starts from the measured state of that hour, but the
+24-hour run credits 38.9 kWh (each hour alone, so the sum counts some energy more than once). This favours a policy that acts
+at such hours. It is a likely reason for the large difference between expected saving and own effect in that week, and it means that:
+
+- the savings of all policies in the February week are too high, by an amount that is not known. The other weeks were not checked;
+- the agent is right to do nothing at those hours, although the score counts it as a loss;
+- a triage that also looks at the next 4 hours was tried and taken out again: it scored more only through this effect.
+
+The scoring was fixed before the first run and is not changed here.
+
+**Changed after the first agentic week: the optimiser searches every zone.** Before, it varied only the zones that the language model
+named, and the cycle ended if no proposal was usable. Now the proposals are starting points; for a zone that is named the model's
+action type and duration hold, and every other zone gets `HVAC_REDUCE`. Developed on days outside the four test weeks, with a
+stand-in that always names a single zone: 2020-12-14 to 16 and 2021-01-11 to 13 in SolAce and 2020-12-14 in DFAB gave exactly the
+optimiser's result (47.2, 59.6 and 45.0 kWh). In a comparison the catalogue has one action type and one duration, so the language
+model can now hardly change the energy result there: a tie with the optimiser is by design and no evidence of the model's
+skill. In live use it still chooses action type and duration, and explains.
+
+**No agentic result with this change yet.** The February week was repeated twice on 2026-12-30 and both runs failed by the rule of
+section 3 (more than 5% fallbacks): 9 of 147 decisions, reason not recorded at that time, then 34 of 147, of which 30 at a rate limit
+and 4 because the service was overloaded. The free key allows 500 requests a day for `gemini-3.5-flash-lite`, and they were used
+up. The reason of every fallback is now logged and named in the error. The table above is the agent before the change.
 
 ### 4.2 DQN and PPO (2026-12-30, simulated)
 
@@ -228,6 +253,6 @@ would then no longer be a fair test.
 ### 4.3 Open
 
 - The agentic row for the other three weeks in SolAce and all four in DFAB: about 990 decisions, each with at most one call to the
-  language model; one day of one building is 21.
-- The two weaknesses of the agent found in the first agentic week (section 4.1).
+  language model, and the February week again with the changed agent. The free Gemini key allows 500 calls a day.
+- A scoring that does not credit actions while heating and cooling are off (section 4.1), and all policies scored again with it.
 - `GET /internal/telemetry/series` is in the contract but not built; the agent takes the measured state from the digital twin.
