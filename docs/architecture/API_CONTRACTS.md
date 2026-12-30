@@ -407,7 +407,9 @@ Run detection on a window (also run by a scheduled job every 15 minutes).
 
 ### `PATCH /v1/anomalies/{id}` — `{ "status": "ACKNOWLEDGED" | "RESOLVED" | "FALSE_POSITIVE", "note": "…" }` (BE only; feeds evaluation labels).
 
-Event emitted: `anomaly.detected` (§9).
+Event emitted: `anomaly.detected` (§11).
+
+The backend offers S3 to users (backend contract 1.3.0): `POST /api/v1/anomalies/detect` (RESEARCHER), `GET /api/v1/anomalies` and `GET /api/v1/anomalies/{id}` (VIEWER), `PATCH /api/v1/anomalies/{id}` (OPERATOR, audited). It calls S3 as `bm-backend` with `anomaly:read` and `anomaly:write`; `bm-agentic-ai` may ask for `anomaly:read`.
 
 ---
 
@@ -660,6 +662,8 @@ Envelope: `specversion`, `id`, `source` (module), `type`, `time`, `subject` (bui
 | `ai.buildingmind.job.updated.v1` | BE | SSE | job_id, status, progress |
 
 Consumers must be idempotent on `id` and tolerate out-of-order delivery.
+
+**Delivery.** The backend's relay (`event` module) reads `ops.outbox`, sends each event as a CloudEvent to every open `GET /api/v1/events/stream` and to the backend's own listeners, then sets `published_at`. Delivery is at least once. An `anomaly.detected` event of severity HIGH or CRITICAL starts a decision cycle: `POST /v1/cycles` on S5 with trigger `{type: ANOMALY, ref: <anomaly id>}`, policy `AGENTIC`, and the event id as `Idempotency-Key`. This is off until `BM_AGENT_URL` is set, and it never starts a cycle when the building's kill switch is on or the zone's autonomy mode is `OFF`. If S5 cannot be reached after three attempts the cycle is not started; the anomaly stays `OPEN`, and S5 reads open anomalies in every cycle.
 
 ---
 

@@ -201,20 +201,20 @@ frontend/src/
 ```text
 backend/src/main/java/ai/buildingmind/
   shared/           error handling (RFC 9457), correlation id, paging, time/units
-  security/         resource server config, role mapping, method security, SSE tickets
+  security/         resource server config, role mapping, method security
   building/         buildings, zones, equipment, points (canonical topology)
   dataset/          dataset registry, uploads, mappings, capability manifests, ingestion jobs
   telemetry/        observation queries, aggregation, downsampling for charts
   forecasting/      facade over S1: request, cache, persist forecasts shown in UI
   occupancy/        facade over S2: occupancy, comfort forecast, zone score
   remote/           shared HTTP client for the Python services: service token, timeouts, error mapping
-  anomaly/          facade over S3; consumes anomaly events; alert lifecycle (ack, resolve)
+  anomaly/          facade over S3: detect, list, read, acknowledge or resolve
   twin/             facade over S4: scenarios requested from the UI
   optimization/     facade over the optimisation service
-  agent/            decision cycles, recommendations, approvals, autonomy policy, action service
+  agent/            cycles started by anomaly events (built); decision cycles, recommendations, approvals, autonomy policy, action service
   experiment/       experiment designs, runs, metrics (S5 comparison table)
   job/              job table, status API, scheduler (decision-cycle cadence, retraining)
-  event/            transactional outbox, relay (LISTEN/NOTIFY), SSE broadcaster
+  event/            transactional outbox, relay (LISTEN/NOTIFY), SSE broadcaster and tickets
   audit/            append-only audit log
   context/          tariffs, carbon intensity, holidays
 ```
@@ -230,7 +230,7 @@ Each module keeps its controllers, use-case services, records and JDBC repositor
 | Resilience | Resilience4j per downstream service: timeouts (2 s for predictions, 30 s for scenarios), retries only for idempotent calls or calls with `Idempotency-Key`, circuit breakers, bulkheads. A failed module returns a degraded response (`"status":"degraded"`) instead of failing the page. |
 | Persistence | Spring JDBC (`JdbcClient`) with explicit SQL. Flyway runs all migrations on startup as the schema owner (`bm_owner`); the application connects as the least-privilege `bm_backend` role. Migrations live in `infrastructure/database/migrations` and are copied into the jar at build time. |
 | Jobs | `ops.job` table used as a queue (`SELECT … FOR UPDATE SKIP LOCKED`); Python workers claim jobs of their type. |
-| Events | Domain events are written to `ops.outbox` in the same transaction; a relay publishes them via PostgreSQL `LISTEN/NOTIFY` to the SSE broadcaster and to agentic-ai triggers. |
+| Events | Domain events are written to `ops.outbox` in the same transaction; a relay publishes them via PostgreSQL `LISTEN/NOTIFY` to the SSE broadcaster and to agentic-ai triggers. As built: `event.OutboxRelay`, `event.EventStreams` and `agent.AnomalyCycleTrigger` (off until `BM_AGENT_URL` is set); one backend instance is assumed. |
 | Observability | Correlation id (W3C `traceparent`) on every request and log line; Micrometer metrics; Actuator health groups per downstream service. |
 
 ---
@@ -881,7 +881,7 @@ Source: [`02-data-flow.mmd`](../diagrams/02-data-flow.mmd)
 | User login | Authorization code flow with PKCE from the SPA; short-lived access tokens (5 min), refresh via silent renew; tokens kept in memory, not local storage. |
 | Backend | Spring Security OAuth2 resource server: validates issuer, audience `buildingmind-api`, signature (JWKS), expiry. Realm roles map to authorities; `@PreAuthorize` on use cases. |
 | Roles | `VIEWER` (read dashboards) · `RESEARCHER` (+ datasets, training, scenarios, experiments) · `OPERATOR` (+ approve/reject recommendations, autonomy mode per zone) · `ADMIN` (+ users, safety policy, kill switch). |
-| Service-to-service | OAuth2 client credentials: each service has a Keycloak client and requests tokens with only the scopes it needs (`forecast:read`, `comfort:evaluate`, `twin:simulate`, `optimize:run`, `ml:train`, `agent:recommend`). Python services verify JWTs with `bm_common.auth`. As built: `infrastructure/scripts/create-service-clients.sh` creates one optional client scope per contract scope and the confidential clients `bm-backend` and `bm-anomaly-detection` (client credentials only, `forecast:read` only so far; secrets in `.env`). The backend gets tokens through Spring Security's OAuth2 client (`security.ServiceTokens`), Python callers through `bm_common.service_token`; tokens are cached until shortly before expiry and dropped after a 401 or 403. Service tokens carry no application role and no `buildingmind-api` audience, so they cannot call the backend's public API. |
+| Service-to-service | OAuth2 client credentials: each service has a Keycloak client and requests tokens with only the scopes it needs (`forecast:read`, `comfort:evaluate`, `twin:simulate`, `optimize:run`, `ml:train`, `agent:recommend`). Python services verify JWTs with `bm_common.auth`. As built: `infrastructure/scripts/create-service-clients.sh` creates one optional client scope per contract scope and the confidential clients (client credentials only, secrets in `.env`): `bm-backend` (`forecast:read`, `occupancy:read`, `comfort:evaluate`, `anomaly:read`, `anomaly:write`, `agent:run`), `bm-anomaly-detection` (`forecast:read`), `bm-agentic-ai` (`occupancy:read`, `comfort:evaluate`, `anomaly:read`), `bm-optimization` and `bm-digital-twin` (`comfort:evaluate`). The backend gets tokens through Spring Security's OAuth2 client (`security.ServiceTokens`), Python callers through `bm_common.service_token`; tokens are cached until shortly before expiry and dropped after a 401 or 403. Service tokens carry no application role and no `buildingmind-api` audience, so they cannot call the backend's public API. |
 | Network | Only the proxy is published. Backend, agent and ML services sit on an internal Docker network; PostgreSQL on a separate data network. TLS terminates at the proxy; mTLS between services is an option for multi-host deployments. |
 | Secrets | `.env` for local development (git-ignored, `.env.example` committed); Docker secrets in deployment. The Claude API key exists only in the agentic-ai container. Database passwords per service role. |
 | Data access | Per-service PostgreSQL roles with least privilege; `audit` table INSERT-only; occupancy stored as anonymous counts. |

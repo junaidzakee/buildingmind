@@ -213,7 +213,7 @@ def store(building_id: str, model: dict[str, Any], found: list[dict[str, Any]], 
                           e["started_at"].to_pydatetime(), e["ended_at"].to_pydatetime(), e["observed_kw"],
                           e["expected_kw"], e["deviation_pct"], e["wasted_kwh"], Jsonb(e["context"]),
                           Jsonb(e["explanation"])))
-            outbox.emit(conn, EVENT_TYPE, SERVICE, event_id, {
+            outbox.emit(conn, EVENT_TYPE, f"/{SERVICE}", e["zone_id"] or building_id, {
                 "anomaly_id": event_id, "building_id": building_id, "zone_id": e["zone_id"],
                 "anomaly_type": e["anomaly_type"], "severity": e["severity"], "started_at": _iso(e["started_at"]),
                 "deviation_pct": e["deviation_pct"], "wasted_kwh": e["wasted_kwh"],

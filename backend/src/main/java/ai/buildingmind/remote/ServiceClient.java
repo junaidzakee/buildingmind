@@ -63,9 +63,30 @@ public class ServiceClient {
         this.name = name;
     }
 
-    /** POST a JSON body to a fixed path. */
+    /** A successful answer: 200 with a result, or 202 with a job reference. */
+    public record Answer(int status, JsonNode body) {
+    }
+
+    /** POST a JSON body to a fixed path; the answer must be 200. */
     public JsonNode post(String path, JsonNode body, String traceparent) {
-        return exchange(http.post().uri(path).contentType(MediaType.APPLICATION_JSON).body(body), path, traceparent);
+        return exchange(http.post().uri(path).contentType(MediaType.APPLICATION_JSON).body(body), path, traceparent,
+                Set.of(200)).body();
+    }
+
+    /** POST to a path that may answer 202 Accepted; idempotencyKey may be null. */
+    public Answer postAccepting(String path, JsonNode body, String idempotencyKey, String traceparent) {
+        var request = http.post().uri(path).contentType(MediaType.APPLICATION_JSON);
+        if (idempotencyKey != null) {
+            request.header("Idempotency-Key", idempotencyKey);
+        }
+        return exchange(request.body(body), path, traceparent, Set.of(200, 202));
+    }
+
+    /** PATCH a JSON body to a path template; values as for {@link #get}. */
+    public JsonNode patch(String template, Map<String, String> values, JsonNode body, String traceparent) {
+        check(values);
+        return exchange(http.patch().uri(template, values).contentType(MediaType.APPLICATION_JSON).body(body), template,
+                traceparent, Set.of(200)).body();
     }
 
     /**
@@ -74,15 +95,19 @@ public class ServiceClient {
      * parameter. "." and ".." cannot be encoded away and are refused.
      */
     public JsonNode get(String template, Map<String, String> values, String traceparent) {
+        check(values);
+        return exchange(http.get().uri(template, values), template, traceparent, Set.of(200)).body();
+    }
+
+    private static void check(Map<String, String> values) {
         values.forEach((key, value) -> {
             if (value.isBlank() || value.equals(".") || value.equals("..")) {
                 throw ApiException.validation("Invalid " + key, List.of(new ApiException.FieldError(key, "not a valid value")));
             }
         });
-        return exchange(http.get().uri(template, values), template, traceparent);
     }
 
-    private JsonNode exchange(RestClient.RequestHeadersSpec<?> request, String path, String traceparent) {
+    private Answer exchange(RestClient.RequestHeadersSpec<?> request, String path, String traceparent, Set<Integer> accepted) {
         try {
             return request
                     .accept(MediaType.APPLICATION_JSON, MediaType.APPLICATION_PROBLEM_JSON)
@@ -94,8 +119,8 @@ public class ServiceClient {
                     .exchange((req, res) -> {
                         int status = res.getStatusCode().value();
                         byte[] bytes = res.getBody().readAllBytes();
-                        if (status == 200) {
-                            return json.readTree(bytes);
+                        if (accepted.contains(status)) {
+                            return new Answer(status, json.readTree(bytes));
                         }
                         throw translate(path, status, bytes);
                     });

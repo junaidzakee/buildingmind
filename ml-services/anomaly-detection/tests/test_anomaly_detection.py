@@ -23,6 +23,7 @@ from bm_common.problems import ApiError
 from tests.conftest import EMPTY_LIGHTS, HEAT_COOL, REPO, STEP_SPIKE
 
 OPENAPI = REPO / "contracts" / "openapi"
+ENVELOPE = json.loads((REPO / "contracts" / "events" / "cloudevent.schema.json").read_text())
 EVENT_SCHEMA = json.loads((REPO / "contracts" / "events" / "anomaly.detected.v1.schema.json").read_text())
 FAST = {"autoencoder": {"epochs": 3}, "lstm_autoencoder": {"epochs": 2, "max_train_rows": 3000},
         "isolation_forest": {"n_estimators": 50}, "one_class_svm": {"max_train_rows": 2000}, "threshold": {}}
@@ -166,6 +167,25 @@ def test_context_baseline_ignores_hvac_state():
     assert e.columns == ["load", "load_diff", "load_mean_1h", "load_std_1h"]
 
 
+def test_more_people_never_lower_the_expected_load():
+    rng = np.random.default_rng(5)
+    n = 1500
+    people = rng.integers(0, 12, n).astype(float)
+    load = 20 - people + rng.normal(0, 0.5, n)          # few days can show the wrong direction, as ROBOD room 5
+    f = _frame(n, occupancy_count=people, occupied=(people > 0).astype(float)).assign(
+        load=load, cooling_power=load, heating_power=load)
+    b = FeatureBuilder(["load", "cooling_power", "heating_power"], True, "UTC").fit(f, np.ones(n, bool))
+    by_people = pd.concat([b.expected(f.assign(occupancy_count=float(k), occupied=float(k > 0))).mean()
+                           for k in range(12)], axis=1).T
+    assert (by_people[["load", "cooling_power"]].diff().dropna() >= -1e-9).all().all()
+    assert by_people["heating_power"].iloc[-1] < by_people["heating_power"].iloc[0] - 5   # people can lower heating
+    # a synthetic schedule is not people: it is not constrained
+    s = _frame(n, occupancy_schedule=people).assign(load=load)
+    free = FeatureBuilder(["load"], True, "UTC").fit(s, np.ones(n, bool))
+    assert free.expected(s.assign(occupancy_schedule=11.0))["load"].mean() < free.expected(
+        s.assign(occupancy_schedule=0.0))["load"].mean() - 5
+
+
 def test_sparse_signals_do_not_saturate_the_scaling():
     rng = np.random.default_rng(3)
     n = 3000
@@ -294,12 +314,12 @@ def test_detect_finds_injected_night_load_and_explains_it(client, active, env):
     assert "higher than expected" in e["explanation"]["summary"]
     assert "source" not in e and "rules" not in e
     assert e["provenance"]["model_id"] == active[("threshold", True)]["model_id"]
-    out = env.execute("SELECT payload, traceparent, subject FROM ops.outbox WHERE event_type = %s ORDER BY id",
+    out = env.execute("SELECT payload, traceparent, subject, source FROM ops.outbox WHERE event_type = %s ORDER BY id",
                       (detect.EVENT_TYPE,)).fetchall()
     assert len(out) - before == len(body["events"])
-    for payload, trace, subject in out[before:]:
+    for payload, trace, subject, source in out[before:]:
         Draft202012Validator(EVENT_SCHEMA).validate(payload)
-        assert trace.startswith("00-0af7") and subject == payload["anomaly_id"]
+        assert trace.startswith("00-0af7") and subject == "b-unit" and source in ENVELOPE["properties"]["source"]["enum"]
     # the same window again: stored events are returned, nothing is duplicated or re-announced
     again = client.post("/v1/anomalies/detect", json={"building_id": "b-unit", "window": window(STEP_SPIKE)}).json()
     assert [x["id"] for x in again["events"]] == [x["id"] for x in body["events"]]
@@ -704,7 +724,7 @@ def test_chunked_windows_store_one_incident_with_its_full_waste(client, active, 
     assert status == "OPEN" and start <= STEP_SPIKE[0] + pd.Timedelta(minutes=15) and end >= STEP_SPIKE[1]
     assert waste > part[5] * 1.6 and waste > 25          # both halves of the 6 kW x 6 h spike
     assert sev in ("HIGH", "CRITICAL")
-    announced = env.execute("SELECT count(*) FROM ops.outbox WHERE subject = %s", (part[0],)).fetchone()[0]
+    announced = env.execute("SELECT count(*) FROM ops.outbox WHERE payload ->> 'anomaly_id' = %s", (part[0],)).fetchone()[0]
     assert announced == 1 and env.execute("SELECT count(*) FROM ops.outbox").fetchone()[0] - n_out >= 1
 
 

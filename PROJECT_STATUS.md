@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-26
+Last updated: 2026-12-30
 
 ## Done
 
@@ -107,6 +107,11 @@ Last updated: 2026-12-26
   - `occupancy.final_run` refuses a second run. Deployment runbook `docs/integration/S2_DEPLOYMENT.md`, every command rehearsed on a temporary stack.
   - Paper draft `docs/research/S2_PAPER_DRAFT.md`; completion table in section 16. ROBOD and NEST SolAce are CC BY 4.0 (section 15).
   - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 399 (344 before), anomaly-detection 69, digital-twin 2556 (3 skipped), backend 57 (28 before), contracts 0 failures; both images build.
+- **S3 completed: alerts, active models, occupancy direction** (branch `feat/s3-complete-alerts`; S3 0.2.0, backend contract 1.3.0, additions only). Deployed on the local stack on 2026-12-30.
+  - Backend modules `anomaly` (detect, list, read, change status), `event` (outbox relay, live stream with tickets) and `agent` (HIGH and CRITICAL anomalies start a decision cycle on S5; off until `BM_AGENT_URL` is set, because S5 is not built).
+  - S3: more measured people never lower the expected load; alerts follow the event contract. SolAce and ROBOD models retrained; the context-aware autoencoder is ACTIVE for all four buildings. Research doc section 9.
+  - Way back: images `buildingmind-backend:before-s3-alerts` and `buildingmind-anomaly-detection:before-s3-alerts`; no migration was added.
+  - Tests: anomaly-detection 70, backend 67, contracts 0 failures; `tests/e2e/check-anomaly-alerts.py` 0 failures on all four buildings; `tests/e2e/service-clients.sh` 0 failures.
 - **Build step 4c — S3 anomaly and waste detection** (PR #3, merged into `main` on 2026-12-09 as `8ecc31b`); method and all numbers in [`docs/research/S3_ANOMALY_DETECTION.md`](docs/research/S3_ANOMALY_DETECTION.md):
   - `ml-services/anomaly-detection`: five detectors (statistical threshold, Isolation Forest, One-Class SVM, PyTorch autoencoder and LSTM autoencoder), each with context-aware or energy-only features; context baseline (expected load from weather, time, occupancy or schedule; HVAC state deliberately excluded); waste, HVAC and sensor rules (empty-room load, simultaneous heating and cooling, setpoint unmet with a saturated valve, season mismatch, implausible and frozen readings); events with type, severity, waste estimate and explanation; storage without duplicates, outbox event, status workflow; all contract endpoints, train/evaluate/detect jobs, Docker image (CPU PyTorch) and compose services; optional S1 expected consumption with stated fallback. S1 and S2 unchanged.
   - Labelled (LBNL fan-coil unit, simulated; fitted on fault-free weeks, selected on validation weeks, test weeks scored once): context-aware autoencoder selected, test mean per-run AUC 0.70 at 1.3% false alarms. An ablation shows the gain over energy-only features (+0.04 to +0.18 AUC) comes from the HVAC-state channels, not from weather/schedule context (HVAC state alone: 0.69–0.73). Valve, control and damper faults are detected; coil fouling and filter faults are not (AUC ≈ 0.5).
@@ -412,7 +417,7 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
 
 ## Open items
 
-- Backend gaps to close in later steps: `Idempotency-Key` is accepted but not yet enforced; the SSE event stream, outbox relay and module facades (anomalies, twin, agent, experiments; forecasts, occupancy and comfort exist) come with their modules; the backend does not yet call ingestion's `/v1/mappings:validate` for deep (file-level) validation — it validates against the schema and the worker re-validates before ingesting.
+- Backend gaps to close in later steps: `Idempotency-Key` is accepted but not yet enforced; module facades (twin, agent, experiments; forecasts, occupancy, comfort and anomalies exist) come with their modules; the backend does not yet call ingestion's `/v1/mappings:validate` for deep (file-level) validation — it validates against the schema and the worker re-validates before ingesting.
 
 - Carbon: Electricity Maps free CSVs were discontinued (Mar 2026); using the UNIGE typical-year hourly Swiss CO2 file in `data/raw/carbon/` instead. Optional: apply for Electricity Maps academic access for dated hourly series.
 - Confirm licences for NEST raw data and ROBOD.
