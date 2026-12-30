@@ -59,7 +59,13 @@ class OutboxRelay implements SmartLifecycle {
 
     @Override
     public void start() {
-        thread = Thread.ofPlatform().name("outbox-relay").daemon().start(this::run);
+        Thread t = Thread.ofPlatform().name("outbox-relay").daemon().unstarted(this::run);
+        thread = t;   // before the start: run() ends at once if it does not find itself running
+        launch(t);
+    }
+
+    void launch(Thread t) {
+        t.start();
     }
 
     @Override

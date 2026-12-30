@@ -231,7 +231,7 @@ Read-only review using training and validation data only. No model, result, migr
 5. S5 LangGraph agent, three policies, experiment runner.
 6. Frontend features; BOPTEST profile.
 
-### S4 finished (2026-12-30, branch `feat/s4-complete-twin`, not pushed)
+### S4 finished (2026-12-30, merged in PR #54)
 
 Everything the project document lists for the digital twin; decisions, numbers and limits in research doc 13.20. It replaces the "not authorized", "blocked" and "remaining stages" notes of the milestone-3 record below.
 
