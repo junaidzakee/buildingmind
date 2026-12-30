@@ -19,7 +19,7 @@ from agentic.tools.services import Tools
 from agentic.workflows.runner import Runner
 from bm_common import jobs
 from bm_common.problems import ApiError
-from tests.conftest import AT, REPO, W, FakeClaude, FakeTools, request
+from tests.conftest import AT, REPO, W, FakeLlm, FakeTools, request
 
 OPENAPI = REPO / "contracts" / "openapi"
 
@@ -34,8 +34,8 @@ def assert_contract(body, ref: str):
 
 @pytest.fixture()
 def http(env, tools, monkeypatch):
-    monkeypatch.setattr(main, "Runner", lambda claude: Runner(tools, claude))
-    monkeypatch.setattr(main, "CLAUDE", FakeClaude())
+    monkeypatch.setattr(main, "Runner", lambda llm: Runner(tools, llm))
+    monkeypatch.setattr(main, "LLM", FakeLlm())
     with TestClient(main.app) as c:
         yield c
 
@@ -86,27 +86,27 @@ def test_without_approval_nothing_is_done(http, tools, decision, reason):
 
 
 def test_a_waiting_cycle_survives_a_restart(env, tools):
-    a = Runner(tools, FakeClaude())
+    a = Runner(tools, FakeLlm())
     cycle_id = a.start(request())["cycle_id"]
     a.close()
-    b = Runner(tools, FakeClaude())
+    b = Runner(tools, FakeLlm())
     c = b.get(cycle_id)
     assert c["status"] == "AWAITING_APPROVAL"
     b.resume(cycle_id, {"recommendation_id": c["recommendation"]["id"], "decision": "APPROVED", "operator": "u"})
     b.close()
-    d = Runner(tools, FakeClaude())
+    d = Runner(tools, FakeLlm())
     assert d.get(cycle_id)["status"] == "COMPLETED"
     d.close()
 
 
 def test_a_cycle_whose_process_died_after_approval_is_finished_by_the_poller(env, tools):
-    a = Runner(tools, FakeClaude())
+    a = Runner(tools, FakeLlm())
     cycle_id = a.start(request())["cycle_id"]
     a.close()
     rec = a.get(cycle_id)["recommendation"]["id"]
     env.execute("UPDATE agent_graph.cycle SET status = 'ACTING', answer = %s, updated_at = now() - interval '1 hour'",
                 (json.dumps({"recommendation_id": rec, "decision": "APPROVED", "operator": "u"}),))
-    b = Runner(tools, FakeClaude())
+    b = Runner(tools, FakeLlm())
     assert b.poll() == 1 and b.poll() == 0
     b.close()
     assert b.get(cycle_id)["status"] == "COMPLETED" and tools.calls.count("request_action") == 1
@@ -117,11 +117,11 @@ def test_a_live_action_is_evaluated_after_its_window(env, tools, monkeypatch):
     now = pd.Timestamp.now("UTC").floor("15min").strftime("%Y-%m-%dT%H:%M:%SZ")
     for z in tools.agent_policy["zones"]:
         z["autonomy_mode"] = "AUTO_WITHIN_LIMITS"
-    a = Runner(tools, FakeClaude())
+    a = Runner(tools, FakeLlm())
     cycle_id = a.start(request(simulation_time=now, autonomy_mode="AUTO_WITHIN_LIMITS"))["cycle_id"]
     a.close()
     assert a.get(cycle_id)["status"] == "EVALUATING" and not tools.outcomes
-    b = Runner(tools, FakeClaude())
+    b = Runner(tools, FakeLlm())
     assert b.poll() == 0
     env.execute("UPDATE agent_graph.cycle SET resume_after = now()")
     assert b.poll() == 1
@@ -132,7 +132,7 @@ def test_a_live_action_is_evaluated_after_its_window(env, tools, monkeypatch):
 def test_a_fallback_is_visible_in_the_status(env, tools):
     for z in tools.agent_policy["zones"]:
         z["autonomy_mode"] = "AUTO_WITHIN_LIMITS"
-    a = Runner(tools, FakeClaude(fail="no Claude API key is configured"))
+    a = Runner(tools, FakeLlm(fail="no Gemini API key is configured"))
     cycle_id = a.start(request(autonomy_mode="AUTO_WITHIN_LIMITS"))["cycle_id"]
     a.close()
     c = a.get(cycle_id)
@@ -157,7 +157,7 @@ def test_bad_cycle_requests(http, change, field):
 
 def test_unknown_cycle_and_service_endpoints(http):
     assert http.get("/v1/cycles/nope").status_code == 404 == decide(http, {"cycle_id": "c-1", "recommendation": {"id": "x"}}).status_code
-    assert http.get("/ready").status_code == 200 and http.get("/v1/info").json()["contract_version"] == "1.1.0"
+    assert http.get("/ready").status_code == 200 and http.get("/v1/info").json()["contract_version"] == "1.2.0"
 
 
 # ---------------------------------------------------------------- calls to other modules
@@ -188,7 +188,7 @@ def experiment(**changes):
 
 
 def test_the_experiment_measures_every_policy(tools):
-    result = Experiment(experiment(), tools, FakeClaude([("z-b", "HVAC_REDUCE", 0.6, 60)])).run()
+    result = Experiment(experiment(), tools, FakeLlm([("z-b", "HVAC_REDUCE", 0.6, 60)])).run()
     assert_contract(result, "agentic-ai.v1.yaml#/components/schemas/ExperimentResult")
     by = {m["policy"]: m for m in result["metrics"]}
     # 6 decisions a day, 2 days, 30 kWh a day. All zones at 0.5: 0.625 kWh a decision; z-a alone 0.5; z-b alone 0.125.
@@ -198,6 +198,7 @@ def test_the_experiment_measures_every_policy(tools):
     # within 0.6 x 2% of the best J (12.5% saved): the optimiser is; 10% and 2.5% are not
     assert [by[p]["decision_accuracy_pct"] for p in ("OPTIMISATION", "RULE_BASED", "AGENTIC")] == [100, 0, 0]
     assert by["AGENTIC"]["unnecessary_actions"] == 0 and by["AGENTIC"]["mean_prediction_error_pct"] == 0 and by["AGENTIC"]["llm_input_tokens"] == 1200
+    assert [by[p]["llm_model"] for p in ("RULE_BASED", "OPTIMISATION", "AGENTIC")] == [None, None, "stand-in"]
     assert "store_recommendation" not in tools.calls
 
 
@@ -214,9 +215,9 @@ def test_incomplete_days_are_left_out_and_named(tools, gap):
     assert result["days_skipped"] == ["2020-11-23"] and result["metrics"][0]["cycles"] == 6
 
 
-def test_a_module_that_is_down_or_a_missing_claude_never_becomes_a_result(tools):
+def test_a_module_that_is_down_or_a_missing_language_model_never_becomes_a_result(tools):
     with pytest.raises(ApiError, match="not an agentic result"):
-        Experiment(experiment(), tools, FakeClaude(fail="gone")).run()
+        Experiment(experiment(), tools, FakeLlm(fail="gone")).run()
     tools.down["optimise"] = ApiError("DEPENDENCY_UNAVAILABLE", "gone")
     with pytest.raises(ApiError, match="gone"):
         Experiment(experiment(policies=["OPTIMISATION"]), tools).run()
@@ -229,7 +230,7 @@ def test_the_reference_stays_searchable():
 
 
 def test_the_experiment_runs_as_a_job(http, tools, monkeypatch):
-    monkeypatch.setattr(main, "CLAUDE", FakeClaude(fail="none"))
+    monkeypatch.setattr(main, "LLM", FakeLlm(fail="no API key is configured (GEMINI_API_KEY or ANTHROPIC_API_KEY)"))
     refused = http.post("/v1/experiments/run", json=experiment())
     assert refused.status_code == 409 and "ANTHROPIC_API_KEY" in refused.json()["detail"]
     assert http.post("/v1/experiments/run", json=experiment(environment="BOPTEST")).status_code == 400

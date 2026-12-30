@@ -7,7 +7,7 @@ from typing import Any
 import pandas as pd
 
 from agentic.evaluation.experiment import POLICIES
-from agentic.tools.llm import Claude
+from agentic.tools.llm import Llm
 from bm_common import validation
 from bm_common.problems import ApiError
 
@@ -71,7 +71,7 @@ def answer(body: Any) -> dict[str, Any]:
     return body
 
 
-def experiment(body: Any, claude: Claude) -> dict[str, Any]:
+def experiment(body: Any, llm: Llm) -> dict[str, Any]:
     errors = _object(body, {"experiment_id", "building_id", "period", "environment", "policies", "weight_sets", "cycle_interval_min",
                             "unnecessary_action_threshold_pct", "random_seed"})
     _text(body, "experiment_id", errors)
@@ -101,7 +101,6 @@ def experiment(body: Any, claude: Claude) -> dict[str, Any]:
     validation.number(body.get("unnecessary_action_threshold_pct", 2.0), "unnecessary_action_threshold_pct", errors, low=0)
     validation.number(body.get("random_seed"), "random_seed", errors, integer=True, low=0, nullable=True)
     validation.raise_if(errors, "Invalid experiment")
-    if "AGENTIC" in body["policies"] and not claude.available():
-        raise ApiError("MODEL_NOT_READY", "The AGENTIC policy needs a Claude API key (ANTHROPIC_API_KEY); without one the "
-                                                 "other policies can be compared")
+    if "AGENTIC" in body["policies"] and (problem := llm.problem()):
+        raise ApiError("MODEL_NOT_READY", f"The AGENTIC policy cannot run: {problem}. The other policies can be compared")
     return body

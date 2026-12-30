@@ -2,11 +2,12 @@
 """Compares the rule, the optimiser and the agent on the running local stack, and shows finished comparisons.
 
     python3 tests/e2e/compare-policies.py run b-solace 2020-08-17 2020-08-24 RULE_BASED OPTIMISATION
-    python3 tests/e2e/compare-policies.py run b-solace 2020-08-17 2020-08-18 RULE_BASED OPTIMISATION AGENTIC   # billed: about 21 decisions a day
+    python3 tests/e2e/compare-policies.py run b-solace 2020-08-17 2020-08-18 RULE_BASED OPTIMISATION AGENTIC   # needs a key; up to 21 calls to the language model a day
     python3 tests/e2e/compare-policies.py table
 
-A week takes about five minutes without Claude. All numbers are simulations with the digital twin. The table adds up the
-finished comparisons of each building and policy; a period that was run twice counts once (the newest).
+A week takes about five minutes without a language model. All numbers are simulations with the digital twin. The table adds up
+the finished comparisons of each building and policy; a period that was run twice counts once (the newest), and a day that
+is also part of a longer finished period counts with that. Every language model has its own AGENTIC row.
 Reads BM_DEV_USER_PASSWORD from .env; prints no secret.
 """
 import json
@@ -58,30 +59,45 @@ def table():
     show(call("GET", "/experiments", token("viewer"))[1]["experiments"])
 
 
+def once(rows):
+    """{period: value} without the periods that lie inside a longer one of the same row."""
+    return [v for (a, b), v in rows.items() if not any((c, d) != (a, b) and c <= a and b <= d for c, d in rows)]
+
+
 def show(experiments):
-    newest = {}
+    table = {}                                  # (building, policy, model) -> {(start, end): (result, metrics)}
     for e in experiments:                       # newest first
-        for m in (e.get("result") or {}).get("metrics", []):
+        result = e.get("result") or {}
+        for m in result.get("metrics", []):
             if m["weights"] == {"alpha": 0.6, "beta": 0.3, "gamma": 0.1}:
-                newest.setdefault((e["building_id"], m["policy"], json.dumps(e["result"]["period"], sort_keys=True)), (e["result"], m))
+                period = result["period"]["start"], result["period"]["end"]
+                for row in ((e["building_id"], "NO ACTION", ""), (e["building_id"], m["policy"], m.get("llm_model") or "")):
+                    table.setdefault(row, {}).setdefault(period, (result, m))
     print(f"{'building':10} {'policy':13} {'days':>4} {'energy kWh':>11} {'saving %':>9} {'added viol. zone-h':>19} {'peak kW':>8} "
           f"{'actions':>8} {'unnecessary':>12} {'accuracy %':>11} {'response s':>11}")
-    for building in sorted({k[0] for k in newest}):
+    for building in sorted({k[0] for k in table}):
+        spans = set()
         for policy in ("NO ACTION", "RULE_BASED", "OPTIMISATION", "AGENTIC"):
-            rows = [v for k, v in newest.items() if k[0] == building and k[1] == policy]
-            if policy == "NO ACTION":           # the same periods without actions
-                periods = {k[2]: v[0] for k, v in newest.items() if k[0] == building}.values()
-                b = [r["baseline"] for r in periods]
-                print(f"{building:10} {policy:13} {sum(r['days_used'] for r in periods):4} {sum(x['energy_kwh'] for x in b):11.1f} {0:9.1f} {0:19.2f} {max(x['peak_demand_kw'] for x in b):8.2f}")
-            elif rows:
-                m, n = [r[1] for r in rows], sum(r[1]["cycles"] for r in rows)
-                base, energy = sum(r[0]["baseline"]["energy_kwh"] for r in rows), sum(x["energy_kwh"] for x in m)
-                mean = lambda k: sum(x[k] * x["cycles"] for x in m) / n
-                print(f"{building:10} {policy:13} {sum(r[0]['days_used'] for r in rows):4} {energy:11.1f} {100 * (1 - energy / base):9.1f} "
-                      f"{sum(x['added_comfort_violation_zone_h'] for x in m):19.2f} {max(x['peak_demand_kw'] for x in m):8.2f} {sum(x['actions'] for x in m):8} "
-                      f"{sum(x['unnecessary_actions'] for x in m):12} {mean('decision_accuracy_pct'):11.1f} {mean('mean_response_time_s'):11.2f}")
-            else:
+            found = sorted(k for k in table if k[:2] == (building, policy))
+            if not found:
                 print(f"{building:10} {policy:13} not run")
+            for key in found:
+                rows = once(table[key])
+                days = sum(r["days_used"] for r, _ in rows)
+                spans.add(days)
+                if policy == "NO ACTION":       # the same periods without actions
+                    b = [r["baseline"] for r, _ in rows]
+                    print(f"{building:10} {policy:13} {days:4} {sum(x['energy_kwh'] for x in b):11.1f} {0:9.1f} {0:19.2f} {max(x['peak_demand_kw'] for x in b):8.2f}")
+                    continue
+                m, n = [x for _, x in rows], sum(x["cycles"] for _, x in rows)
+                base, energy = sum(r["baseline"]["energy_kwh"] for r, _ in rows), sum(x["energy_kwh"] for x in m)
+                mean = lambda k: sum(x[k] * x["cycles"] for x in m) / n
+                print(f"{building:10} {policy:13} {days:4} {energy:11.1f} {100 * (1 - energy / base):9.1f} "
+                      f"{sum(x['added_comfort_violation_zone_h'] for x in m):19.2f} {max(x['peak_demand_kw'] for x in m):8.2f} {sum(x['actions'] for x in m):8} "
+                      f"{sum(x['unnecessary_actions'] for x in m):12} {mean('decision_accuracy_pct'):11.1f} {mean('mean_response_time_s'):11.2f}"
+                      f"{'  ' + key[2] if key[2] else ''}")
+        if len(spans) > 1:
+            print(f"{building:10} The rows cover different days, so do not compare them with each other. 'run' shows one period for all its policies.")
     print("Simulated with the digital twin; no building was controlled.")
 
 

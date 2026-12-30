@@ -1,9 +1,10 @@
-"""Settings of this service (environment variables BM_*). The Claude API key is ANTHROPIC_API_KEY, read by the SDK."""
+"""Settings of this service (environment variables BM_*). The language model needs
+GEMINI_API_KEY or ANTHROPIC_API_KEY, which agentic.tools.llm reads."""
 
 from __future__ import annotations
 
-import os
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -18,8 +19,10 @@ class AgentSettings(BaseSettings):
     optimization_url: str = "http://localhost:8105"
     backend_url: str = "http://localhost:8080"
 
-    llm_model: str = "claude-opus-5-5"
-    # Cost guard per cycle: calls to Claude, and tokens (in and out) after which no further call is made.
+    # Empty: the provider whose key is set (Claude if both are), and that provider's default model.
+    llm_provider: Literal["", "claude", "gemini"] = ""
+    llm_model: str = ""
+    # Cost guard per cycle: calls to the language model, and tokens (in and out) after which no further call is made.
     llm_max_calls: int = 3
     llm_max_tokens_per_cycle: int = 40_000
     llm_timeout_s: float = 90.0
@@ -31,7 +34,3 @@ class AgentSettings(BaseSettings):
 @lru_cache
 def get_settings() -> AgentSettings:
     return AgentSettings()
-
-
-def has_api_key() -> bool:
-    return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())

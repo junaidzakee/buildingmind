@@ -11,19 +11,19 @@ from agentic.workflows import catalogue as cat
 from agentic.workflows.cycle import CycleGraph, realised
 from agentic.workflows.state import now_iso
 from bm_common.problems import ApiError
-from tests.conftest import AT, FakeClaude, request
+from tests.conftest import AT, FakeLlm, request
 
 OUT = ApiError("DEPENDENCY_UNAVAILABLE", "it did not answer")
 NODES = ["observe", "reason.energy", "reason.occupancy", "reason.anomaly", "triage", "plan", "simulate", "validate_comfort", "optimise", "decide", "explain",
          "guard", "act", "evaluate"]
 
 
-def run(tools, claude=None, mode="LIVE", **changes):
+def run(tools, llm=None, mode="LIVE", **changes):
     r = request(**{"autonomy_mode": "AUTO_WITHIN_LIMITS", **changes})
     if r["autonomy_mode"] == "AUTO_WITHIN_LIMITS":
         for z in tools.agent_policy["zones"]:
             z["autonomy_mode"] = "AUTO_WITHIN_LIMITS" if z["autonomy_mode"] == "RECOMMEND" else z["autonomy_mode"]
-    return CycleGraph(tools, claude or FakeClaude()).graph.invoke(
+    return CycleGraph(tools, llm or FakeLlm()).graph.invoke(
         {"cycle_id": str(uuid.uuid4()), "request": r, "mode": mode, "started_at": now_iso(), "status": "RUNNING", "steps": []})
 
 
@@ -47,13 +47,13 @@ def test_the_full_agentic_cycle(tools):
 
 
 def test_the_optimiser_gets_the_candidates_as_seeds_and_only_their_zones(tools):
-    run(tools, FakeClaude([("z-a", "HVAC_REDUCE", 0.72, 90)]))
+    run(tools, FakeLlm([("z-a", "HVAC_REDUCE", 0.72, 90)]))
     assert tools.last_optimise["seed_candidates"] == [{"candidate_id": "plan-1", "actions": [{"zone_id": "z-a", "action_type": "HVAC_REDUCE", "duration_min": 90, "value": 0.7}]}]
     assert [v["zone_id"] for v in tools.last_optimise["decision_variables"]] == ["z-a"]
 
 
-def test_claude_sees_findings_catalogue_and_earlier_outcomes(tools):
-    c = FakeClaude()
+def test_the_planner_sees_findings_catalogue_and_earlier_outcomes(tools):
+    c = FakeLlm()
     run(tools, c)
     data = c.seen[0]
     assert set(data["findings"]) == {"energy", "occupancy", "comfort_limits", "anomalies"} and data["earlier_outcomes"][0]["zone_id"] == "z-a"
@@ -63,15 +63,15 @@ def test_claude_sees_findings_catalogue_and_earlier_outcomes(tools):
 @pytest.mark.parametrize("bad", [("z-ghost", "HVAC_REDUCE", 0.6, 60), ("z-a", "HVAC_OFF", None, 60), ("z-a", "HVAC_REDUCE", 0.1, 60),
                                  ("z-a", "SET_SETPOINT", 35.0, 60), ("z-a", "HVAC_REDUCE", 1.0, 60), ("z-a", "HVAC_REDUCE", None, 60)])
 def test_a_proposal_outside_the_catalogue_never_reaches_the_twin(tools, bad):
-    s = run(tools, FakeClaude([bad]))
+    s = run(tools, FakeLlm([bad]))
     assert s["status"] == "NO_ACTION" and "simulate" not in tools.calls and "optimise" not in tools.calls
-    s = run(tools, FakeClaude([bad], [("z-a", "HVAC_REDUCE", 0.6, 60)]))
+    s = run(tools, FakeLlm([bad], [("z-a", "HVAC_REDUCE", 0.6, 60)]))
     assert s["status"] == "COMPLETED" and "1 refused" in step(s, "plan")["summary"]
 
 
-@pytest.mark.parametrize("why", ["no Claude API key is configured", "Claude gave no usable answer (stop reason refusal)"])
-def test_without_claude_the_optimiser_decides_and_the_cycle_says_so(tools, why):
-    s = run(tools, FakeClaude(fail=why))
+@pytest.mark.parametrize("why", ["no Gemini API key is configured", "Claude gave no usable answer (stop reason refusal)"])
+def test_without_a_language_model_the_optimiser_decides_and_the_cycle_says_so(tools, why):
+    s = run(tools, FakeLlm(fail=why))
     assert s["fallback_reason"] == why and s["status"] == "COMPLETED"
     assert "simulate" not in nodes(s) and len(s["decision"]["actions"]) == 2         # every zone, as OPTIMISATION
     assert step(s, "explain")["summary"] == "standard text"
@@ -81,7 +81,7 @@ def test_the_cost_guard_stops_further_calls(tools, monkeypatch):
     monkeypatch.setenv("BM_LLM_MAX_CALLS", "1")
     get_settings.cache_clear()
     try:
-        c = FakeClaude()
+        c = FakeLlm()
         s = run(tools, c)
     finally:
         get_settings.cache_clear()
@@ -103,8 +103,8 @@ def test_without_twin_optimiser_or_backend_nothing_happens(tools, tool):
     assert tool == "request_action" or "request_action" not in tools.calls
 
 
-def test_triage_saves_the_call_to_claude(tools):
-    c = FakeClaude()
+def test_triage_saves_the_call_to_the_language_model(tools):
+    c = FakeLlm()
     tools.hvac_kw = 0.0
     assert "off" in run(tools, c)["no_action_reason"]
     tools.hvac_kw, tools.presence = 1.4, {"z-a": True, "z-b": True}
@@ -142,15 +142,15 @@ def test_candidates_that_break_comfort_are_dropped(tools):
     tools.uncomfortable = {"z-a"}
     s = run(tools)
     assert s["status"] == "NO_ACTION" and "comfort" in s["no_action_reason"]
-    s = run(tools, FakeClaude([("z-a", "HVAC_REDUCE", 0.6, 60)], [("z-b", "HVAC_REDUCE", 0.6, 60)]))
+    s = run(tools, FakeLlm([("z-a", "HVAC_REDUCE", 0.6, 60)], [("z-b", "HVAC_REDUCE", 0.6, 60)]))
     assert [a["zone_id"] for a in s["decision"]["actions"]] == ["z-b"]
 
 
 def test_a_saving_below_the_threshold_is_not_worth_an_action(tools):
-    s = run(tools, FakeClaude([("z-b", "HVAC_REDUCE", 0.9, 60)]), policy="AGENTIC")
+    s = run(tools, FakeLlm([("z-b", "HVAC_REDUCE", 0.9, 60)]), policy="AGENTIC")
     assert s["status"] == "COMPLETED"                                               # refined to 0.5: 2.5%
     tools.agent_policy["unnecessary_action_threshold_pct"] = 3.0
-    s = run(tools, FakeClaude([("z-b", "HVAC_REDUCE", 0.9, 60)]))
+    s = run(tools, FakeLlm([("z-b", "HVAC_REDUCE", 0.9, 60)]))
     assert s["no_action_reason"] == "the expected saving of 2.5% is below 3%"
 
 

@@ -13,7 +13,7 @@ from fastapi import Body, Depends, Header
 from fastapi.responses import JSONResponse
 
 from agentic import CONTRACT_VERSION, EXPERIMENT_JOB, SERVICE, VERSION, requests
-from agentic.tools.llm import Claude
+from agentic.tools.llm import Llm
 from agentic.workflows.runner import Runner
 from bm_common import db
 from bm_common.auth import require_scopes
@@ -25,7 +25,7 @@ RUN = Depends(require_scopes("agent:run"))
 
 @asynccontextmanager
 async def lifespan(app):
-    app.state.runner = Runner(claude=CLAUDE)
+    app.state.runner = Runner(llm=LLM)
     threading.Thread(target=app.state.runner.poll_forever, name="cycle-poller", daemon=True).start()
     yield
     app.state.runner.close()
@@ -34,7 +34,7 @@ async def lifespan(app):
 app = create_app(SERVICE, VERSION, CONTRACT_VERSION, required_capabilities=["hvac_power", "zone_air_temperature"],
                  optional_capabilities=["occupancy_measured"])
 app.router.lifespan_context = lifespan
-CLAUDE = Claude()
+LLM = Llm()
 
 
 @app.post("/v1/cycles", tags=["cycles"], status_code=202, dependencies=[RUN])
@@ -54,7 +54,7 @@ def resume_cycle(cycle_id: str, body: Any = Body(...)):
 
 @app.post("/v1/experiments/run", tags=["experiments"], status_code=202, dependencies=[RUN])
 def run_experiment(body: Any = Body(...)):
-    request = requests.experiment(body, CLAUDE)
+    request = requests.experiment(body, LLM)
     with db.connect() as conn:
         job_id = enqueue(conn, EXPERIMENT_JOB, request, SERVICE)
     return JSONResponse({"job_id": job_id, "status": "QUEUED"}, status_code=202, headers={"Location": f"/v1/jobs/{job_id}"})

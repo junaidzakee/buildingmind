@@ -2,8 +2,8 @@
 """Checks the decision agent on the running local stack, end to end and as real users: a cycle is started, recommends an
 action, waits for the operator, is applied in simulation and evaluated; a second one is rejected; the kill switch stops it.
 
-    python3 tests/e2e/check-agentic-ai.py                                        # SolAce, 2020-07-06 10:00, without Claude
-    python3 tests/e2e/check-agentic-ai.py b-dfab 2020-07-06T10:00:00Z AGENTIC    # with Claude (needs the key; billed)
+    python3 tests/e2e/check-agentic-ai.py                                        # SolAce, 2020-07-06 10:00, no language model
+    python3 tests/e2e/check-agentic-ai.py b-dfab 2020-07-06T10:00:00Z AGENTIC    # with Gemini or Claude (needs a key)
 
 Dates must lie in the digital twin's training period (July 2019 to June 2021). Actions are simulated: no building is
 controlled. The cycles stay stored. Reads BM_DEV_USER_PASSWORD from .env; prints no secret.
@@ -94,6 +94,10 @@ def steps(building, at, policy, viewer, operator, admin, before):
     check("it recommends an action and waits for the operator", c["status"] == "AWAITING_APPROVAL", (c["status"], c.get("no_action_reason")))
     if c["status"] != "AWAITING_APPROVAL":
         return
+    if policy == "AGENTIC":
+        models = [s["llm"]["model"] for s in c["steps"] if s["node"] == "plan" and s.get("llm")]
+        check("a language model proposed the actions", bool(models) and not c.get("fallback_reason"), c.get("fallback_reason"))
+        print(f"        model: {', '.join(models) or 'none'}")
     r = c["recommendation"]
     print(f"        {r['rationale']}")
     print(f"        expected saving {r['expected_saving_pct']} %")

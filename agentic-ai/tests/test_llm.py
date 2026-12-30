@@ -1,14 +1,16 @@
-"""The Claude calls, against a stand-in for the API's HTTP side."""
+"""The calls to Claude and Gemini, against stand-ins for the HTTP side of their APIs."""
 
 from __future__ import annotations
 
 import json
 
 import anthropic
+import httpx
 import pytest
 
 from agentic.tools import llm
-from agentic.tools.llm import Claude, LlmUnavailable, unsupported_numbers
+from agentic.settings import get_settings
+from agentic.tools.llm import Claude, Gemini, Llm, LlmUnavailable, Plan, plain_schema, unsupported_numbers
 
 GOOD = {"assessment": "ok", "candidates": [{"reason": "empty", "actions": [
     {"zone_id": "z-a", "action_type": "HVAC_REDUCE", "value": 0.6, "duration_min": 60}]}]}
@@ -26,7 +28,7 @@ def claude(answer, status=200, stop="end_turn", seen=None):
         return http.Response(200, json={"id": "m", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "stop_reason": stop, "stop_sequence": None,
                                         "content": [{"type": "text", "text": text}] if text else [],
                                         "usage": {"input_tokens": 900, "output_tokens": 80, "cache_read_input_tokens": 500}})
-    return Claude(anthropic.Anthropic(api_key="not-a-key", max_retries=0, http_client=http.Client(transport=http.MockTransport(handle))))
+    return Llm(Claude(anthropic.Anthropic(api_key="not-a-key", max_retries=0, http_client=http.Client(transport=http.MockTransport(handle)))))
 
 
 def test_the_plan_request_follows_the_design():
@@ -59,11 +61,116 @@ def test_a_refusal_keeps_its_usage_because_it_was_billed():
     assert e.value.usage["output_tokens"] == 80
 
 
-def test_without_a_key_nothing_is_called():
-    c = Claude()
-    assert not c.available()
-    with pytest.raises(LlmUnavailable, match="no Claude API key"):
-        c.plan({})
+def gemini(*answers, seen=None):
+    """Gives the answers one after the other: (HTTP status, body)."""
+    left = list(answers)
+
+    def handle(request):
+        if seen is not None:
+            seen.append((request, json.loads(request.content)))
+        status, body = left.pop(0)
+        return httpx.Response(status, **({"text": body} if isinstance(body, str) else {"json": body}))
+    return Llm(Gemini(httpx.Client(transport=httpx.MockTransport(handle))))
+
+
+def interaction(answer, status="completed"):
+    text = answer if isinstance(answer, str) else json.dumps(answer)
+    return 200, {"id": "i", "object": "interaction", "model": "gemini-3.8-flash", "status": status,
+                 "steps": [{"type": "thought", "signature": "x"}, {"type": "model_output", "content": [{"type": "text", "text": text}]}],
+                 "usage": {"total_tokens": 1000, "total_input_tokens": 900, "total_output_tokens": 60, "total_thought_tokens": 40, "total_cached_tokens": 0}}
+
+
+def refused(status, code):
+    return status, {"error": {"code": code, "message": "no"}}
+
+
+def google(status, *details):
+    """Google's general error form, as the API really answered a wrong key on 2026-12-30: in a list."""
+    return status, [{"error": {"code": status, "message": "Not possible.", "status": "X", "details": list(details)}}]
+
+
+@pytest.fixture()
+def pauses(monkeypatch):
+    out = []
+    monkeypatch.setattr(llm.time, "sleep", out.append)
+    return out
+
+
+def test_gemini_gets_the_same_task_and_gives_the_same_plan(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", " g-key ")
+    seen, seen_claude = [], []
+    plan, usage = gemini(interaction(GOOD), seen=seen).plan({"zone": "z-a"})
+    same, _ = claude(GOOD, seen=seen_claude).plan({"zone": "z-a"})
+    (http, body), other = seen[0], seen_claude[0][1]
+    assert plan == same and body["input"] == other["messages"][0]["content"] and body["system_instruction"] == other["system"][0]["text"]
+    assert usage == {"model": "gemini-3.8-flash", "input_tokens": 900, "output_tokens": 100, "cache_read_input_tokens": 0, "stop_reason": "completed"}
+    assert body["model"] == "gemini-3.8-flash" and body["store"] is False
+    assert body["generation_config"] == {"max_output_tokens": 8000, "thinking_level": "medium"}
+    assert body["response_format"]["mime_type"] == "application/json" and body["response_format"]["schema"] == plain_schema(Plan)
+    assert http.headers["x-goog-api-key"] == "g-key" and "g-key" not in str(http.url) and "g-key" not in json.dumps(body)
+
+
+def test_the_schema_for_gemini_has_no_references():
+    schema = plain_schema(Plan)
+    action = schema["properties"]["candidates"]["items"]["properties"]["actions"]["items"]
+    assert "$ref" not in json.dumps(schema) and "$defs" not in json.dumps(schema)
+    assert action["properties"]["duration_min"]["enum"] == [30, 60, 90, 120] and action["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("answers, reason, waits", [
+    ([interaction("{", "incomplete")], "status incomplete", 0), ([interaction("")], "no usable answer", 0),
+    ([interaction("not json")], "did not match", 0), ([interaction({"candidates": 1})], "did not match", 0),
+    ([(200, "<html>")], "unusable answer", 0), ([(200, [])], "unusable answer", 0), ([(200, {"steps": [1], "usage": {}})], "unusable answer", 0),
+    ([refused(401, "authentication")], "key was refused", 0), ([refused(400, "invalid_request")], "HTTP 400", 0),
+    ([refused(429, "quota_exceeded")], "daily limit", 0), ([refused(429, "rate_limit_exceeded")] * 4, "rate limit was reached", 3),
+    ([(503, "busy")] * 4, "HTTP 503", 3), ([google(400, {"reason": "API_KEY_INVALID"})], "key was refused", 0), ([google(400)], "HTTP 400: Not possible", 0),
+    ([google(429, {"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]})], "daily limit", 0)])
+def test_every_gemini_failure_is_reported_as_unavailable(pauses, answers, reason, waits):
+    with pytest.raises(LlmUnavailable, match=reason):
+        gemini(*answers).plan({})
+    assert len(pauses) == waits
+
+
+def test_gemini_is_asked_again_after_a_per_minute_limit(pauses):
+    plan, _ = gemini(refused(429, "rate_limit_exceeded"), refused(503, "service_unavailable"), interaction(GOOD)).plan({})
+    assert plan.candidates and pauses == [5, 15]
+
+
+def test_gemini_is_given_the_time_it_asks_for(pauses):
+    gemini(google(429, {"retryDelay": "33s"}), google(429, {"retryDelay": "900s"}), interaction(GOOD)).plan({})
+    assert pauses == [34, 60]
+
+
+def test_an_unreachable_gemini_is_unavailable():
+    def gone(request):
+        raise httpx.ConnectError("no route")
+    with pytest.raises(LlmUnavailable, match="could not be reached"):
+        Llm(Gemini(httpx.Client(transport=httpx.MockTransport(gone)))).plan({})
+
+
+@pytest.mark.parametrize("env, name, problem", [
+    ({}, None, "no API key is configured"),
+    ({"GEMINI_API_KEY": "g"}, "Gemini", None), ({"ANTHROPIC_API_KEY": "a"}, "Claude", None),
+    ({"GEMINI_API_KEY": "g", "ANTHROPIC_API_KEY": " "}, "Gemini", None),
+    ({"GEMINI_API_KEY": "g", "ANTHROPIC_API_KEY": "a"}, "Claude", None),
+    ({"GEMINI_API_KEY": "g", "ANTHROPIC_API_KEY": "a", "BM_LLM_PROVIDER": "gemini"}, "Gemini", None),
+    ({"GEMINI_API_KEY": "g", "BM_LLM_PROVIDER": "claude"}, "Claude", "no Claude API key is configured .ANTHROPIC_API_KEY."),
+    ({"GEMINI_API_KEY": "g", "BM_LLM_MODEL": "claude-haiku-5-5"}, "Gemini", "not a Gemini model"),
+    ({"ANTHROPIC_API_KEY": "a", "BM_LLM_MODEL": "claude-haiku-5-5"}, "Claude", None)])
+def test_the_key_or_the_setting_picks_the_provider(monkeypatch, env, name, problem):
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    get_settings.cache_clear()
+    try:
+        chosen = Llm()
+        assert (chosen.provider.name if chosen.provider else None) == name
+        if problem is None:
+            assert chosen.problem() is None
+        else:
+            with pytest.raises(LlmUnavailable, match=problem):      # and nothing is called
+                chosen.plan({})
+    finally:
+        get_settings.cache_clear()
 
 
 def test_an_explanation_with_an_invented_number_is_dropped():

@@ -4,7 +4,7 @@
             -> optimise -> decide -> explain -> guard -> (approval) -> act -> evaluate
 
 One graph serves the three policies: OPTIMISATION goes from observe straight to optimise; RULE_BASED goes from observe to
-plan, where the rule takes the planner's place, and then to optimise, which only checks it. Claude is called in plan and
+plan, where the rule takes the planner's place, and then to optimise, which only checks it. The language model is called in plan and
 explain and nowhere else. A cycle of an experiment ends at the guard; a live one stores a recommendation and pauses for
 an operator unless every zone involved may act within limits by itself.
 """
@@ -22,7 +22,7 @@ from langgraph.types import interrupt
 
 from agentic.agents import specialists
 from agentic.settings import get_settings
-from agentic.tools.llm import Claude, LlmUnavailable
+from agentic.tools.llm import Llm, LlmUnavailable
 from agentic.tools.services import Tools
 from agentic.workflows import catalogue as cat
 from agentic.workflows.state import CycleState, iso, now_iso, shift
@@ -52,8 +52,8 @@ def describe(actions: list[dict[str, Any]]) -> str:
 
 
 class CycleGraph:
-    def __init__(self, tools: Tools | None = None, claude: Claude | None = None, checkpointer: Any = None):
-        self.tools, self.claude = tools or Tools(), claude or Claude()
+    def __init__(self, tools: Tools | None = None, llm: Llm | None = None, checkpointer: Any = None):
+        self.tools, self.llm = tools or Tools(), llm or Llm()
         g = StateGraph(CycleState)
         nodes = {"observe": self.observe, "reason.energy": self.reason_energy, "reason.occupancy": self.reason_occupancy,
                  "reason.anomaly": self.reason_anomaly, "triage": self.triage, "plan": self.plan, "simulate": self.simulate,
@@ -71,7 +71,7 @@ class CycleGraph:
             return lambda s: END if s.get("status") == "NO_ACTION" else then if isinstance(then, str) else then(s)
 
         g.add_conditional_edges("triage", go("plan"), ["plan", END])
-        # Without candidates of a planner (Claude unavailable) there is nothing to simulate: the optimiser searches.
+        # Without candidates of a planner (language model unavailable) there is nothing to simulate: the optimiser searches.
         g.add_conditional_edges("plan", go(lambda s: "optimise" if s["candidates"] is None or s["request"]["policy"] == "RULE_BASED"
                                            else "simulate"), ["simulate", "optimise", END])
         for a, b in (("simulate", "validate_comfort"), ("validate_comfort", "optimise"), ("optimise", "decide"),
@@ -174,9 +174,9 @@ class CycleGraph:
         data = {"time_utc": s["at"], "building_state": s["observation"], "findings": s["findings"], "earlier_outcomes": memory,
                 "action_catalogue": s["catalogue"], "durations_min": durations,
                 "smallest_useful_saving_pct": s["agent_policy"]["unnecessary_action_threshold_pct"]}
-        plan, update, extra, why = self._ask(s, lambda: self.claude.plan(data))
+        plan, update, extra, why = self._ask(s, lambda: self.llm.plan(data))
         if plan is None:
-            return {**update, "candidates": None, "fallback_reason": why}, f"Claude not used, optimiser only: {why}", extra
+            return {**update, "candidates": None, "fallback_reason": why}, f"no language model used, optimiser only: {why}", extra
         good, refused = [], []
         for i, c in enumerate(plan.candidates[:10]):
             actions, reason = cat.check([a.model_dump() for a in c.actions], s["catalogue"], durations)
@@ -316,8 +316,8 @@ class CycleGraph:
             return {"recommendation": {"rationale": plain}}, "standard text", {}
         data = {"time_utc": s["at"], "building_state": s["observation"], "findings": s["findings"],
                 "decision": {k: d[k] for k in ("actions", "expected_saving_pct", "expected_comfort")}, "window_hours": cat.WINDOW_MIN // 60}
-        text, update, extra, why = self._ask(s, lambda: self.claude.explain(data))
-        return ({**update, "recommendation": {"rationale": text or plain}}, "explained by Claude" if text else f"standard text: {why}", extra)
+        text, update, extra, why = self._ask(s, lambda: self.llm.explain(data))
+        return ({**update, "recommendation": {"rationale": text or plain}}, f"explained by {extra['llm']['model']}" if text else f"standard text: {why}", extra)
 
     def guard(self, s: CycleState) -> Result:
         """The deterministic last check before anything is recommended. The backend checks again before it acts."""

@@ -86,7 +86,7 @@ the 24-hour run.
 | Decision accuracy | share of decisions whose J is within α x 2% of the best of an exhaustive search; an infeasible action is wrong |
 | Response time | wall-clock time from the start of a cycle to its decision |
 
-The agentic row is filled only by runs with real Claude calls. Runs without a key are not reported as agentic.
+The agentic row is filled only by runs with real calls to a language model. Runs without a key are not reported as agentic.
 
 **DQN and PPO.** One decision is one episode; the reward is -J, and -1 for an infeasible action. SolAce, 9 actions
 (three levels per zone). Trained on decision times of July 2019 to June 2020, compared on the four weeks above with
@@ -98,7 +98,7 @@ exhaustive search, always 0.5, never acting and the rule. Five seeds, mean and r
 - The exhaustive reference uses the same steps as the optimiser: 0.1 for two zones, 0.5 for seven.
 - `AGENTIC` looks for an action (triage) when the HVAC runs and at least one holds: an open anomaly, load above the upper
   bound of S1's forecast, a zone S2 expects to be empty within the hour, or, where S2 has no prediction, a zone that is not
-  known to be occupied. Otherwise the cycle ends without an action and without a call to Claude.
+  known to be occupied. Otherwise the cycle ends without an action and without a call to the language model.
 - If no candidate keeps comfort, no policy but the rule acts.
 - In DFAB the rule fires when the synthetic count of the building is below 5.
 - The realised saving of an action is the energy it saves over the whole day, as a share of its 4-hour window's energy.
@@ -107,7 +107,7 @@ exhaustive search, always 0.5, never acting and the rule. Five seeds, mean and r
 - S3's stored anomalies for these buildings begin in 2022, so in the four weeks the Anomaly Agent finds none. The agentic
   row therefore does not show what anomalies add.
 - An experiment fails, and reports nothing, if a module is unavailable or if more than 5% of the agentic decisions fell back
-  to the optimiser because Claude could not be used.
+  to the optimiser because the language model could not be used.
 
 **Changed after the first run**
 
@@ -116,6 +116,13 @@ exhaustive search, always 0.5, never acting and the rule. Five seeds, mean and r
   The runner checked only the start of each day. It now checks every decision time before any policy runs, and leaves the
   whole day out for all policies (`days_skipped`). Both runs were repeated. The other six runs had no such time, so their
   results stand. No result of that week had been seen.
+
+**Changed before any agentic run**
+
+- The agent can use Gemini as well as Claude (2026-12-30), because a free key is available for Gemini. Prompts, answer schema and
+  checks are the same. An agentic result is a result of the model that gave it, so `llm_model` is stored with it and is named
+  wherever the result is shown; results of two models are never added up.
+- At a per-minute limit the Gemini calls wait and repeat, and this waiting is part of the measured response time.
 
 ## 4. Results
 
@@ -157,8 +164,8 @@ What this shows, and what it does not:
 - The saving expected at a decision (4 hours) and the action's own effect over the day differ strongly in the February week
   (mean error 69 to 74 percentage points in SolAce, 9 to 14 in DFAB).
 - Response times were measured with four days running at once on one laptop and one twin, so they are upper values.
-- **`AGENTIC` has no result yet**: it needs real, billed Claude calls and no API key was set. Nothing here says that the agent is
-  better or worse than the optimiser. Its code is tested with a stand-in for Claude only.
+- **`AGENTIC` has no result yet**: it needs real calls to a language model and no API key was set. Nothing here says that the agent is
+  better or worse than the optimiser. Its code is tested with stand-ins for Claude and Gemini only.
 
 ### 4.2 DQN and PPO (2026-12-30, simulated)
 
@@ -183,5 +190,6 @@ would then no longer be a fair test.
 
 ### 4.3 Open
 
-- The agentic row. All four weeks for both buildings are about 1,130 decisions with real Claude calls; one day of one building is 21.
+- The agentic row. All four weeks for both buildings are about 1,130 decisions, each with
+  at most one call to the language model; one day of one building is 21.
 - `GET /internal/telemetry/series` is in the contract but not built; the agent takes the measured state from the digital twin.

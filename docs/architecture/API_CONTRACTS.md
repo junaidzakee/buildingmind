@@ -556,7 +556,7 @@ Minimise J = αE + βC + γD with E, C, D normalised to 0–1.
 
 ## 9. S5 Agentic AI — `agentic-ai:8200`
 
-Consumers: **BE** only. Calls: S1, S2, S3, S4, OPT, BE `/internal/agent/*`, Claude API.
+Consumers: **BE** only. Calls: S1, S2, S3, S4, OPT, BE `/internal/agent/*`, the language model (Claude or Gemini API).
 
 ### `POST /v1/cycles`
 
@@ -651,7 +651,7 @@ Job result: per policy and weight set — energy (kWh), savings (%), comfort vio
 | OPT | S4 batch | Fails the run with `DEPENDENCY_UNAVAILABLE` (no silent optimisation without the twin) |
 | S5 | S1 / S2 / S3 | Skips that agent's finding, records it in the trace, continues |
 | S5 | S4 or OPT | Cycle ends `NO_ACTION` with reason — never acts without simulation |
-| S5 | Claude API | `FELL_BACK` to optimisation-only policy |
+| S5 | Claude or Gemini API | `FELL_BACK` to optimisation-only policy |
 | BE | Any ML service | UI shows `degraded` for that panel; other panels keep working |
 
 ---

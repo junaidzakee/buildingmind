@@ -817,7 +817,7 @@ paths:
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
         '404': { $ref: 'common.v1.yaml#/components/responses/NotFound' }
         '409':
-          description: AGENTIC was asked for but the agent has no Claude API key (MODEL_NOT_READY)
+          description: AGENTIC was asked for but the agent has no usable language model, e.g. no API key (MODEL_NOT_READY)
           content:
             application/problem+json:
               schema: { $ref: 'common.v1.yaml#/components/schemas/Problem' }

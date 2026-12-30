@@ -16,7 +16,7 @@ from bm_common.problems import ApiError
 
 
 def handle_experiment(ctx: JobContext) -> dict:
-    """Not retried by itself: a run can hold thousands of billed Claude calls."""
+    """Not retried by itself: a run can hold thousands of calls to a language model, billed or limited."""
     try:
         return Experiment(ctx.payload).run(ctx.progress)
     except ApiError as exc:

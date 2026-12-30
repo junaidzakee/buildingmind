@@ -228,7 +228,7 @@ Read-only review using training and validation data only. No model, result, migr
 2. ~~Flyway migrations; backend modules `building`, `dataset`, `telemetry`, `job`, `security`.~~ Done.
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
 4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) merged in PR #9; stage 2 paused for model remediation `m2.2` (R0 documentation and R1 evaluation framework done; R2 not adopted; R3 closure gate: DFAB B passed CV and validation confirmation, code-reviewed and merged in PR #13, separate 13.12 review not yet held, adoption undecided; stage 2a, the execution-safety foundation only, authorized 2026-12-14, merged in PRs #16–#22 and audited 2026-12-20; the production manifest is empty, so it approves no real model; stage 2b-α (synthetic-only engine engineering, 2b.1–2b.4) authorized 2026-12-20: 2b.1 timeline simulator merged in PR #25, 2b.2 request parsing and validity checks merged in PR #27; 2026-12-21: 2b.3, 2b.4 and an in-memory 2b.5 orchestrator authorized (research doc 13.15); 2b.3 merged in PR #29 and 2b.4 in PR #30 (both 2026-12-21), and 2b.5 in PR #31 (2026-12-22): synthetic-only engineering, no real-building run and no validation of intervention effects; 2b.6 not authorized; status record research doc 13.19)** (see below); **finished on 2026-12-30 on the branch `feat/s4-complete-twin`, not yet merged: section below**), then optimisation.
-5. ~~S5 optimiser, LangGraph agent, three policies, experiment runner.~~ Built (below); the agentic row of the comparison needs a Claude API key.
+5. ~~S5 optimiser, LangGraph agent, three policies, experiment runner.~~ Built (below); the agentic row of the comparison needs a Gemini or Claude API key.
 6. Frontend features; BOPTEST profile.
 
 ### S5 built (2026-12-30, branch `feat/s5-agentic-ai`, not merged)
@@ -236,11 +236,11 @@ Read-only review using training and validation data only. No model, result, migr
 Rules, results and limits in [`docs/research/S5_AGENTIC_AI.md`](docs/research/S5_AGENTIC_AI.md). All savings are simulated.
 
 - **Optimiser** (`ml-services/optimization`): genetic, particle swarm, linear and mixed-integer, exhaustive search over the digital twin. DQN and PPO were investigated and are not used: neither beat search or, on mean reward, doing nothing.
-- **Agent** (`agentic-ai`): Energy, Occupancy, Anomaly, Digital Twin and Decision agents on LangGraph; Claude only plans and explains, all numbers come from the other modules; migration V15.
+- **Agent** (`agentic-ai`): Energy, Occupancy, Anomaly, Digital Twin and Decision agents on LangGraph; the language model (Claude or Gemini, chosen by the key in `.env`) only plans and explains, all numbers come from the other modules; migration V15.
 - **Backend**: recommendations, approval, safety policy with kill switch, simulated actions, evaluation, experiments (contract 1.5.0).
-- **Comparison**, 27 days per building: the rule saves 26.7% (SolAce) and 24.1% (DFAB), the optimiser 30.9% and 29.7%. These sizes are optimistic because the twin understates how rooms react. **The agentic policy has not been run**; its code is tested with a stand-in for Claude only.
+- **Comparison**, 27 days per building: the rule saves 26.7% (SolAce) and 24.1% (DFAB), the optimiser 30.9% and 29.7%. These sizes are optimistic because the twin understates how rooms react. **The agentic policy has not been run**; its code is tested with stand-ins for Claude and Gemini only.
 - Running on the local stack; earlier images kept as `buildingmind-backend:before-module-5` and `buildingmind-digital-twin:before-module-5`.
-- Tests: agent 75, optimiser 50, backend 105, digital-twin 2,637 (3 skipped), forecasting 104, occupancy-comfort 399, anomaly-detection 70, data-ingestion 24, common 6, contracts 0 failures; `check-agentic-ai.py` and `check-digital-twin.py` pass.
+- Tests: agent 103, optimiser 50, backend 105, digital-twin 2,637 (3 skipped), forecasting 104, occupancy-comfort 399, anomaly-detection 70, data-ingestion 24, common 6, contracts 0 failures; `check-agentic-ai.py` and `check-digital-twin.py` pass.
 
 ### S4 finished (2026-12-30, merged in PR #54)
 
@@ -446,7 +446,7 @@ M1/M2/M2.1 models, S1–S3, `bm_common`, the registry or migrations V1–V9. Res
 
 - Carbon: Electricity Maps free CSVs were discontinued (Mar 2026); using the UNIGE typical-year hourly Swiss CO2 file in `data/raw/carbon/` instead. Optional: apply for Electricity Maps academic access for dated hourly series.
 - Confirm licences for NEST raw data and ROBOD.
-- Claude API key for the agentic-ai service: the owner adds `ANTHROPIC_API_KEY` to `.env`. Until then the policy `AGENTIC` is refused and has no result.
+- API key for the agentic-ai service: the owner adds `GEMINI_API_KEY` (free tier) or `ANTHROPIC_API_KEY` (billed) to `.env`. Until then a comparison with `AGENTIC` is refused.
 - `GET /internal/telemetry/series` (backend-internal contract) is not built; nothing uses it.
 - Git: GitHub repository `junaidzakee/buildingmind` (remote `origin`); S1, S2 and S3 merged into `main` through PRs #1–#3 (status record PR #4); S4 milestone 1 merged through PR #5 (status record PR #6, folded into PR #7); S4 milestone 2 merged through PR #7; milestone 2.1 merged through PR #8; M3 stage 1 through PR #9; remediation R0–R3 through PRs #10–#13; M3 stage 2a authorization and decisions through PRs #14–#15, its code through PRs #16–#22 and its final audit record through PR #23; stage 2b-α authorization through PR #24; 2b.1 through PR #25 (closure record PR #26), 2b.2 through PR #27 (closure record PR #28), 2b.3 through PR #29, 2b.4 through PR #30 and 2b.5 through PR #31. A CI workflow runs on every push to `main` and every pull request.
 - Timing-sensitive S4 tests: `test_execution_guard_db.py` counts database sessions straight after a connection closes and sometimes sees one that is still ending (`assert 1 == 0`), mostly on a busy machine. Also on the code before S2 phase 1 (11 of 14 runs under load). The test should wait for the count.

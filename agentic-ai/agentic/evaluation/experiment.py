@@ -16,7 +16,7 @@ from typing import Any
 
 import pandas as pd
 
-from agentic.tools.llm import Claude
+from agentic.tools.llm import Llm
 from agentic.tools.services import Tools
 from agentic.workflows import catalogue as cat
 from agentic.workflows.cycle import DAY_MIN, CycleGraph
@@ -44,6 +44,7 @@ class Decision:
     fell_back: bool
     tokens_in: int
     tokens_out: int
+    model: str | None = None
     correct: bool = False
     window_kwh: float = 0.0
 
@@ -64,9 +65,9 @@ def reduce_step(zones: int) -> float:
 
 
 class Experiment:
-    def __init__(self, request: dict[str, Any], tools: Tools | None = None, claude: Claude | None = None):
+    def __init__(self, request: dict[str, Any], tools: Tools | None = None, llm: Llm | None = None):
         self.r, self.tools = request, tools or Tools()
-        self.graph = CycleGraph(self.tools, claude).graph
+        self.graph = CycleGraph(self.tools, llm).graph
         self.interval = request.get("cycle_interval_min") or 60
         self.threshold = request.get("unnecessary_action_threshold_pct", 2.0)
         self.seed = request.get("random_seed") or 42
@@ -99,7 +100,8 @@ class Experiment:
         acts = s["status"] == "COMPLETED"
         usage = [x["llm"] for x in s["steps"] if x.get("llm")]
         return Decision(offset, s["decision"]["actions"] if acts else [], s["decision"]["expected_saving_pct"] if acts else None, seconds,
-                        bool(s.get("fallback_reason")), sum(u["input_tokens"] for u in usage), sum(u["output_tokens"] for u in usage))
+                        bool(s.get("fallback_reason")), sum(u["input_tokens"] for u in usage), sum(u["output_tokens"] for u in usage),
+                        usage[0]["model"] if usage else None)
 
     def judge(self, at: str, weights: dict[str, float], setup: dict[str, Any], decisions: dict[str, Decision]) -> None:
         """Marks which decisions are within alpha x threshold of the best of all combinations."""
@@ -186,7 +188,7 @@ class Experiment:
         errors = [abs(d.expected_pct - p) for x in days for d, p in zip([d for d in x.decisions if d.actions], x.own_pct) if d.expected_pct is not None]
         energy, fallbacks = sum(x.kpis["energy_kwh"] for x in days), sum(d.fell_back for d in decisions)
         if policy == "AGENTIC" and fallbacks > MAX_FALLBACK_SHARE * len(decisions):
-            raise ApiError("DEPENDENCY_UNAVAILABLE", f"Claude could not be used in {fallbacks} of {len(decisions)} decisions; that is not an agentic result")
+            raise ApiError("DEPENDENCY_UNAVAILABLE", f"The language model could not be used in {fallbacks} of {len(decisions)} decisions; that is not an agentic result")
         return {"policy": policy, "weights": weights, "energy_kwh": round(energy, 3), "energy_savings_pct": round(100 * (1 - energy / base_kwh), 2),
                 "comfort_violation_zone_h": round(sum(x.kpis["comfort_violation_zone_h"] for x in days), 2),
                 "added_comfort_violation_zone_h": round(sum(x.kpis["added"] for x in days), 2),
@@ -195,4 +197,4 @@ class Experiment:
                 "mean_response_time_s": round(sum(d.seconds for d in decisions) / len(decisions), 3), "cycles": len(decisions),
                 "actions": len(own), "no_action_cycles": len(decisions) - len(own), "fallbacks": fallbacks,
                 "mean_prediction_error_pct": round(sum(errors) / len(errors), 2) if errors else None,
-                "llm_input_tokens": sum(d.tokens_in for d in decisions), "llm_output_tokens": sum(d.tokens_out for d in decisions)}
+                "llm_model": ", ".join(sorted({d.model for d in decisions if d.model})) or None, "llm_input_tokens": sum(d.tokens_in for d in decisions), "llm_output_tokens": sum(d.tokens_out for d in decisions)}

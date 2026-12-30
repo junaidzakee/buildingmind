@@ -14,7 +14,7 @@ Guidance for Claude Code in this repository.
 - **Module boundaries.** A module never imports another module's code or reads another module's tables. Allowed calls are listed in ARCHITECTURE §1. `ml-services/common` holds infrastructure only, never module logic.
 - **Canonical data only.** Services read canonical point types and capabilities, never dataset column names. New dataset → new mapping in `contracts/dataset-mappings/`.
 - **Agent safety.** The agent never writes setpoints; only the backend action service does, after the safety policy. LLM output is schema-validated; all numbers come from S1–S4 and the optimiser.
-- **Claude API.** Use the official `anthropic` Python SDK inside LangGraph nodes, model from `BM_LLM_MODEL` (default `claude-opus-5-5`). No third-party LLM wrappers.
+- **Language model.** Claude (official `anthropic` Python SDK) or Gemini (Google's REST API through `httpx`), called only from `agentic.tools.llm` inside LangGraph nodes. `BM_LLM_PROVIDER` picks one (default: the one whose key is set, Claude if both), `BM_LLM_MODEL` the model (defaults `claude-opus-5-5`, `gemini-3.8-flash`). Both must keep working. No third-party LLM wrappers. Name the model with every agentic result.
 - **Data.** Never modify files in `data/external/` or `data/raw/`. Respect the shared split (train Jul 2019–Jun 2021, validation Jul 2021–Jun 2022, test Jul 2022–Jun 2023 for NEST). Synthetic occupancy (`quality=2`) is never a prediction target.
 - **Laptop compute.** CPU-friendly defaults; keep deep models small.
 - **Diagrams.** Edit `docs/diagrams/*.mmd`; the blocks in ARCHITECTURE.md are copies and must be regenerated from them.

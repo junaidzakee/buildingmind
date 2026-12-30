@@ -70,7 +70,7 @@ flowchart TB
     RAW[("Dataset files - read-only")]
   end
 
-  LLM["Claude API"]
+  LLM["Claude or Gemini API"]
   BOP["BOPTEST emulator - optional"]
 
   UI --> PX
@@ -109,7 +109,7 @@ Source: [`01-system-architecture.mmd`](../diagrams/01-system-architecture.mmd)
 | Edge | Reverse proxy (nginx), Keycloak | TLS, routing, single sign-on, token issuance |
 | Application | Spring Boot (Java 21) | API, security, workflow, persistence of operational state, orchestration of ML and agent calls, action application, audit |
 | Intelligence | Python FastAPI services | Data ingestion, S1–S4 models, optimisation (SciPy, HiGHS) |
-| Agentic | Python FastAPI + LangGraph | S5 decision graph, specialist agents, tool adapters, Claude API calls |
+| Agentic | Python FastAPI + LangGraph | S5 decision graph, specialist agents, tool adapters, language-model calls (Claude or Gemini) |
 | Data | PostgreSQL, artefact volume, dataset files | Canonical time series, model registry, results, decisions, audit |
 | Simulation (optional) | BOPTEST container | Closed-loop ground truth for twin validation and the S5 comparison |
 
@@ -357,7 +357,7 @@ flowchart TD
 
 Source: [`03-agentic-workflow.mmd`](../diagrams/03-agentic-workflow.mmd)
 
-**Stack:** Python 3.12, FastAPI, LangGraph (state graph, checkpoints in PostgreSQL via its Postgres checkpointer), the official **Anthropic Python SDK** for Claude calls (model `claude-opus-5-5`, configurable), Pydantic for state and tool schemas.
+**Stack:** Python 3.12, FastAPI, LangGraph (state graph, checkpoints in PostgreSQL via its Postgres checkpointer), a language model, either Claude (official **Anthropic Python SDK**, `claude-opus-5-5`) or Gemini (Google's REST API, `gemini-3.8-flash`), both configurable, Pydantic for state and tool schemas.
 
 **Graph state** (one Pydantic model, persisted at every step): `cycle_id`, `building_id`, `trigger`, `policy`, `autonomy_mode`, `weights`, `observation` (building state), `findings` (per agent), `candidates`, `simulations`, `feasible`, `optimisation`, `decision`, `recommendation`, `evaluation`, `trace[]`, `errors[]`, `llm_usage`.
 
@@ -377,23 +377,24 @@ Source: [`03-agentic-workflow.mmd`](../diagrams/03-agentic-workflow.mmd)
 
 **Human in the loop.** In `RECOMMEND` mode the graph pauses at `act` with a LangGraph interrupt; the backend stores the recommendation and resumes the same thread when an OPERATOR approves or rejects it. `AUTO_WITHIN_LIMITS` skips the pause but still passes the guard.
 
-**Claude API usage**
+**Language model usage** (Claude or Gemini; same prompts, schemas and checks)
 
 | Setting | Value |
 | --- | --- |
-| SDK | `anthropic` (official Python SDK) called from LangGraph nodes; no third-party LLM wrappers |
-| Model | `claude-opus-5-5`, set by `BM_LLM_MODEL` |
-| Thinking / effort | Adaptive thinking; effort `medium` for `plan`, `low` for `explain` |
+| Provider | `BM_LLM_PROVIDER`: `claude` or `gemini`; empty takes the one whose key is set, Claude if both are |
+| Access | Claude: `anthropic` (official Python SDK). Gemini: Interactions API over `httpx`, `store: false`. Called from LangGraph nodes; no third-party LLM wrappers |
+| Model | `claude-opus-5-5` or `gemini-3.8-flash`; other ones with `BM_LLM_MODEL` |
+| Thinking / effort | Claude: adaptive thinking; effort (Gemini: thinking level) `medium` for `plan`, `low` for `explain` |
 | Output | Structured outputs with strict schemas; validated again with Pydantic before use |
-| Refusals | `stop_reason` checked; server-side fallback enabled; on failure the cycle falls back to `OptimisationPolicy` and records why |
-| Caching | Prompt caching on the stable system prompt and action catalogue |
+| Refusals and limits | Claude: `stop_reason` checked, server-side fallback enabled. Gemini: `status` checked; waits and repeats at a per-minute limit or overload, not at the daily limit. On failure the cycle falls back to `OptimisationPolicy` and records why |
+| Caching | Claude: prompt caching on the stable system prompt and action catalogue |
 | Cost guard | Max LLM calls and tokens per cycle; usage stored in `agent.decision_step` |
-| Key handling | `ANTHROPIC_API_KEY` only in the agentic-ai container, from a secret |
+| Key handling | `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` only in the agentic-ai containers, from a secret |
 | Prompt injection | Tool outputs are passed as data blocks, never as instructions; the LLM cannot call write endpoints — only `act` (deterministic) can, after the guard |
 
 **Evaluation and memory.** After an action's duration, `evaluate` asks S4 (or BOPTEST) for the realised outcome, computes realised vs predicted saving and comfort, and marks unnecessary actions. Outcome statistics per action type and zone are stored and fed back to `plan` as context in later cycles.
 
-**As built** (rules, limits and results: [`S5_AGENTIC_AI.md`](../research/S5_AGENTIC_AI.md)). `agentic-ai/agentic`: `agents/specialists.py` (findings), `workflows/cycle.py` (the graph), `workflows/runner.py` (starts, pauses, resumes; a poller picks up cycles whose process died), `tools/` (services, Claude), `evaluation/experiment.py`. The three policies are three paths through one graph. The backend's `agent` module holds the policy, recommendations, approvals and the action service. It decides from the *stored* recommendation and asks S4 for the scenario behind it, so an agent cannot get other values applied than the ones that were simulated. Only the actuator `SIMULATION` exists. BOPTEST is not connected. Without `ANTHROPIC_API_KEY` an `AGENTIC` cycle is refused (`MODEL_NOT_READY`); the other two policies run without it.
+**As built** (rules, limits and results: [`S5_AGENTIC_AI.md`](../research/S5_AGENTIC_AI.md)). `agentic-ai/agentic`: `agents/specialists.py` (findings), `workflows/cycle.py` (the graph), `workflows/runner.py` (starts, pauses, resumes; a poller picks up cycles whose process died), `tools/` (services, language model), `evaluation/experiment.py`. The three policies are three paths through one graph. The backend's `agent` module holds the policy, recommendations, approvals and the action service. It decides from the *stored* recommendation and asks S4 for the scenario behind it, so an agent cannot get other values applied than the ones that were simulated. Only the actuator `SIMULATION` exists. BOPTEST is not connected. Without a usable language model a comparison that includes `AGENTIC` is refused (`MODEL_NOT_READY`), and a single `AGENTIC` cycle is decided by the optimiser and marked with a `fallback_reason`; the other two policies need no language model.
 
 ---
 
@@ -885,7 +886,7 @@ Source: [`02-data-flow.mmd`](../diagrams/02-data-flow.mmd)
 | Roles | `VIEWER` (read dashboards) · `RESEARCHER` (+ datasets, training, scenarios, experiments) · `OPERATOR` (+ approve/reject recommendations, autonomy mode per zone) · `ADMIN` (+ users, safety policy, kill switch). |
 | Service-to-service | OAuth2 client credentials: each service has a Keycloak client and requests tokens with only the scopes it needs (`forecast:read`, `comfort:evaluate`, `twin:simulate`, `optimize:run`, `ml:train`, `agent:recommend`). Python services verify JWTs with `bm_common.auth`. As built: `infrastructure/scripts/create-service-clients.sh` creates one optional client scope per contract scope and the confidential clients (client credentials only, secrets in `.env`): `bm-backend` (`forecast:read`, `occupancy:read`, `comfort:evaluate`, `anomaly:read`, `anomaly:write`, `twin:read`, `twin:simulate`, `agent:run`), `bm-anomaly-detection` (`forecast:read`), `bm-agentic-ai` (`forecast:read`, `occupancy:read`, `comfort:evaluate`, `anomaly:read`, `twin:read`, `twin:simulate`, `optimize:run`, `agent:recommend`), `bm-optimization` (`comfort:evaluate`, `twin:read`, `twin:simulate`) and `bm-digital-twin` (`comfort:evaluate`). The backend gets tokens through Spring Security's OAuth2 client (`security.ServiceTokens`), Python callers through `bm_common.service_token`; tokens are cached until shortly before expiry and dropped after a 401 or 403. Service tokens carry no application role and no `buildingmind-api` audience, so they cannot call the backend's public API. The backend's `/internal/**` routes have a security chain of their own that accepts only a token with the scope `agent:recommend`, which only `bm-agentic-ai` may ask for (`security.InternalApiSecurity`). |
 | Network | Only the proxy is published. Backend, agent and ML services sit on an internal Docker network; PostgreSQL on a separate data network. TLS terminates at the proxy; mTLS between services is an option for multi-host deployments. |
-| Secrets | `.env` for local development (git-ignored, `.env.example` committed); Docker secrets in deployment. The Claude API key exists only in the agentic-ai container. Database passwords per service role. |
+| Secrets | `.env` for local development (git-ignored, `.env.example` committed); Docker secrets in deployment. The Claude and Gemini API keys exist only in the agentic-ai containers. Database passwords per service role. |
 | Data access | Per-service PostgreSQL roles with least privilege; `audit` table INSERT-only; occupancy stored as anonymous counts. |
 | Input handling | Bean Validation and Pydantic on every request; upload limits (size, CSV/Parquet only); parsing in the ingestion worker, never in the backend; no unpickling of user-supplied files — model artefacts load only from the registry after a SHA-256 check. |
 | Agent safety | Action catalogue whitelist; per-zone bounds (Tmin–Tmax); rate limit on actions per zone and hour; max concurrent actions; autonomy mode per zone; global kill switch; approvals by OPERATOR; every decision, approval and action in the audit log. The LLM has no write tools. |
@@ -935,7 +936,7 @@ flowchart TB
     V4[("volume: keycloak-data")]
   end
 
-  ANTH["Claude API - outbound HTTPS"]
+  ANTH["Claude or Gemini API - outbound HTTPS"]
 
   USER --> PROXY
   PROXY -- "/" --> FE

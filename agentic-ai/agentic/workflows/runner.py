@@ -21,7 +21,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from agentic.tools.llm import Claude
+from agentic.tools.llm import Llm
 from agentic.tools.services import Tools
 from agentic.workflows.cycle import CycleGraph
 from agentic.workflows.state import now_iso
@@ -43,12 +43,12 @@ def _pool() -> ConnectionPool:
 
 
 class Runner:
-    def __init__(self, tools: Tools | None = None, claude: Claude | None = None):
+    def __init__(self, tools: Tools | None = None, llm: Llm | None = None):
         self.tools = tools or Tools()
         self._pool = _pool()
         saver = PostgresSaver(self._pool)
         saver.setup()
-        self.graph = CycleGraph(self.tools, claude, saver).graph
+        self.graph = CycleGraph(self.tools, llm, saver).graph
         self._threads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cycle")
         self._stop = threading.Event()
 

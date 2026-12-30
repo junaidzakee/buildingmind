@@ -358,9 +358,11 @@ services:
       BM_TOKEN_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/token
       BM_CLIENT_ID: bm-agentic-ai
       BM_CLIENT_SECRET: ${BM_AGENTIC_CLIENT_SECRET:-}
-      # Claude: the only containers that hold the key. Without it AGENTIC cycles are refused; the two baselines still run.
+      # Language model (see .env.example): the only containers that hold the keys. Either key is enough.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      BM_LLM_MODEL: ${BM_LLM_MODEL:-claude-opus-5-5}
+      BM_LLM_PROVIDER: ${BM_LLM_PROVIDER:-}
+      BM_LLM_MODEL: ${BM_LLM_MODEL:-}
     depends_on:
       postgres:
         condition: service_healthy

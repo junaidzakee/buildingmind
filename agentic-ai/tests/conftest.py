@@ -1,5 +1,5 @@
 """Real PostgreSQL with all migrations, connected as the least-privilege bm_agent login, and stand-ins for the other
-modules and for Claude. All values are made up for these tests; no test calls the Claude API."""
+modules and for the language model. All values are made up for these tests; no test calls a real one."""
 
 from __future__ import annotations
 
@@ -39,7 +39,8 @@ def pg():
 
 @pytest.fixture(autouse=True)
 def no_key(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "BM_LLM_PROVIDER", "BM_LLM_MODEL"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture()
@@ -181,15 +182,15 @@ class FakeTools:
         self.outcomes.append(outcome)
 
 
-class FakeClaude:
-    """Stands in for agentic.tools.llm.Claude with a fixed answer."""
+class FakeLlm:
+    """Stands in for agentic.tools.llm.Llm with a fixed answer."""
 
     def __init__(self, *candidates, fail: str | None = None):
         self.candidates = candidates or ([("z-a", "HVAC_REDUCE", 0.6, 60)],)
         self.fail, self.seen = fail, []
 
-    def available(self):
-        return self.fail is None
+    def problem(self):
+        return self.fail
 
     usage = {"model": "stand-in", "input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 0, "stop_reason": "end_turn"}
 

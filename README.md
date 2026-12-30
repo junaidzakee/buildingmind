@@ -23,7 +23,7 @@ An agentic AI system for autonomous energy optimisation in smart buildings. Five
 
 ## Stack
 
-React + TypeScript · Java 21 + Spring Boot 4.1 · Python 3.12 + FastAPI · scikit-learn, XGBoost, PyTorch · LangGraph + Claude API · SciPy, HiGHS · PostgreSQL 16 · Keycloak · Docker Compose
+React + TypeScript · Java 21 + Spring Boot 4.1 · Python 3.12 + FastAPI · scikit-learn, XGBoost, PyTorch · LangGraph + Claude or Gemini API · SciPy, HiGHS · PostgreSQL 16 · Keycloak · Docker Compose
 
 ## Continuous integration
 
@@ -73,7 +73,14 @@ With the `ml` services running, one decision can be shown from start to end: the
 python3 tests/e2e/check-agentic-ai.py
 ```
 
-This uses the optimiser without Claude. For the agentic policy, put an Anthropic API key in `.env` as `ANTHROPIC_API_KEY` (calls are billed), restart the two containers, and add the policy:
+This uses the optimiser without a language model. The agentic policy needs one key in `.env`; set it in the file, not on the command line:
+
+| Provider | Setting in `.env` | Default model | Cost |
+| --- | --- | --- | --- |
+| Gemini | `GEMINI_API_KEY` ([Google AI Studio](https://aistudio.google.com)) | `gemini-3.8-flash` | Free tier with daily limits; Google may use what is sent |
+| Claude | `ANTHROPIC_API_KEY` ([Claude Console](https://platform.claude.com)) | `claude-opus-5-5` | Billed |
+
+If both keys are set, Claude is used; `BM_LLM_PROVIDER=gemini` or `claude` decides otherwise. `BM_LLM_MODEL` picks another model of that provider. After a change, restart the two containers and run a decision with the agentic policy:
 
 ```bash
 docker compose --profile ml up -d agentic-ai agentic-ai-worker
