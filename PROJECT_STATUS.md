@@ -243,7 +243,7 @@ Everything the project document lists for the digital twin; decisions, numbers a
 
 **Stronger results (amendment 9, research doc 13.21).** Three candidate models, scored once on the test year; DFAB and SolAce are active on the local stack only. DFAB passed: daily energy error 8.7 kWh against 9.8 for yesterday's energy. SolAce passed: power error 0.40 kW against 0.46 for weather only. UMAR failed: power 1.06 kW against 0.97. The fast effect of actions on room temperature is still understated; two remedies failed.
 
-**Better room temperatures (amendment 10, research doc 13.22).** Carrying the last day's model error forward lowers the 24-h temperature error on the validation year: DFAB 0.66 to 0.61 K, SolAce 1.22 to 1.16 K; UMAR failed the rule. Energy and savings are unchanged. Candidates only: not test-scored, not active. Next, owner decision: score them once on the test year.
+**Better room temperatures (amendment 10, research doc 13.22).** Carrying the last day's model error forward lowers the 24-h temperature error on the validation year: DFAB 0.66 to 0.61 K, SolAce 1.22 to 1.16 K; UMAR failed the rule. Energy and savings are unchanged. Scored once on the test year, both passed: DFAB 0.72 to 0.68 K, SolAce 1.12 to 1.07 K. Not active. Next, owner decision: approve and activate them.
 
 ### S4 milestone 3 (design approved 2026-12-10; built in stages)
 

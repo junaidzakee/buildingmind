@@ -2595,3 +2595,16 @@ are scored once and every horizon is reported. Going live is recommended for a b
 of the 6-h and 24-h closed-loop temperature RMSE with the carried error is lower than that of the same model without it,
 and the 1-h RMSE is not more than 1% higher. Nothing is refitted afterwards. The manifest entry and activation are separate
 owner decisions.
+
+**Test results (July 2022 to June 2023, scored once on 2026-12-30; closed-loop temperature RMSE in K, without and with the
+carried error).**
+
+| Building | 1 h | 6 h | 24 h | Mean of 6 and 24 h | Persistence, 24 h | Rule |
+| --- | --- | --- | --- | --- | --- | --- |
+| DFAB | 0.238 to 0.237 | 0.548 to 0.542 | 0.724 to 0.679 | -3.9% | 0.875 | passed |
+| SolAce | 0.416 to 0.403 | 0.964 to 0.959 | 1.125 to 1.068 | -2.9% | 1.217 | passed |
+
+The 24-h error is 6.2% (DFAB) and 5.0% (SolAce) lower, and lower in all nine rooms; at 6 h the gain is 1% or less. This is
+close to validation (-4.3% and -2.9%). Power and energy scores are those of the active models. The rule asked only for a
+lower error; no confidence interval was computed on the test year. Going live is recommended for both. They remain DRAFT
+pairings, not in the manifest.
