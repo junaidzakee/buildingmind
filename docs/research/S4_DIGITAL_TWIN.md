@@ -2418,3 +2418,21 @@ in a real building: there is still no intervention ground truth.
 
 **Items of 13.18 closed here:** 2b.6 (real-data runs, training period), S2 comfort, D14, D-ENV, persistence, HTTP and
 contracts, SET_SETPOINT for DFAB. Still open: R4 to R7, stored heat, D9.
+
+### 13.21 Amendment 9: improving the weak results (rules fixed 2026-12-30, before any fit)
+
+The owner asked for stronger results. Three weaknesses of 13.20 have a known cause, and each gets one remedy. Models are
+fitted and chosen on the training period only, by two folds (fit July 2019 to June 2020, score July 2020 to June 2021,
+and the reverse; 4 days left out at the border). The validation year then confirms once. **The test year is not read.**
+The validation year has been used before (model selection of milestones 1 and 2, R3, 13.20), so it is a check, not fresh
+evidence. A remedy that fails its rule is reported and not adopted.
+
+| | Remedy | Adopted if, on the training folds | and the validation year |
+| --- | --- | --- | --- |
+| E1 | HVAC power of SolAce and UMAR from `heating_power - cooling_power`, structure 'split' as DFAB | 15-min RMSE at least 5% below the weather-only regression on average, and below it in both folds | below weather-only |
+| E2 | Daily energy that also starts from yesterday's meter: non-negative weights on the twin's energy and yesterday's energy, plus a constant (a); the same plus the change in weather since yesterday (b) | 24-h energy RMSE at least 5% below the better of twin and yesterday on average, and below it in both folds; (b) only if 2% better than (a) | below yesterday's energy |
+| E3 | A share of the HVAC heat goes straight into the room air (one more parameter, `h` >= 0, in the 2R2C model) | 6-h and 24-h temperature RMSE of the building no more than 1% worse; plausible as before | the same, against the frozen model |
+
+E3 must also bring the predicted temperature change of setpoint actions closer to the truth on simulated buildings:
+developed on seeds 1 to 5, reported on seeds 101 to 105, which are run once at the end. The reference building itself
+is not changed.
