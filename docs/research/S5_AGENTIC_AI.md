@@ -348,6 +348,17 @@ Asking the occupancy model first cuts the times somebody finds the room dark by 
 better in every respect. No language model is involved in the choice; it only words the explanation of a live cycle. The savings use measured power and
 occupancy, but the lights were never really switched off. Energy only: no price is stored for ROBOD.
 
+**Money saved in the comparison of section 4.1** (four weeks per building; same simulated energy, so just as optimistic; COP 3 assumed, ElCom
+H4-standard 0.1927 CHF/kWh in 2020 and 0.1853 in 2021):
+
+| Building | `RULE_BASED` CHF | `OPTIMISATION` CHF | `AGENTIC` CHF |
+| --- | --- | --- | --- |
+| SolAce, 27 days | 12.21 | 14.26 | not run for all four weeks |
+| SolAce, week 2021-02-08 | 2.50 | 3.25 | 3.12 |
+| DFAB, 27 days | 18.50 | 21.73 | not run |
+
+Derived from the stored energy of each week: (energy without actions - energy) / 3 x price of the year.
+
 ### 4.4 Open
 
 - The agentic row for the other three weeks in SolAce and all four in DFAB: about 990 decisions, each with at most one
