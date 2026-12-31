@@ -58,7 +58,7 @@ from scipy import stats
 
 from bm_common import db
 from bm_common.settings import get_settings
-from forecasting import SERVICE, algorithms, deep, features
+from forecasting import HVAC_CONTEXTS, SERVICE, algorithms, deep, features
 from forecasting.data import LOOKBACK, building_info, load_frame, window
 from forecasting.training import _rows
 
@@ -133,7 +133,8 @@ def run(building_id: str, target: str, context_set: str, algorithm_names: list[s
         tr_start, _ = window(info.split, "train")
         va_start, va_end = window(info.split, "validation")
         # never the test year: data stop at the end of validation
-        frame = load_frame(conn, building_id, (tr_start - LOOKBACK).to_pydatetime(), va_end.to_pydatetime())
+        frame = load_frame(conn, building_id, (tr_start - LOOKBACK).to_pydatetime(), va_end.to_pydatetime(),
+                           hvac=context_set in HVAC_CONTEXTS)
     if frame.index.max() >= va_end:
         frame = frame[frame.index < va_end]
     cuts = origins(va_start, va_end, folds)

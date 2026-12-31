@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 from bm_common import db
 from bm_common.metrics import regression_report
 from bm_common.problems import ApiError
-from forecasting import CONTEXT_SETS, HORIZONS, TARGETS, algorithms, features, intervals, registry, validation
+from forecasting import CONTEXT_SETS, HORIZONS, HVAC_CONTEXTS, TARGETS, algorithms, features, intervals, registry, validation
 from forecasting.data import LOOKAHEAD, LOOKBACK, building_info, load_frame, target_quality, window
 
 log = logging.getLogger("bm.forecasting")
@@ -104,7 +104,8 @@ def train(payload: dict[str, Any], job_id: str | None = None, progress: Progress
         info = building_info(conn, spec["building_id"], spec["target"])
         tr_start, tr_end = window(info.split, "train")
         va_start, va_end = window(info.split, "validation")
-        frame = load_frame(conn, spec["building_id"], (tr_start - LOOKBACK).to_pydatetime(), va_end.to_pydatetime())
+        frame = load_frame(conn, spec["building_id"], (tr_start - LOOKBACK).to_pydatetime(), va_end.to_pydatetime(),
+                           hvac=spec["context_set"] in HVAC_CONTEXTS)
     report(0.1, f"loaded {len(frame)} rows x {frame.shape[1]} series")
 
     bundle: dict[str, Any] = {"spec": spec, "models": {}, "columns": {}, "residual_q": {}, "residual_std": {},
@@ -207,7 +208,8 @@ def evaluate(model_ids: list[str], split: str = "test", progress: Progress | Non
             info = building_info(conn, spec["building_id"], spec["target"])
             start, end = window(info.split, name)
             first = start - intervals.history_days(max(bundle["models"])) - LOOKBACK
-            frame = load_frame(conn, spec["building_id"], first.to_pydatetime(), end.to_pydatetime())
+            frame = load_frame(conn, spec["building_id"], first.to_pydatetime(), end.to_pydatetime(),
+                               hvac=spec["context_set"] in HVAC_CONTEXTS)
             quality = target_quality(conn, spec["building_id"], spec["target"], start.to_pydatetime(),
                                      (end + LOOKAHEAD).to_pydatetime())
         scores: dict[str, Any] = {}

@@ -27,14 +27,15 @@ log = logging.getLogger("bm.forecasting.experiments")
 
 
 def ablation(building_id: str, target: str, algorithms: list[str], horizons: list[int],
-             context_sets: list[str]) -> list[dict]:
+             context_sets: list[str], test: bool = True) -> list[dict]:
     results = []
     for algorithm in algorithms:
         for context in context_sets:
             payload = {"building_id": building_id, "algorithm": algorithm,
                        "config": {"target": target, "context_set": context, "horizons": horizons}}
             model = training.train(payload)
-            training.evaluate([model["model_id"]], "test")
+            if test:
+                training.evaluate([model["model_id"]], "test")
             with db.connect() as conn:
                 row = registry.summary(registry.get(conn, model["model_id"]))
             results.append(row)
@@ -71,6 +72,7 @@ def main() -> None:
     a.add_argument("--algorithms", nargs="+", default=["linear", "random_forest", "xgboost"])
     a.add_argument("--horizons", nargs="+", type=int, default=list(HORIZONS))
     a.add_argument("--contexts", nargs="+", default=list(ABLATION_CONTEXTS))
+    a.add_argument("--no-test", action="store_true", help="validation only; the test year is not read")
     e = sub.add_parser("ensemble")
     e.add_argument("--building", required=True)
     e.add_argument("--target", default="electric_power_total")
@@ -98,7 +100,7 @@ def main() -> None:
         backtest.run(args.building, args.target, args.context, args.algorithms, tuple(args.horizons), args.folds,
                      tuple(args.seeds))
         return
-    ablation(args.building, args.target, args.algorithms, args.horizons, args.contexts)
+    ablation(args.building, args.target, args.algorithms, args.horizons, args.contexts, test=not args.no_test)
 
 
 if __name__ == "__main__":

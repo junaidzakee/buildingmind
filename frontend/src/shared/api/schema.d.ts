@@ -791,10 +791,12 @@ export interface components {
          * @description Context ablation from the specification. ENERGY_WEATHER uses observed weather at the
          *     target time as a perfect weather forecast (an upper bound). ENERGY_WEATHER_KNOWN (since
          *     1.3.0) uses only weather observed up to the issue time, with no forecast: a lower bound.
-         *     A real weather forecast is expected to lie between the two.
+         *     A real weather forecast is expected to lie between the two. ENERGY_WEATHER_KNOWN_HVAC
+         *     (since 1.4.0) adds the HVAC status up to the issue time: heating, cooling or HVAC power,
+         *     valve openings, and whether the HVAC runs.
          * @enum {string}
          */
-        ContextSet: "ENERGY_ONLY" | "ENERGY_WEATHER" | "ENERGY_WEATHER_OCCUPANCY" | "ENERGY_WEATHER_KNOWN";
+        ContextSet: "ENERGY_ONLY" | "ENERGY_WEATHER" | "ENERGY_WEATHER_OCCUPANCY" | "ENERGY_WEATHER_KNOWN" | "ENERGY_WEATHER_KNOWN_HVAC";
         ForecastRequest: {
             building_id: components["schemas"]["BuildingId"];
             zone_id?: components["schemas"]["ZoneId"] | null;

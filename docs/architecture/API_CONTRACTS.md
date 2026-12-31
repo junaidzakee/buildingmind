@@ -129,7 +129,7 @@ Forecast a target at one or more horizons.
 }
 ```
 
-- `context_set`: `ENERGY_ONLY` · `ENERGY_WEATHER` · `ENERGY_WEATHER_OCCUPANCY` (the spec's ablation) · `ENERGY_WEATHER_KNOWN` (since 1.3.0: weather observed up to the issue time only, no weather forecast). `null` → the active model's own set.
+- `context_set`: `ENERGY_ONLY` · `ENERGY_WEATHER` · `ENERGY_WEATHER_OCCUPANCY` (the spec's ablation) · `ENERGY_WEATHER_KNOWN` (since 1.3.0: weather observed up to the issue time only, no weather forecast) · `ENERGY_WEATHER_KNOWN_HVAC` (since 1.4.0: the same plus HVAC status up to the issue time). `null` → the active model's own set.
 - `model_id`: `null` uses the active model; set it only for experiments.
 
 ```json

@@ -569,3 +569,28 @@ The project owner approved activating one model per building. Selection used the
 - On DFAB, random forest and the deep models are within 0.0006 kW on validation, in line with the backtest finding that deep models are not better there (§13).
 - **How it was done:** the backend route `POST /models/{module}/{model_id}/activate` is in the contract but not implemented, and no service client is allowed scope `ml:train`. Activation therefore ran S1's own `registry.activate` as the `bm_forecasting` login, through `run-ml.sh`: the same code and transaction as S1's activate endpoint.
 - **Checked:** the local stack was rebuilt from `main`; Flyway applied V11 and V12; `POST /api/v1/forecasts` returned 200 with context `ENERGY_WEATHER_KNOWN` for all three buildings; `tests/e2e/smoke-backend.sh` passed (12 of 12).
+
+## 15. HVAC status as an input (service 0.6.0, contract 1.4.0)
+
+The project document lists HVAC status among the forecasting inputs; until now no model used it. Lighting load, also listed,
+is still not an input: only ROBOD measures it, and ROBOD has no building meter to forecast.
+
+### Protocol (written 2026-12-31, before any model with this input was trained)
+
+- **Input set `ENERGY_WEATHER_KNOWN_HVAC`** = `ENERGY_WEATHER_KNOWN` (§11) plus the building's HVAC status up to the issue time:
+  heating, cooling or HVAC power, the mean valve opening of the zones and the share of valves open (each now, mean of the last
+  hour, mean of the last 24 hours), and whether the HVAC runs (any power above 0.1 kW or any valve more than 5% open).
+  Nothing after the issue time is used. A signal that is itself the forecast target is left out.
+- **Models:** all seven algorithms with default settings on SolAce, DFAB and UMAR, trained on the training split and scored on
+  validation, as every earlier model. The comparison is with the registered `ENERGY_WEATHER_KNOWN` model of the same algorithm.
+- **The test year is not read** for this section. Any test scoring needs the owner's approval first, and happens once.
+- **Candidate** per building: the unchanged rule, lowest validation MAE at 15 min within the new set.
+- **Recommended instead of the ACTIVE model only if all hold on validation:**
+  1. MAE at 15 min at least 2% lower than the ACTIVE model's;
+  2. the daily loss difference at 15 min is significant (Diebold-Mariano as in §13, p < 0.05);
+  3. no other horizon more than 1% worse;
+  4. if the candidate or the ACTIVE model is stochastic, 1 also holds for the mean over seeds 42, 43 and 44.
+- **Known weakness:** validation has been used for earlier choices, and the candidate is the best of seven, so its advantage is
+  optimistic. The comparison per algorithm is therefore reported for all seven, not only for the best.
+- **Expected consumption** (used by anomaly detection) must not use HVAC status: a model that knows the heating is on would call
+  wasteful heating normal. Without an explicit `context_set` it falls back to `ENERGY_WEATHER_KNOWN` if the ACTIVE model uses HVAC.

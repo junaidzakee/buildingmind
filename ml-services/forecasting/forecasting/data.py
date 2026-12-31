@@ -23,6 +23,8 @@ from forecasting import STEP_MIN
 log = logging.getLogger("bm.forecasting")
 
 HOURLY_TYPES = ("outdoor_humidity", "dew_point_temperature", "cloud_cover", "wind_speed")
+ZONE_VALVES = ("valve_position", "heating_valve_position", "cooling_valve_position")
+VALVE_OPEN = 0.05
 ZONE_OCCUPANCY = {"occupancy_presence": "max", "occupancy_count": "sum"}
 
 
@@ -62,7 +64,24 @@ def _holidays(conn: psycopg.Connection, building_id: str, timezone: str) -> set[
     return {r["day"] for r in conn.execute("SELECT day FROM ctx.holiday WHERE region = %s", (region,)).fetchall()}
 
 
-def load_frame(conn: psycopg.Connection, building_id: str, start: datetime, end: datetime) -> pd.DataFrame:
+def _valves(conn: psycopg.Connection, building_id: str, start: datetime, end: datetime) -> pd.DataFrame:
+    """Mean opening of the building's zone valves and the share of them that is open, per step."""
+    rows = conn.execute("""SELECT o.ts, avg(o.value)::float8 AS zone_valve_mean,
+                                  avg((o.value > %s)::int)::float8 AS zone_valve_open_share
+                             FROM ts.observation o JOIN core.point p ON p.id = o.point_id
+                            WHERE p.building_id = %s AND p.zone_id IS NOT NULL AND p.point_type = ANY(%s)
+                              AND o.ts >= %s AND o.ts < %s AND o.quality < 3 AND o.value IS NOT NULL
+                            GROUP BY o.ts""", (VALVE_OPEN, building_id, list(ZONE_VALVES), start, end)).fetchall()
+    if not rows:
+        return pd.DataFrame()
+    out = pd.DataFrame(rows).set_index("ts")
+    out.index = pd.to_datetime(out.index, utc=True)
+    return out
+
+
+def load_frame(conn: psycopg.Connection, building_id: str, start: datetime, end: datetime,
+               hvac: bool = False) -> pd.DataFrame:
+    """hvac: also the zone valves, which only the HVAC context sets read."""
     rows = conn.execute("""
         SELECT p.point_type, p.zone_id IS NULL AS building_level, o.ts,
                CASE WHEN o.quality >= 3 THEN NULL ELSE o.value END AS value
@@ -85,6 +104,8 @@ def load_frame(conn: psycopg.Connection, building_id: str, start: datetime, end:
         zone = raw[(~raw["building_level"]) & (raw["point_type"] == ptype)]
         if not zone.empty:
             parts.append(zone.groupby("ts")["value"].agg(how).rename(ptype).to_frame())
+    if hvac and not (valves := _valves(conn, building_id, start, end)).empty:
+        parts.append(valves)
     frame = pd.concat(parts, axis=1).reindex(grid)
     for col in HOURLY_TYPES:
         if col in frame:

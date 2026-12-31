@@ -17,9 +17,12 @@ import numpy as np
 import pandas as pd
 
 from bm_common.problems import ApiError
-from forecasting import STEP_MIN
+from forecasting import HVAC_CONTEXTS, STEP_MIN
 
 WEATHER = ("outdoor_temperature", "solar_irradiance", "outdoor_humidity")
+HVAC_POWER = ("heating_power", "cooling_power", "hvac_power")     # hvac_power is signed: cooling negative
+HVAC_VALVES = ("zone_valve_mean", "zone_valve_open_share")
+HVAC_ON_KW = 0.1
 STEPS_PER_DAY = 24 * 60 // STEP_MIN
 STEPS_PER_WEEK = 7 * STEPS_PER_DAY
 
@@ -41,6 +44,26 @@ def occupancy_source(frame: pd.DataFrame) -> str | None:
     if "occupancy_synthetic" in frame and frame["occupancy_synthetic"].notna().any():
         return "SYNTHETIC_SCHEDULE"
     return None
+
+
+def hvac_status(frame: pd.DataFrame, target: str) -> pd.DataFrame:
+    """The HVAC status up to each issue time: every signal the building has, now and averaged over the
+    last hour and day, and whether the HVAC runs. The target itself is left out: its history is there
+    already."""
+    power = [c for c in HVAC_POWER if c != target and c in frame and frame[c].notna().any()]
+    valves = [c for c in HVAC_VALVES if c in frame and frame[c].notna().any()]
+    if not power and not valves:
+        raise ApiError("CAPABILITY_MISSING", "no HVAC data for the HVAC context", missing=["hvac_power"])
+    out = {}
+    for c in (*power, *valves):
+        out[f"{c}_now"] = frame[c]
+        out[f"{c}_mean_1h"] = frame[c].rolling(4, min_periods=1).mean()
+        out[f"{c}_mean_24h"] = frame[c].rolling(STEPS_PER_DAY, min_periods=STEPS_PER_DAY // 2).mean()
+    signs = pd.concat([(frame[c].abs() > HVAC_ON_KW).where(frame[c].notna()).astype(float) for c in power]
+                      + [(frame[c] > 0).where(frame[c].notna()).astype(float) for c in valves if c == "zone_valve_open_share"],
+                      axis=1)
+    out["hvac_running"] = signs.max(axis=1)        # unknown only where no signal is known
+    return pd.DataFrame(out, index=frame.index)
 
 
 def build(frame: pd.DataFrame, target: str, horizon_min: int, context_set: str, timezone: str,
@@ -84,7 +107,7 @@ def build(frame: pd.DataFrame, target: str, horizon_min: int, context_set: str, 
         for w in sorted(set(WEATHER) - set(found)):
             fs_assumptions.append({"field": w, "value": None, "unit": None, "reason": "not available for this building"})
 
-    if context_set == "ENERGY_WEATHER_KNOWN":
+    if context_set in ("ENERGY_WEATHER_KNOWN", *HVAC_CONTEXTS):
         # Weather observed up to the issue time only: no forecast, so nothing after t is used.
         # The lower bound of what weather can add (ENERGY_WEATHER, with observed weather at the
         # target time, is the upper bound); a real weather forecast lies in between.
@@ -101,6 +124,11 @@ def build(frame: pd.DataFrame, target: str, horizon_min: int, context_set: str, 
                                "reason": "only weather observed up to the issue time is used (no weather forecast)"})
         for w in sorted(set(WEATHER) - set(found)):
             fs_assumptions.append({"field": w, "value": None, "unit": None, "reason": "not available for this building"})
+
+    if context_set in HVAC_CONTEXTS:
+        X = pd.concat([X, hvac_status(frame, target)], axis=1)
+        fs_assumptions.append({"field": "hvac", "value": None, "unit": None,
+                               "reason": "HVAC status measured up to the issue time is used; its future operation is not known"})
 
     source = None
     if context_set == "ENERGY_WEATHER_OCCUPANCY":
