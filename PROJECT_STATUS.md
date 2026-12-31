@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 ## Done
 
@@ -108,7 +108,7 @@ Last updated: 2026-12-30
   - Paper draft `docs/research/S2_PAPER_DRAFT.md`; completion table in section 16. ROBOD and NEST SolAce are CC BY 4.0 (section 15).
   - Tests: common 6, data-ingestion 24, forecasting 104, occupancy-comfort 399 (344 before), anomaly-detection 69, digital-twin 2556 (3 skipped), backend 57 (28 before), contracts 0 failures; both images build.
 - **S3 completed: alerts, active models, occupancy direction** (branch `feat/s3-complete-alerts`; S3 0.2.0, backend contract 1.3.0, additions only). Deployed on the local stack on 2026-12-30.
-  - Backend modules `anomaly` (detect, list, read, change status), `event` (outbox relay, live stream with tickets) and `agent` (HIGH and CRITICAL anomalies start a decision cycle on S5; off until `BM_AGENT_URL` is set, because S5 is not built).
+  - Backend modules `anomaly` (detect, list, read, change status), `event` (outbox relay, live stream with tickets) and `agent` (HIGH and CRITICAL anomalies start a decision cycle on S5; on in the local stack since S5 was built; off where `BM_AGENT_URL` is empty).
   - S3: more measured people never lower the expected load; alerts follow the event contract. SolAce and ROBOD models retrained; the context-aware autoencoder is ACTIVE for all four buildings. Research doc section 9.
   - Way back: images `buildingmind-backend:before-s3-alerts` and `buildingmind-anomaly-detection:before-s3-alerts`; no migration was added.
   - Tests: anomaly-detection 70, backend 67, contracts 0 failures; `tests/e2e/check-anomaly-alerts.py` 0 failures on all four buildings; `tests/e2e/service-clients.sh` 0 failures.
@@ -231,7 +231,7 @@ Read-only review using training and validation data only. No model, result, migr
 5. ~~S5 optimiser, LangGraph agent, three policies, experiment runner.~~ Built (below); the agentic policy has run on one of the four weeks, in one building.
 6. Frontend features; BOPTEST profile.
 
-### S5 built (2026-12-30, branch `feat/s5-agentic-ai`, not merged)
+### S5 built (2026-12-30, merged 2026-12-31 in PR #56)
 
 Rules, results and limits in [`docs/research/S5_AGENTIC_AI.md`](docs/research/S5_AGENTIC_AI.md). All savings are simulated.
 
