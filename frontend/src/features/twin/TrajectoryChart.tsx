@@ -3,7 +3,7 @@ import { colour } from '@/app/theme'
 import type { Schemas } from '@/shared/api/types'
 import { num, pct } from '@/shared/lib/format'
 import { dayClock, shortDayClock, toWall } from '@/shared/lib/time'
-import { Chart, dark, grid, momentLine, timeAxis, tipRows, tooltip, valueAxis } from '@/shared/ui/Chart'
+import { Chart, plain, grid, momentLine, timeAxis, tipRows, tooltip, valueAxis } from '@/shared/ui/Chart'
 import { Prov } from '@/shared/ui/provenance'
 
 type T = Schemas['ZoneTrajectory']
@@ -27,18 +27,18 @@ export function TrajectoryChart({ trajectory: t, quantity, zone, at, room, acts,
   const option = useMemo(() => {
     const x = t.timestamps.map((s) => toWall(s, zone))
     return {
-      useUTC: true, grid, animation: false, xAxis: timeAxis(dark), yAxis: valueAxis(w.unit, dark, quantity === 'valve' ? { scale: false, min: 0, max: 100 } : {}),
-      tooltip: tooltip(dark, { formatter: (p: { dataIndex: number }[]) => {
+      useUTC: true, grid, animation: false, xAxis: timeAxis(plain), yAxis: valueAxis(w.unit, plain, quantity === 'valve' ? { scale: false, min: 0, max: 100 } : {}),
+      tooltip: tooltip(plain, { formatter: (p: { dataIndex: number }[]) => {
         const i = p[0]?.dataIndex ?? 0
         return tipRows(dayClock(t.timestamps[i]!, zone), [
-          { colour: colour.stageSimulated, name: 'With the action', value: say(result[i]) }, { colour: colour.stageSoft, name: 'No action', value: say(base[i]) },
+          { colour: colour.simulated, name: 'With the action', value: say(result[i]) }, { colour: colour.soft, name: 'No action', value: say(base[i]) },
         ])
       } }),
       series: [
-        { type: 'line', name: 'No action', showSymbol: false, triggerEvent: true, data: x.map((v, i) => [v, base[i]]), lineStyle: { color: colour.stageSoft, width: 2, type: [2, 3] }, itemStyle: { color: colour.stageSoft } },
-        { type: 'line', name: 'With the action', showSymbol: false, triggerEvent: true, data: x.map((v, i) => [v, result[i]]), lineStyle: { color: colour.stageSimulated, width: 2.6 }, itemStyle: { color: colour.stageSimulated },
-          markLine: momentLine(toWall(t.timestamps[at]!, zone), dark, at > t.timestamps.length * 0.8, 'Shown in the drawing'),
-          ...(acts ? { markArea: { silent: true, itemStyle: { color: 'rgba(240,123,168,.13)' }, data: [[{ xAxis: toWall(acts.from, zone) }, { xAxis: toWall(acts.to, zone) }]] } } : {}) },
+        { type: 'line', name: 'No action', showSymbol: false, triggerEvent: true, data: x.map((v, i) => [v, base[i]]), lineStyle: { color: colour.soft, width: 2, type: [2, 3] }, itemStyle: { color: colour.soft } },
+        { type: 'line', name: 'With the action', showSymbol: false, triggerEvent: true, data: x.map((v, i) => [v, result[i]]), lineStyle: { color: colour.simulated, width: 2.6 }, itemStyle: { color: colour.simulated },
+          markLine: momentLine(toWall(t.timestamps[at]!, zone), plain, at > t.timestamps.length * 0.8, 'Shown in the drawing'),
+          ...(acts ? { markArea: { silent: true, itemStyle: { color: 'rgba(79,209,197,.12)' }, data: [[{ xAxis: toWall(acts.from, zone) }, { xAxis: toWall(acts.to, zone) }]] } } : {}) },
       ],
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

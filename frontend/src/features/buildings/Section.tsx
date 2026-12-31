@@ -9,11 +9,10 @@ export type SimulatedRoom = { temperature: number; delta: number }
 type Props = {
   building: BuildingDetail
   state: BuildingState | undefined
-  night?: boolean
   roomHeight?: number
   selected?: string | null
   onSelect?: (zone: string) => void
-  /** What the twin says instead of the measurement; drawn hatched in plum. */
+  /** What the twin says instead of the measurement; drawn hatched in teal. */
   simulated?: Map<string, SimulatedRoom>
   /** Rooms an action of the scenario works on. */
   acted?: Set<string>
@@ -45,11 +44,11 @@ function describe(zone: Zone, state: BuildingState | undefined, sim: SimulatedRo
 }
 
 /** A cut through the building, drawn from its real rooms and their readings. A schematic: sizes are not surveyed. */
-export function Section({ building, state, night = false, roomHeight = 118, selected, onSelect, simulated, acted, plain }: Props) {
+export function Section({ building, state, roomHeight = 118, selected, onSelect, simulated, acted, plain }: Props) {
   const { box, width } = useWidth()
-  const ink = night ? '#e9efec' : '#16211f'
-  const soft = night ? '#9fb0ad' : '#5d6b68'
-  const plum = night ? '#f07ba8' : '#a8316b'
+  const ink = '#f4f4f5'
+  const soft = '#a1a1aa'
+  const plum = '#4fd1c5'
   const pad = 12
   const top = plain ? 16 : 40
   const inner = Math.max(0, width - pad * 2)
@@ -63,7 +62,7 @@ export function Section({ building, state, night = false, roomHeight = 118, sele
     const s = state?.zones.find((z) => z.zone_id === zone.id)
     const sim = simulated?.get(zone.id)
     const shown = sim?.temperature ?? s?.air_temperature_degc
-    const fill = heat(shown, night)
+    const fill = heat(shown)
     const text = inkOn(fill)
     // People and valves are measured at the start; in a simulated view they would pass for simulated.
     const valve = sim ? null : s?.valve_position ?? null
@@ -79,9 +78,9 @@ export function Section({ building, state, night = false, roomHeight = 118, sele
     return (
       <g key={zone.id} transform={`translate(${pad + x} ${top + y})`} {...pickable}>
         <rect width={w} height={h} fill={fill} style={{ transition: 'fill .3s' }} />
-        {sim && <rect width={w} height={h} fill={`url(#hatch-${night ? 'n' : 'd'})`} />}
+        {sim && <rect width={w} height={h} fill="url(#hatch)" />}
         {!plain && <text x="10" y="21" fill={text} fontSize={narrow ? 11.5 : 13} fontWeight="500">{narrow ? zoneName(zone).replace(/^Room (?=\d{3})/, '') : zoneName(zone)}</text>}
-        <text x="10" y={plain ? 28 : narrow ? 46 : 54} fill={text} fontFamily="var(--display)" fontWeight="600" fontSize={plain || narrow ? 18 : 27} style={{ fontStretch: '110%' }}>
+        <text x={plain && narrow ? w / 2 : 10} textAnchor={plain && narrow ? 'middle' : undefined} y={plain ? 28 : narrow ? 46 : 54} fill={text} fontFamily="var(--display)" fontWeight="600" fontSize={plain && narrow ? Math.min(18, w * 0.36) : plain || narrow ? 18 : 27} style={{ fontStretch: '110%' }}>
           {shown == null ? '–' : num(shown, 1)}{!narrow && !plain && <tspan fontSize="13" dx="3">°C</tspan>}
         </text>
         {!plain && !narrow && (
@@ -99,7 +98,7 @@ export function Section({ building, state, night = false, roomHeight = 118, sele
         )}
         <rect width={w} height={h} fill="none" stroke={ink} strokeWidth="2" />
         {acted?.has(zone.id) && <rect x="4" y="4" width={w - 8} height={h - 8} fill="none" stroke={plum} strokeWidth="2.500" strokeDasharray="2 4" />}
-        {chosen && <rect x="3" y="3" width={w - 6} height={h - 6} fill="none" stroke="#f2c200" strokeWidth="4" />}
+        {chosen && <rect x="3" y="3" width={w - 6} height={h - 6} fill="none" stroke="#ffffff" strokeWidth="3" />}
       </g>
     )
   }
@@ -109,13 +108,13 @@ export function Section({ building, state, night = false, roomHeight = 118, sele
       {width > 0 && (
         <svg width={width} height={full} role="group" aria-label={`Section of ${building.name}, room temperatures`} fontFamily="var(--body)">
           <defs>
-            <pattern id={`hatch-${night ? 'n' : 'd'}`} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <line x1="0" y1="0" x2="0" y2="7" stroke={plum} strokeWidth="1.600" opacity=".55" />
             </pattern>
           </defs>
           <path d={`M${pad - 7} ${top}H${pad + inner + 7}`} stroke={ink} strokeWidth="6" />
           {pv != null && !plain && Array.from({ length: Math.floor(inner / 2 / 34) }, (_, i) => (
-            <path key={i} d={`M${pad + inner - 30 - i * 34} ${top - 5}l22 -15`} stroke={pv > 0 ? '#c99f00' : soft} strokeWidth="4" />
+            <path key={i} d={`M${pad + inner - 30 - i * 34} ${top - 5}l22 -15`} stroke={pv > 0 ? '#f5c542' : soft} strokeWidth="4" />
           ))}
           {!plain && (
             <text x={pad} y="20" fill={soft} fontSize="13">
@@ -132,12 +131,12 @@ export function Section({ building, state, night = false, roomHeight = 118, sele
   )
 }
 
-export function HeatScale({ night }: { night?: boolean }) {
+export function HeatScale() {
   return (
     <span className="row small soft" style={{ gap: 8 }}>
       17 °C
       <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-        {[17, 18.5, 20, 21, 22, 23, 24, 25.5, 27].map((t) => <i key={t} style={{ width: 16, height: 10, background: heat(t, night) }} />)}
+        {[17, 18.5, 20, 21, 22, 23, 24, 25.5, 27].map((t) => <i key={t} style={{ width: 16, height: 10, background: heat(t) }} />)}
       </span>
       27 °C
     </span>

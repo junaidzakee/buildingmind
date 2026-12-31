@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { useScope } from '@/app/scope'
 import { colour } from '@/app/theme'
 import { useBuilding, useBuildingState, usePoints, useSeriesByKey, zoneName } from '@/features/buildings/queries'
@@ -10,8 +11,8 @@ import type { BuildingDetail, Schemas } from '@/shared/api/types'
 import { algorithm, degC, list, NONE, num, pct, words } from '@/shared/lib/format'
 import type { Sample } from '@/shared/lib/series'
 import { DAY, HOUR, STEP, dayClock, iso, shortDayClock, toWall } from '@/shared/lib/time'
-import { Block, Empty, PageHead, Problem, Reading, Segments, Status, Wait } from '@/shared/ui/blocks'
-import { band, Chart, grid, light, momentLine, timeAxis, tipRows, tooltip, valueAxis } from '@/shared/ui/Chart'
+import { Block, Empty, PageHead, Problem, Reading, Segments, Status, Tabs, Wait } from '@/shared/ui/blocks'
+import { band, Chart, grid, plain, momentLine, timeAxis, tipRows, tooltip, valueAxis } from '@/shared/ui/Chart'
 import { Prov } from '@/shared/ui/provenance'
 
 type Point = Schemas['ComfortForecastPoint']
@@ -20,7 +21,7 @@ export function ComfortPage() {
   const { building } = useScope()
   const detail = useBuilding(building)
   if (detail.error) return <div className="page"><Problem error={detail.error} retry={() => detail.refetch()} /></div>
-  if (!detail.data) return <div className="page"><PageHead title="Occupancy and comfort" /><Wait height={420} /></div>
+  if (!detail.data) return <div className="page"><PageHead title="Comfort" /><Wait height={420} /></div>
   return <Comfort key={building} detail={detail.data} />
 }
 
@@ -28,7 +29,10 @@ function Comfort({ detail }: { detail: BuildingDetail }) {
   const { moment, momentIso } = useScope()
   const zone = detail.timezone
   const points = usePoints(detail.id)
-  const [chosen, setChosen] = useState(detail.zones[0]?.id)
+  const [params] = useSearchParams()
+  const asked = detail.zones.find((z) => z.id === params.get('zone'))?.id
+  const [chosen, setChosen] = useState(asked ?? detail.zones[0]?.id)
+  const [tab, setTab] = useState<'now' | 'room' | 'numbers'>(asked ? 'room' : 'now')
   const comfort = useComfort(detail.id, detail.zones.map((z) => z.id), momentIso)
   const state = useBuildingState(detail.id, momentIso)
 
@@ -42,37 +46,44 @@ function Comfort({ detail }: { detail: BuildingDetail }) {
   const names = new Map(detail.zones.map((z) => [z.id, zoneName(z)]))
   const outside = detail.zones.filter((z) => forecastOf(z.id).some((p) => p.horizon_min === 60 && !p.within_limits))
   const noModel = comfort.error instanceof ApiError && (comfort.error.kind === 'missing' || comfort.error.kind === 'not-ready')
-  const title = comfort.data ? (outside.length ? `${list(outside.map((z) => names.get(z.id)!))} will be outside the comfort limits in an hour` : 'Every room stays within its comfort limits for the next hour') : 'Occupancy and comfort'
+  const answer = comfort.data ? (outside.length ? `${list(outside.map((z) => names.get(z.id)!))} will be outside the comfort limits in an hour` : 'Every room stays within its comfort limits for the next hour') : undefined
 
-  return (
-    <div className="page">
-      <PageHead title={title}><p>{detail.name}, {dayClock(moment, zone)}. Black is what the sensors recorded, blue is what the models expect.</p></PageHead>
-
-      <Block title="Who is where" note="Last 24 hours and the chance that somebody is there next" aside={<div className="row"><Prov kind="measured">{presence.some((p) => p.counted) ? 'People counted' : 'Presence measured'}</Prov><Prov kind="predicted">{presence.some((p) => p.counted) ? 'People expected' : 'Chance of presence'}</Prov></div>}>
-        {points.isPending ? <Wait height={180} /> : !presence.length ? (
-          <Empty title="Nobody measured occupancy in this building">The record holds only a synthetic schedule, which is not shown as occupancy and is never predicted. Comfort forecasts need measured occupancy too, so only temperatures are available here.</Empty>
-        ) : measured.error ? <Problem error={measured.error} retry={measured.refetch} /> : <>
-          <Ribbon moment={moment} zone={zone} selected={chosen} onSelect={setChosen}
-            rows={detail.zones.map((z) => ({ zone: z.id, name: names.get(z.id)!, measured: measured.data.get(z.id) ?? [], counted: presence.find((p) => p.key === z.id)?.counted ?? false, forecast: forecastOf(z.id) }))} />
-          {comfort.error && !noModel ? <Problem error={comfort.error} retry={() => comfort.refetch()} /> : null}
-        </>}
-      </Block>
-
-      <div className="grid split-7-5" style={{ marginTop: 'clamp(30px, 4vw, 56px)' }}>
-        <Block title={`Air in ${names.get(chosen ?? '') ?? 'the room'}`} aside={detail.zones.length > 1 && <Segments label="Room" value={chosen ?? ''} onChange={setChosen} options={detail.zones.map((z) => ({ value: z.id, label: /^\d+$/.test(z.code) ? z.code : names.get(z.id)! }))} />}>
-          {chosen && <RoomAir key={chosen} zoneId={chosen} building={detail.id} moment={moment} zone={zone} forecast={forecastOf(chosen)} />}
-        </Block>
-        <div className="grid">
-          <Block title="How it will feel" note="Predicted mean vote (PMV) in an hour, grey zone is the limit that holds for the room">
+  const feel = (
+    <Block title="How it will feel" note="Predicted mean vote (PMV) in an hour, grey zone is the limit that holds for the room">
             {noModel ? <Empty title="No comfort forecast here">{comfort.error?.message}</Empty> : comfort.data ? (
               <PmvScale rows={detail.zones.map((z) => ({ zone: z.id, name: names.get(z.id)!, points: forecastOf(z.id) }))} />
             ) : comfort.error ? <Problem error={comfort.error} retry={() => comfort.refetch()} /> : <Wait height={150} />}
           </Block>
+  )
+
+  return (
+    <div className="page">
+      <PageHead title="Comfort" answer={answer}><p>{detail.name}, {dayClock(moment, zone)}. White is what the sensors recorded, orange is what the models expect.</p></PageHead>
+
+      <Tabs label="Parts of comfort" value={tab} onChange={setTab} options={[{ value: 'now', label: 'All rooms' }, { value: 'room', label: 'One room' }, { value: 'numbers', label: 'Numbers' }]}>
+      {tab === 'now' && <div className="grid">
+      <Block title="Who is where" note="Last 24 hours and the chance that somebody is there next. Choose a room to look closer." aside={<div className="row"><Prov kind="measured">{presence.some((p) => p.counted) ? 'People counted' : 'Presence measured'}</Prov><Prov kind="predicted">{presence.some((p) => p.counted) ? 'People expected' : 'Chance of presence'}</Prov></div>}>
+        {points.isPending ? <Wait height={180} /> : !presence.length ? (
+          <Empty title="Nobody measured occupancy in this building">The record holds only a synthetic schedule, which is not shown as occupancy and is never predicted. Comfort forecasts need measured occupancy too, so only temperatures are available here.</Empty>
+        ) : measured.error ? <Problem error={measured.error} retry={measured.refetch} /> : <>
+          <Ribbon moment={moment} zone={zone} selected={chosen} onSelect={(z) => { setChosen(z); setTab('room') }}
+            rows={detail.zones.map((z) => ({ zone: z.id, name: names.get(z.id)!, measured: measured.data.get(z.id) ?? [], counted: presence.find((p) => p.key === z.id)?.counted ?? false, forecast: forecastOf(z.id) }))} />
+          {comfort.error && !noModel ? <Problem error={comfort.error} retry={() => comfort.refetch()} /> : null}
+        </>}
+      </Block>
+      {feel}
+      </div>}
+
+      {tab === 'room' && <div className="grid split-8-4">
+        <Block title={`Air in ${names.get(chosen ?? '') ?? 'the room'}`} aside={detail.zones.length > 1 && <Segments label="Room" value={chosen ?? ''} onChange={setChosen} options={detail.zones.map((z) => ({ value: z.id, label: /^\d+$/.test(z.code) ? z.code : names.get(z.id)! }))} />}>
+          {chosen && <RoomAir key={chosen} zoneId={chosen} building={detail.id} moment={moment} zone={zone} forecast={forecastOf(chosen)} />}
+        </Block>
+        <div className="grid">
           {chosen && presence.some((p) => p.key === chosen) && <RoomScore zoneId={chosen} name={names.get(chosen)!} moment={moment} next={forecastOf(chosen).find((p) => p.horizon_min === 60)} />}
         </div>
-      </div>
+      </div>}
 
-      <div className="grid split-7-5" style={{ marginTop: 'clamp(30px, 4vw, 56px)' }}>
+      {tab === 'numbers' && <div className="grid split-8-4">
         <Block title="Rooms in numbers" note="Measured now, predicted in an hour">
           {state.data ? <div className="table-wrap"><table>
             <thead><tr><th>Room</th><th className="n">Now, °C</th><th className="n">In 1 h, °C</th><th className="n">Humidity now</th><th className="n">In 1 h</th><th className="n">PPD</th><th>Comfort in 1 h</th></tr></thead>
@@ -86,7 +97,8 @@ function Comfort({ detail }: { detail: BuildingDetail }) {
           </table></div> : state.error ? <Problem error={state.error} retry={() => state.refetch()} /> : <Wait height={180} />}
         </Block>
         <Advice rows={detail.zones.map((z) => ({ name: names.get(z.id)!, p: forecastOf(z.id).find((q) => q.horizon_min === 60) }))} models={comfort.data ? [comfort.data.occupancy_provenance.model_version, comfort.data.comfort_provenance?.model_version] : []} />
-      </div>
+      </div>}
+      </Tabs>
     </div>
   )
 }
@@ -129,7 +141,7 @@ function AirChart({ title, unit, measured, setpoint, forecast, allowed, moment, 
     const by = new Map([...past.map((p) => [w(p.t), p.t] as const), ...forecast.map((p) => [w(p.t), p.t] as const)])
     return {
       useUTC: true, grid, xAxis: timeAxis(), yAxis: valueAxis(unit),
-      tooltip: tooltip(light, { formatter: (rows: { axisValue: number }[]) => {
+      tooltip: tooltip(plain, { formatter: (rows: { axisValue: number }[]) => {
         const t = by.get(Number(rows[0]?.axisValue))
         if (t === undefined) return ''
         const m = past.find((p) => p.t === t)
@@ -137,17 +149,17 @@ function AirChart({ title, unit, measured, setpoint, forecast, allowed, moment, 
         const s = setpoint?.find((p) => p.t === t)
         return tipRows(dayClock(t, zone), [
           ...(m ? [{ colour: colour.ink, name: 'Measured', value: `${num(m.v, 1)} ${unit}` }] : []),
-          ...(s ? [{ colour: '#8b9794', name: 'Setpoint', value: `${num(s.v, 1)} ${unit}` }] : []),
+          ...(s ? [{ colour: '#7c7c86', name: 'Setpoint', value: `${num(s.v, 1)} ${unit}` }] : []),
           ...(f ? [{ colour: colour.predicted, name: 'Predicted', value: `${num(f.v, 1)} ${unit}` }, ...(f.lower !== null ? [{ colour: colour.predicted, name: 'Interval', value: `${num(f.lower, 1)} to ${num(f.upper, 1)}` }] : [])] : []),
         ])
       } }),
       series: [
-        ...(allowed && forecast.length && allowed.t_min_degc != null && allowed.t_max_degc != null ? [band('Comfort range', [{ t: w(moment), lower: allowed.t_min_degc, upper: allowed.t_max_degc }, { t: w(forecast.at(-1)!.t), lower: allowed.t_min_degc, upper: allowed.t_max_degc }], 'rgba(93,107,104,.14)')] : []),
-        ...(setpoint ? [{ type: 'line', name: 'Setpoint', step: 'end', showSymbol: false, data: setpoint.filter((p) => p.t <= moment).map((p) => [w(p.t), p.v]), lineStyle: { color: '#8b9794', width: 1.4 }, itemStyle: { color: '#8b9794' } }] : []),
-        { type: 'line', name: 'Measured', showSymbol: false, data: past.map((p) => [w(p.t), p.v]), lineStyle: { color: colour.ink, width: 2.2 }, itemStyle: { color: colour.ink }, markLine: momentLine(w(moment), light, !forecast.length) },
+        ...(allowed && forecast.length && allowed.t_min_degc != null && allowed.t_max_degc != null ? [band('Comfort range', [{ t: w(moment), lower: allowed.t_min_degc, upper: allowed.t_max_degc }, { t: w(forecast.at(-1)!.t), lower: allowed.t_min_degc, upper: allowed.t_max_degc }], 'rgba(255,255,255,.07)')] : []),
+        ...(setpoint ? [{ type: 'line', name: 'Setpoint', step: 'end', showSymbol: false, data: setpoint.filter((p) => p.t <= moment).map((p) => [w(p.t), p.v]), lineStyle: { color: '#7c7c86', width: 1.4 }, itemStyle: { color: '#7c7c86' } }] : []),
+        { type: 'line', name: 'Measured', showSymbol: false, data: past.map((p) => [w(p.t), p.v]), lineStyle: { color: colour.ink, width: 2.2 }, itemStyle: { color: colour.ink }, markLine: momentLine(w(moment), plain, !forecast.length) },
         ...bars.map((p) => ({ type: 'line', name: 'Interval', silent: true, showSymbol: false, data: [[w(p.t), p.lower], [w(p.t), p.upper]], lineStyle: { color: colour.predicted, width: 2, opacity: 0.55 }, itemStyle: { color: colour.predicted } })),
         { type: 'line', name: 'Predicted', data: soon.map((p) => [w(p.t), p.v]), symbol: 'none', lineStyle: { color: colour.predicted, width: 2.2, type: [6, 4] }, itemStyle: { color: colour.predicted } },
-        { type: 'scatter', name: 'Predicted', symbolSize: 9, data: forecast.map((p) => [w(p.t), p.v]), itemStyle: { color: '#fff', borderColor: colour.predicted, borderWidth: 2.4 }, z: 6 },
+        { type: 'scatter', name: 'Predicted', symbolSize: 9, data: forecast.map((p) => [w(p.t), p.v]), itemStyle: { color: colour.sheet, borderColor: colour.predicted, borderWidth: 2.4 }, z: 6 },
       ],
     }
   }, [past, setpoint, forecast, allowed, moment, zone, unit])

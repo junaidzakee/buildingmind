@@ -77,7 +77,7 @@ npm --prefix frontend install
 npm --prefix frontend run dev
 ```
 
-Open `http://localhost:5173` and sign in as `viewer`, `researcher`, `operator` or `admin` (password `BM_DEV_USER_PASSWORD` in `.env`). The dashboard replays the recorded data: the bar at the bottom sets the moment every page shows. Predictions, simulations and measurements are drawn differently on purpose. Design and limits: [dashboard plan](docs/frontend/DASHBOARD_PLAN.md).
+Open `http://localhost:5173` and sign in as `viewer`, `researcher`, `operator` or `admin` (password `BM_DEV_USER_PASSWORD` in `.env`). The dashboard replays the recorded data: the time control in the top bar sets the moment every page shows. Predictions, simulations and measurements are drawn differently on purpose. Design and limits: [dashboard plan](docs/frontend/DASHBOARD_PLAN.md).
 
 Checks: `npm test` (logic) and `npm run e2e` (browser, against the running local stack; it starts, rejects and approves decisions in simulation), both in `frontend/`.
 

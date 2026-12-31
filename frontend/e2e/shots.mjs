@@ -18,9 +18,7 @@ for (const path of paths) {
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
   if (wide > 0) console.log('overflow', path, wide)
   const name = `${out}/${(path.replace(/[^a-z0-9-]+/gi, '_') || 'home').slice(0, 60)}-${width}.png`
-  await page.evaluate(() => { document.querySelector('.rail').style.position = 'relative' })
   await page.screenshot({ path: name, fullPage: true })
-  await page.evaluate(() => { document.querySelector('.rail').style.position = '' })
   console.log(name)
 }
 await browser.close()

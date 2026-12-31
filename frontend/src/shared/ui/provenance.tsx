@@ -3,7 +3,7 @@ export type Provenance = 'measured' | 'predicted' | 'simulated'
 const DASH: Record<Provenance, string | undefined> = { measured: undefined, predicted: '6 3', simulated: '1.5 3' }
 const LABEL: Record<Provenance, string> = { measured: 'Measured', predicted: 'Predicted', simulated: 'Simulated' }
 
-/** The mark every value wears: solid ink measured, dashed cobalt predicted, dotted plum simulated. */
+/** The mark every value wears: solid white measured, dashed orange predicted, dotted teal simulated. */
 export function Prov({ kind, children }: { kind: Provenance; children?: React.ReactNode }) {
   return (
     <span className={`prov ${kind}`}>

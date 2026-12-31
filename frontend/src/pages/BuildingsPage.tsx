@@ -7,7 +7,7 @@ import type { Building } from '@/shared/api/types'
 import { algorithm, count, degC, kw, NONE, num, pct, pointName, words } from '@/shared/lib/format'
 import { summarise } from '@/shared/lib/series'
 import { DAY, STEP, day, dayClock, iso } from '@/shared/lib/time'
-import { Block, Load, PageHead, Problem, Reading, Segments, Status, Wait } from '@/shared/ui/blocks'
+import { Block, Load, PageHead, Problem, Reading, Segments, Status, Tabs, Wait } from '@/shared/ui/blocks'
 
 /** The four buildings of the record, side by side, and everything known about the chosen one. */
 export function BuildingsPage() {
@@ -15,7 +15,7 @@ export function BuildingsPage() {
   const { building } = useScope()
   return (
     <div className="page">
-      <PageHead title="Four measured buildings"><p>Each drawing is made from the building’s own rooms and their readings at the replay moment. Choose one and every page follows.</p></PageHead>
+      <PageHead title="Buildings"><p>Choose a building. Every page then shows that one.</p></PageHead>
       <Load query={buildings} height={300}>{(all) => <div className="street">{all.map((b) => <House key={b.id} building={b} chosen={b.id === building} />)}</div>}</Load>
       <Chosen key={building} id={building} />
     </div>
@@ -51,6 +51,7 @@ function Chosen({ id }: { id: string }) {
   const points = usePoints(id)
   const state = useBuildingState(id, momentIso)
   const record = useRecord(id)
+  const [tab, setTab] = useState<'energy' | 'rooms' | 'data'>('energy')
   const [span, setSpan] = useState(7)
   const zone = detail.data?.timezone ?? 'UTC'
   const load = useMemo(() => loadOf(points.data), [points.data])
@@ -59,8 +60,8 @@ function Chosen({ id }: { id: string }) {
   const sum = series.data ? summarise(series.data, step) : null
 
   return (
-    <div className="grid" style={{ marginTop: 'clamp(30px, 4vw, 56px)' }}>
-      <Block title={`Energy of ${detail.data?.name ?? id}`} note={load?.label} aside={<Segments label="Period before the replay moment" value={span} options={SPANS} onChange={setSpan} />}>
+    <Tabs label="About the chosen building" value={tab} onChange={setTab} options={[{ value: 'energy', label: 'Energy' }, { value: 'rooms', label: 'Rooms' }, { value: 'data', label: 'Models and data' }]}>
+      {tab === 'energy' && <Block title={`Energy of ${detail.data?.name ?? id}`} note={load?.label} aside={<Segments label="Period before the replay moment" value={span} options={SPANS} onChange={setSpan} />}>
         <div className="grid split-8-4">
           {series.error ? <Problem error={series.error} retry={series.refetch} /> : series.data ? <LoadChart measured={series.data} predicted={[]} moment={moment} zone={zone} height={280} label="Measured load in the chosen period" /> : <Wait height={310} />}
           <dl className="stack energy-facts">
@@ -69,9 +70,9 @@ function Chosen({ id }: { id: string }) {
             <Reading label="Average load" value={sum ? kw(sum.mean) : NONE} unit="kW" />
           </dl>
         </div>
-      </Block>
+      </Block>}
 
-      <div className="grid split-7-5">
+      {tab === 'rooms' &&
         <Block title="Rooms" note={`Readings at ${dayClock(moment, zone)}`} aside={<HeatScale />}>
           {detail.data ? <div className="stack">
             <Load query={state} height={260}>{(s) => <>
@@ -86,8 +87,9 @@ function Chosen({ id }: { id: string }) {
               </table></div>
             </>}</Load>
           </div> : <Wait height={260} />}
-        </Block>
-        <div className="grid">
+        </Block>}
+      {tab === 'data' && <div className="grid">
+        <div className="grid split-2">
           <Block title="Models" note="As registered by each service"><Models building={id} /></Block>
           <Block title="Record">
             <dl className="readiness">
@@ -99,9 +101,9 @@ function Chosen({ id }: { id: string }) {
             </dl>
           </Block>
         </div>
-      </div>
       <Block title="What the data can and cannot say" note="From the capability list of the building’s dataset"><Capabilities dataset={detail.data?.dataset_ids?.find((d) => !d.startsWith('openmeteo'))} /></Block>
-    </div>
+      </div>}
+    </Tabs>
   )
 }
 

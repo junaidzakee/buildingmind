@@ -33,6 +33,13 @@ for (const [name, [width, height]] of Object.entries(SIZES)) {
       await open(page, path)
       const extra = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
       expect(extra, `${path} is wider than the screen`).toBeLessThanOrEqual(0)
+      // Every tab of the page too: a hidden part can break the layout just as well.
+      for (const tab of await page.getByRole('tab').all()) {
+        await tab.click()
+        await settled(page)
+        const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+        expect(wide, `${path}, ${await tab.textContent()} is wider than the screen`).toBeLessThanOrEqual(0)
+      }
     }
     expect(seen).toEqual([])
     await context.close()
@@ -62,10 +69,12 @@ test('navigation keeps building and moment, unknown addresses are explained', as
   await expect(page.getByText('Nobody measured occupancy in this building')).toBeVisible()
   await page.getByRole('button', { name: 'Forward one hour' }).click()
   await expect(page).toHaveURL(/T10/)
+  await page.getByRole('button', { name: /Showing/ }).click()
   await page.getByRole('slider', { name: 'Replay moment in this week' }).press('ArrowRight')
   await expect(page).toHaveURL(/T10%3A15/)
+  await page.keyboard.press('Escape')
   await open(page, '/nothing-here')
-  await expect(page.getByRole('link').filter({ hasText: /command|start|back/i }).first()).toBeVisible()
+  await expect(page.getByRole('link').filter({ hasText: /go to the overview/i }).first()).toBeVisible()
   await context.close()
 })
 

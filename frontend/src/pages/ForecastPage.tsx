@@ -8,8 +8,8 @@ import { HORIZONS, hoursBetween, useCurve, useForecast, type Horizon, type Predi
 import { algorithm, count, kw, NONE, num, pct, signed } from '@/shared/lib/format'
 import { errorOf, type Pair, type Sample } from '@/shared/lib/series'
 import { DAY, HOUR, MIN, STEP, dayClock, duration } from '@/shared/lib/time'
-import { Block, Empty, Load, PageHead, Problem, Reading, Segments, Status, Wait } from '@/shared/ui/blocks'
-import { Chart, grid, light, textStyle, tipRows, tooltip } from '@/shared/ui/Chart'
+import { Block, Empty, Load, PageHead, Problem, Reading, Segments, Status, Tabs, Wait } from '@/shared/ui/blocks'
+import { Chart, grid, plain, textStyle, tipRows, tooltip } from '@/shared/ui/Chart'
 import { Prov } from '@/shared/ui/provenance'
 
 const RANGES = [{ value: 1, label: '1 day' }, { value: 3, label: '3 days' }, { value: 7, label: '7 days' }]
@@ -20,10 +20,10 @@ export function ForecastPage() {
   const points = usePoints(building)
   const load = useMemo(() => loadOf(points.data), [points.data])
   const zone = detail.data?.timezone ?? 'UTC'
-  if (points.isPending || !detail.data) return <div className="page"><PageHead title="Energy forecasting" /><Wait height={460} /></div>
+  if (points.isPending || !detail.data) return <div className="page"><PageHead title="Forecast" /><Wait height={460} /></div>
   if (!load?.target) {
     return (
-      <div className="page"><PageHead title="Energy forecasting" />
+      <div className="page"><PageHead title="Forecast" />
         <Empty title={`No energy forecast for ${detail.data.name}`}>The models forecast the load at a building’s main meter. This building was measured room by room and has no main meter. Choose one of the NEST units to see forecasts.</Empty>
       </div>
     )
@@ -35,6 +35,7 @@ function Forecasting({ building, name, target, ids, moment, zone }: { building: 
   const [horizon, setHorizon] = useState<Horizon>(1440)
   const [range, setRange] = useState(1)
   const [show, setShow] = useState({ measured: true, predicted: true, interval: true, later: false })
+  const [tab, setTab] = useState<'chart' | 'models'>('chart')
   const [picked, setPicked] = useState<number | null>(null)
   const start = moment - range * DAY
   const end = moment + horizon * MIN
@@ -58,14 +59,16 @@ function Forecasting({ building, name, target, ids, moment, zone }: { building: 
 
   return (
     <div className="page">
-      <PageHead title={now.data ? <>{kw(now.data.forecasts.find((f) => f.horizon_min === 1440)?.value)} kW expected at this time tomorrow</> : `Energy forecast of ${name}`}>
+      <PageHead title="Forecast" answer={now.data && <>{kw(now.data.forecasts.find((f) => f.horizon_min === 1440)?.value)} kW expected at this time tomorrow</>}>
         <p>{name}, {target === 'electric_power_gross' ? 'load before solar production' : 'electricity at the main meter'}. The model sees only what was recorded up to {dayClock(moment, zone)}.</p>
       </PageHead>
 
+      <Tabs label="Parts of the forecast" value={tab} onChange={setTab} options={[{ value: 'chart', label: 'Forecast' }, { value: 'models', label: 'How good is it?' }]}>
+      {tab === 'chart' ? <>
       <div className="controls">
         <div className="field"><span>How far ahead</span><Segments label="How far ahead" value={horizon} onChange={(h) => { setHorizon(h); setPicked(null) }} options={HORIZONS.map((h) => ({ value: h, label: h === 1440 ? '24 h' : `${h} min` }))} /></div>
         <div className="field"><span>Look back</span><Segments label="Look back" value={range} onChange={(r) => { setRange(r); setPicked(null) }} options={RANGES} /></div>
-        <fieldset className="field plain"><legend>Show</legend><div className="row">{toggle('measured')}{toggle('predicted')}{toggle('interval')}{toggle('later')}</div></fieldset>
+        <details className="more"><summary>Lines to show</summary><fieldset className="row field plain"><legend className="sr">Lines to show</legend>{toggle('measured')}{toggle('predicted')}{toggle('interval')}{toggle('later')}</fieldset></details>
       </div>
 
       <div className="grid split-forecast">
@@ -79,7 +82,7 @@ function Forecasting({ building, name, target, ids, moment, zone }: { building: 
         <Inspect picked={picked} moment={moment} zone={zone} curve={curve.data ?? []} near={near} actual={actual} reveal={show.later} pairs={pairs} />
       </div>
 
-      <div className="grid split-2" style={{ marginTop: 'clamp(30px, 4vw, 56px)' }}>
+      </> : <div className="grid split-2">
         <ModelRace building={building} horizon={horizon} />
         <div className="grid">
           <ActiveModel building={building} />
@@ -93,7 +96,8 @@ function Forecasting({ building, name, target, ids, moment, zone }: { building: 
             )}</Load>
           </Block>
         </div>
-      </div>
+      </div>}
+      </Tabs>
     </div>
   )
 }
@@ -167,21 +171,21 @@ function Race({ rows }: { rows: ReturnType<typeof contenders> }) {
     const names = rows.map((r) => algorithm(r.model.algorithm))
     return {
       grid: { ...grid, left: 112, right: 64, top: 8 },
-      xAxis: { type: 'value', min: 0, axisLabel: { color: light.text, ...textStyle }, splitLine: { lineStyle: { color: light.line } } },
-      yAxis: { type: 'category', inverse: true, data: names, axisTick: { show: false }, axisLine: { lineStyle: { color: light.text } }, axisLabel: { color: light.strong, ...textStyle, fontSize: 13 } },
-      tooltip: tooltip(light, {
-        axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(22,33,31,.05)' } },
+      xAxis: { type: 'value', min: 0, axisLabel: { color: plain.text, ...textStyle }, splitLine: { lineStyle: { color: plain.line } } },
+      yAxis: { type: 'category', inverse: true, data: names, axisTick: { show: false }, axisLine: { lineStyle: { color: plain.text } }, axisLabel: { color: plain.strong, ...textStyle, fontSize: 13 } },
+      tooltip: tooltip(plain, {
+        axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(255,255,255,.05)' } },
         formatter: (p: { dataIndex: number }[]) => {
           const r = rows[p[0]!.dataIndex]!
           return tipRows(`${algorithm(r.model.algorithm)}${r.active ? ', in use' : ''}`, [
-            { colour: r.active ? colour.predicted : '#8b9794', name: 'Validation error', value: `${num(r.validation, 4)} kW` },
+            { colour: r.active ? colour.predicted : '#7c7c86', name: 'Validation error', value: `${num(r.validation, 4)} kW` },
             { colour: colour.ink, name: 'Test error', value: r.test === null ? NONE : `${num(r.test, 4)} kW` },
           ])
         },
       }),
       series: [
-        { type: 'bar', name: 'Validation', barWidth: 16, data: rows.map((r) => ({ value: r.validation, itemStyle: { color: r.active ? colour.predicted : '#a3aeab', borderRadius: [0, 2, 2, 0] } })),
-          label: { show: true, position: 'right', color: light.strong, ...textStyle, formatter: (p: { value: number }) => num(p.value, 3) } },
+        { type: 'bar', name: 'Validation', barWidth: 16, data: rows.map((r) => ({ value: r.validation, itemStyle: { color: r.active ? colour.predicted : '#5b5b64', borderRadius: [0, 2, 2, 0] } })),
+          label: { show: true, position: 'right', color: plain.strong, ...textStyle, formatter: (p: { value: number }) => num(p.value, 3) } },
         { type: 'scatter', name: 'Test', symbol: 'rect', symbolSize: [3, 24], itemStyle: { color: colour.ink }, data: rows.map((r, i) => [r.test, i]), z: 5 },
       ],
     }

@@ -39,10 +39,10 @@ export function Ribbon({ rows, moment, zone, selected, onSelect }: { rows: Ribbo
             aria-label={`${r.name}: occupied ${num(busy, 1)} hours of the last day${r.forecast.length ? `, ${r.forecast.map((f) => `${pct(f.presence_prob * 100, 0)} in ${f.horizon_min} minutes`).join(', ')}` : ''}`}>
             <span className="strong">{r.name}<span className="small soft">{known.length ? `${num(busy, 1)} h occupied${r.counted ? `, up to ${num(top, 0)}` : ''}` : 'not recorded'}</span></span>
             <svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
-              <line x1="0" x2="100" y1="39.500" y2="39.500" stroke="#8b9794" vectorEffect="non-scaling-stroke" />
+              <line x1="0" x2="100" y1="39.500" y2="39.500" stroke="#7c7c86" vectorEffect="non-scaling-stroke" />
               {runs(known, start).filter((q) => q.v > 0).map((q) => {
                 const h = r.counted ? 6 + (q.v / top) * 32 : 30
-                return <rect key={q.from} x={x(q.from)} width={x(q.to) - x(q.from) + 0.02} y={39.5 - h} height={h} fill="#16211f" />
+                return <rect key={q.from} x={x(q.from)} width={x(q.to) - x(q.from) + 0.02} y={39.5 - h} height={h} fill="#f4f4f5" />
               })}
             </svg>
             <span className="ribbon-next">

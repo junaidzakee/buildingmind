@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import { ApiError, explain } from '@/shared/api/errors'
 import { NONE } from '@/shared/lib/format'
 
@@ -17,10 +17,12 @@ export function Block({ title, note, aside, children, id }: { title: string; not
   )
 }
 
-export function PageHead({ title, children }: { title: ReactNode; children?: ReactNode }) {
+/** Name of the page, the one thing it says right now, and how to read it. */
+export function PageHead({ title, answer, aside, children }: { title: ReactNode; answer?: ReactNode; aside?: ReactNode; children?: ReactNode }) {
   return (
     <header className="page-head">
-      <h1>{title}</h1>
+      <div className="row between"><h1>{title}</h1>{aside}</div>
+      {answer && <p className="answer">{answer}</p>}
       {children && <div className="lead">{children}</div>}
     </header>
   )
@@ -84,6 +86,27 @@ export function Segments<T extends string | number>({ label, value, options, onC
         <button key={o.value} type="button" aria-pressed={o.value === value} disabled={o.disabled} onClick={() => onChange(o.value)}>{o.label}</button>
       ))}
     </div>
+  )
+}
+
+/** Parts of a page, one at a time. Arrow keys move between them. */
+export function Tabs<T extends string>({ label, value, options, onChange, children }: {
+  label: string; value: T; options: { value: T; label: string }[]; onChange: (value: T) => void; children: ReactNode
+}) {
+  const keys = (e: KeyboardEvent<HTMLDivElement>) => {
+    const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key]
+    if (!by) return
+    const i = (options.findIndex((o) => o.value === value) + by + options.length) % options.length
+    onChange(options[i]!.value)
+    ;(e.currentTarget.children[i] as HTMLElement).focus()
+  }
+  return (
+    <>
+      <div className="tabs" role="tablist" aria-label={label} onKeyDown={keys}>
+        {options.map((o) => <button key={o.value} type="button" role="tab" aria-selected={o.value === value} tabIndex={o.value === value ? 0 : -1} onClick={() => onChange(o.value)}>{o.label}</button>)}
+      </div>
+      <div role="tabpanel" aria-label={options.find((o) => o.value === value)?.label}>{children}</div>
+    </>
   )
 }
 

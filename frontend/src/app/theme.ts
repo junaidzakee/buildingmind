@@ -1,28 +1,26 @@
 import { createTheme } from '@mui/material/styles'
 
-/** The palette in one place: CSS reads the variables of styles.css, charts and MUI read this. */
-export const ink = '#16211f'
+/** The palette in one place: CSS reads the variables of styles.css, charts and MUI read this. Dark only. */
+export const ink = '#f4f4f5'
 export const colour = {
-  ground: '#f3f5f4', sheet: '#ffffff', ink, soft: '#5d6b68', line: '#d3dad7', faint: '#e6eae8',
-  measured: ink, predicted: '#2b53c6', simulated: '#a8316b', playhead: '#f2c200',
-  stage: '#101b1c', stageLine: '#2c3b3c', stageSoft: '#9fb0ad', stageText: '#e9efec',
-  stagePredicted: '#86a6ff', stageSimulated: '#f07ba8',
-  good: '#2c7a4b', warning: '#8a6100', serious: '#b4481a', critical: '#b3232c',
+  ground: '#09090b', sheet: '#161619', ink, soft: '#a1a1aa', line: '#2c2c31', faint: '#232327',
+  measured: ink, predicted: '#f0843f', simulated: '#4fd1c5', playhead: '#8b5cf6',
+  good: '#5fd39a', warning: '#f5c542', serious: '#ff8f9c', critical: '#ff5560',
 } as const
 
-export const display = "'Archivo Variable', 'Arial Narrow', sans-serif"
+export const display = "'Archivo Variable', Arial, sans-serif"
 export const body = "'IBM Plex Sans', 'Helvetica Neue', sans-serif"
 
 export const theme = createTheme({
   palette: {
-    mode: 'light',
-    primary: { main: ink },
+    mode: 'dark',
+    primary: { main: '#c94d15', contrastText: '#ffffff' },
     error: { main: colour.critical },
     background: { default: colour.ground, paper: colour.sheet },
     text: { primary: ink, secondary: colour.soft },
     divider: colour.line,
   },
-  shape: { borderRadius: 2 },
+  shape: { borderRadius: 10 },
   typography: { fontFamily: body, fontSize: 14, button: { textTransform: 'none', fontWeight: 600, letterSpacing: 0 } },
   components: {
     MuiButtonBase: { defaultProps: { disableRipple: true } },
@@ -31,10 +29,10 @@ export const theme = createTheme({
       styleOverrides: { root: { minHeight: 40, paddingInline: 16, '&.Mui-focusVisible': { outline: `3px solid ${colour.predicted}`, outlineOffset: 2 } } },
     },
     MuiPaper: { defaultProps: { elevation: 0 }, styleOverrides: { root: { backgroundImage: 'none' } } },
-    MuiMenu: { styleOverrides: { paper: { border: `1px solid ${ink}`, boxShadow: '0 12px 32px rgba(16,27,28,.16)' } } },
-    MuiDialog: { styleOverrides: { paper: { border: `1px solid ${ink}`, boxShadow: '0 24px 64px rgba(16,27,28,.28)' } } },
-    MuiDialogTitle: { styleOverrides: { root: { fontFamily: display, fontStretch: '115%', fontWeight: 650, fontSize: '1.25rem' } } },
-    MuiTooltip: { styleOverrides: { tooltip: { background: ink, fontSize: 13, lineHeight: 1.45, padding: '8px 12px', borderRadius: 2 } } },
+    MuiMenu: { styleOverrides: { paper: { border: `1px solid ${colour.line}`, boxShadow: '0 12px 32px rgba(0,0,0,.6)' } } },
+    MuiDialog: { styleOverrides: { paper: { border: `1px solid ${colour.line}`, boxShadow: '0 24px 64px rgba(0,0,0,.7)' } } },
+    MuiDialogTitle: { styleOverrides: { root: { fontFamily: display, fontStretch: '104%', fontWeight: 650, fontSize: '1.25rem' } } },
+    MuiTooltip: { styleOverrides: { tooltip: { background: '#2c2c31', fontSize: 13, lineHeight: 1.45, padding: '8px 12px', borderRadius: 8 } } },
     MuiOutlinedInput: { styleOverrides: { root: { background: colour.sheet } } },
   },
 })

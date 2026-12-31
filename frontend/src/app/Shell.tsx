@@ -4,19 +4,21 @@ import Drawer from '@mui/material/Drawer'
 import Menu from '@mui/material/Menu'
 import MenuItem from '@mui/material/MenuItem'
 import { usePending } from '@/features/agent/queries'
+import { useAnomalies } from '@/features/anomalies/queries'
 import { useBuildings } from '@/features/buildings/queries'
 import { useMe } from '@/shared/auth/AuthGate'
 import { count } from '@/shared/lib/format'
 import { Status } from '@/shared/ui/blocks'
-import { BellIcon, DownIcon, MenuIcon, UserIcon } from '@/shared/ui/icons'
+import { AlertIcon, BellIcon, BuildingIcon, ComfortIcon, DecisionIcon, DownIcon, ForecastIcon, HomeIcon, MenuIcon, TwinIcon, UserIcon } from '@/shared/ui/icons'
 import { useActivity, useEventStream, type Link as StreamLink } from './activity'
-import { ReplayRail } from './ReplayRail'
+import { MomentBar } from './ReplayRail'
 import { carry, useScope } from './scope'
 
-const PAGES = [
-  ['/', 'Command'], ['/buildings', 'Buildings'], ['/forecast', 'Forecast'], ['/comfort', 'Comfort'],
-  ['/anomalies', 'Anomalies'], ['/twin', 'Digital twin'], ['/decisions', 'Decisions'],
-] as const
+const GROUPS = [
+  { name: 'Look', pages: [{ to: '/', name: 'Overview', icon: HomeIcon }, { to: '/buildings', name: 'Buildings', icon: BuildingIcon }] },
+  { name: 'Understand', pages: [{ to: '/forecast', name: 'Forecast', icon: ForecastIcon }, { to: '/comfort', name: 'Comfort', icon: ComfortIcon }, { to: '/anomalies', name: 'Alerts', icon: AlertIcon }] },
+  { name: 'Act', pages: [{ to: '/twin', name: 'Digital twin', icon: TwinIcon }, { to: '/decisions', name: 'Decisions', icon: DecisionIcon }] },
+]
 
 const LINK: Record<StreamLink, { tone: 'good' | 'idle' | 'serious'; text: string }> = {
   connecting: { tone: 'idle', text: 'Connecting to the platform' }, open: { tone: 'good', text: 'Platform connected' },
@@ -92,41 +94,58 @@ export function BuildingPicker() {
   )
 }
 
+function Pages({ after }: { after?: () => void }) {
+  const { search } = useLocation()
+  const { building } = useScope()
+  const alerts = useAnomalies(building).data?.filter((a) => a.status === 'OPEN').length ?? 0
+  const waiting = usePending(building).data?.length ?? 0
+  const badge: Record<string, [number, string]> = { '/anomalies': [alerts, 'open'], '/decisions': [waiting, 'waiting'] }
+  return (
+    <nav aria-label="Pages" className="pages">
+      {GROUPS.map((g) => (
+        <div key={g.name}>
+          <p className="pages-group">{g.name}</p>
+          {g.pages.map(({ to, name, icon: Icon }) => {
+            const [n, what] = badge[to] ?? [0, '']
+            return <NavLink key={to} end to={to + carry(search)} onClick={after}><Icon /><span>{name}</span>{n > 0 && <span className="badge">{n}<span className="sr"> {what}</span></span>}</NavLink>
+          })}
+        </div>
+      ))}
+    </nav>
+  )
+}
+
 export function Shell() {
   const link = useEventStream()
   const { search, pathname } = useLocation()
   const [open, setOpen] = useState(false)
-  const kept = carry(search)
 
   useEffect(() => {
-    const name = PAGES.find(([to]) => to === pathname)?.[1]
+    const name = GROUPS.flatMap((g) => g.pages).find((p) => p.to === pathname)?.name
     document.title = name ? `${name} | BuildingMind` : 'BuildingMind'
     window.scrollTo(0, 0)
   }, [pathname])
 
-  const links = (after?: () => void) => PAGES.map(([to, name]) => <NavLink key={to} end to={to + kept} onClick={after}>{name}</NavLink>)
+  const brand = (
+    <Link to={`/${carry(search)}`} className="brand" aria-label="BuildingMind, overview" onClick={() => setOpen(false)}>
+      <span className="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 26V13l9-6.500 9 6.500v13M7 19.500h18" fill="none" stroke="currentColor" strokeWidth="2.600" /></svg></span>BuildingMind
+    </Link>
+  )
+  const foot = <div className="side-foot"><Status tone={LINK[link].tone}>{LINK[link].text}</Status><p className="small soft">Recorded data, replayed. No real equipment is controlled.</p></div>
   return (
-    <>
+    <div className="shell">
       <a className="skip" href="#main">Skip to content</a>
-      <header className="top">
-        <div className="top-in">
-          <Link to={`/${kept}`} className="brand" aria-label="BuildingMind, command page">
-            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 27V12L16 5l11 7v15M5 19.500h22" fill="none" stroke="currentColor" strokeWidth="2.400" /><path d="M20.500 2v28" stroke="#f2c200" strokeWidth="2.600" /></svg>
-            <span className="word">BuildingMind</span>
-          </Link>
+      <aside className="side">{brand}<Pages />{foot}</aside>
+      <Drawer anchor="left" open={open} onClose={() => setOpen(false)} slotProps={{ paper: { className: 'side drawer' } }}>{brand}<Pages after={() => setOpen(false)} />{foot}</Drawer>
+      <div className="work">
+        <header className="top">
+          <button type="button" className="tool menu-button" aria-label="Open menu" aria-expanded={open} onClick={() => setOpen(true)}><MenuIcon /></button>
           <BuildingPicker />
-          <nav className="nav" aria-label="Pages">{links()}</nav>
-          <div className="top-tools">
-            <Notices link={link} /><Account />
-            <button type="button" className="tool menu-button" aria-label="Open menu" aria-expanded={open} onClick={() => setOpen(true)}><MenuIcon /></button>
-          </div>
-        </div>
-      </header>
-      <Drawer anchor="right" open={open} onClose={() => setOpen(false)} slotProps={{ paper: { className: 'drawer stage' } }}>
-        <nav aria-label="Pages" className="drawer-nav">{links(() => setOpen(false))}</nav>
-      </Drawer>
-      <main id="main" tabIndex={-1} style={{ outline: 'none' }}><Outlet key={pathname} /></main>
-      <ReplayRail />
-    </>
+          <MomentBar />
+          <div className="top-tools"><Notices link={link} /><Account /></div>
+        </header>
+        <main id="main" tabIndex={-1} style={{ outline: 'none' }}><Outlet key={pathname} /></main>
+      </div>
+    </div>
   )
 }

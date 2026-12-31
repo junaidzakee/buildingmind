@@ -7,7 +7,7 @@ export function NotFoundPage() {
   return (
     <div className="page">
       <PageHead title="There is no page at this address"><p>The link may be old. The building and moment you chose are kept.</p></PageHead>
-      <Link className="btn fill" to={`/${carry(search)}`}>Go to Command</Link>
+      <Link className="btn fill" to={`/${carry(search)}`}>Go to the overview</Link>
     </div>
   )
 }

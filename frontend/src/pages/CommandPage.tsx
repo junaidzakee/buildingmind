@@ -1,26 +1,25 @@
 import { useMemo, type ReactNode } from 'react'
-import { Link, useLocation } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { carry, useScope } from '@/app/scope'
 import { cycleStatus, languageModel } from '@/features/agent/logic'
-import { ProcessLine } from '@/features/agent/ProcessLine'
 import { useCycles, usePending, usePolicy } from '@/features/agent/queries'
 import { severityTone, useAnomalies } from '@/features/anomalies/queries'
 import { HeatScale, Section } from '@/features/buildings/Section'
-import { loadOf, useBuilding, useBuildingState, useModels, usePoints, useSummedSeries, useZoneNames } from '@/features/buildings/queries'
+import { loadOf, useBuilding, useBuildingState, useModels, usePoints, useSummedSeries, useZoneNames, zoneName } from '@/features/buildings/queries'
 import { useComfort } from '@/features/comfort/queries'
 import { LoadChart, nearPoints } from '@/features/forecasting/LoadChart'
 import { useCurve, useForecast } from '@/features/forecasting/queries'
 import { ApiError } from '@/shared/api/errors'
-import { algorithm, count, degC, kw, NONE, num, words } from '@/shared/lib/format'
+import { algorithm, count, degC, kw, NONE, num, signed, words } from '@/shared/lib/format'
 import { DAY, STEP, dayClock } from '@/shared/lib/time'
-import { Block, Empty, Load, PageHead, Problem, Reading, Status, Wait, type Tone } from '@/shared/ui/blocks'
-import { Prov } from '@/shared/ui/provenance'
+import { Block, Empty, Load, Problem, Status, Wait, type Tone } from '@/shared/ui/blocks'
 
-/** Everything at one moment: the load, the rooms, what needs a person, and what is running. */
+/** The start page: the building, four numbers, the energy curve and what needs a person. */
 export function CommandPage() {
   const { building, moment, momentIso } = useScope()
   const { search } = useLocation()
-  const to = (path: string) => path + carry(search)
+  const navigate = useNavigate()
+  const to = (path: string, extra?: string) => { const kept = carry(search); return path + kept + (extra ? `${kept ? '&' : '?'}${extra}` : '') }
   const detail = useBuilding(building)
   const points = usePoints(building)
   const state = useBuildingState(building, momentIso)
@@ -32,98 +31,130 @@ export function CommandPage() {
   const now = useForecast(building, load?.target, moment)
   const ahead = useCurve(building, load?.target, 1440, moment, moment + DAY)
   const comfort = useComfort(building, detail.data?.zones.map((z) => z.id), momentIso)
+  const events = useAnomalies(building)
+  const pending = usePending(building)
 
-  const current = past.data?.findLast((p) => p.v !== null)
+  const at = (t: number) => past.data?.find((p) => p.t === t)?.v ?? null
+  const current = at(moment) ?? past.data?.findLast((p) => p.v !== null)?.v ?? null
+  const yesterday = at(moment - DAY)
+  const change = current !== null && yesterday ? ((current - yesterday) / Math.abs(yesterday)) * 100 : 0
   const hour = now.data?.forecasts.find((f) => f.horizon_min === 60)
   const near = useMemo(() => (now.data ? nearPoints(now.data.forecasts, Date.parse(now.data.issue_time)) : []), [now.data])
   const lost = now.error ?? ahead.error
+  const open = events.data?.filter((a) => a.status === 'OPEN') ?? []
+  const urgent = open.filter((a) => a.severity === 'HIGH' || a.severity === 'CRITICAL').length
+  const waiting = pending.data?.length ?? 0
+  const felt = comfort.data?.forecasts.map((f) => f.forecast.find((p) => p.horizon_min === 60)).filter((p) => p !== undefined) ?? []
+  const outside = felt.filter((p) => !p.within_limits).length
+  const simulates = Boolean(state.data?.twin_model)
 
   return (
     <div className="page">
-      <PageHead title={current ? <>{name} is using {kw(current.v)} kW{hour ? <>, and {kw(hour.value)} kW is expected in an hour</> : null}</> : name}>
-        <p>{dayClock(moment, zone)}, {zone.replace('_', ' ')} time. {load?.metered === 'rooms' ? 'This building has no main meter: the load is the sum of its room meters.' : load?.target === 'electric_power_gross' ? 'Load before solar production.' : 'Electricity at the main meter.'}</p>
-      </PageHead>
+      <section className="hero" aria-label="The building now">
+        <div className="hero-text">
+          <h1>{name}</h1>
+          <p>{waiting ? `${count(waiting, 'recommendation')} ${waiting === 1 ? 'waits' : 'wait'} for your decision.` : outside ? `${count(outside, 'room')} will be outside the comfort limits in an hour.` : urgent ? `${count(urgent, 'serious alert')} in the record to look into.` : 'Nothing urgent at this moment.'} This is how the building was at {dayClock(moment, zone)}.</p>
+          <p className="row" style={{ gap: 8 }}>
+            {detail.data && <span className="pill">{count(detail.data.zones.length, 'room')}</span>}
+            {state.data?.weather?.outdoor_temperature_degc != null && <span className="pill">{degC(state.data.weather.outdoor_temperature_degc)} °C outside</span>}
+            <span className="pill">{zone.replace('_', ' ')} time</span>
+          </p>
+          <div className="row">
+            {waiting ? <Link className="btn fill" to={to('/decisions')}>Review the recommendation</Link> : simulates ? <Link className="btn fill" to={to('/twin')}>Try a what-if</Link> : <Link className="btn fill" to={to('/comfort')}>See the rooms</Link>}
+            <Link className="btn" to={to('/buildings')}>Change building</Link>
+          </div>
+        </div>
+        <div>
+          {detail.data && state.data ? <Section building={detail.data} state={state.data} roomHeight={detail.data.zones.length > 5 ? 100 : 150} onSelect={(z) => navigate(to('/comfort', `zone=${z}`))} /> : state.error ? <Problem error={state.error} retry={() => state.refetch()} /> : <Wait height={240} />}
+          <div className="row between" style={{ marginTop: 8 }}><span className="small soft">Choose a room to look closer</span><HeatScale /></div>
+        </div>
+      </section>
 
-      <div className="grid split-7-5 command-top">
-        <Block title="Energy, the day before and the day ahead" aside={<Link className="link small" to={to('/forecast')}>Open forecasting</Link>}>
-          {past.error ? <Problem error={past.error} retry={past.refetch} /> : !past.data ? <Wait height={400} /> : (
-            <LoadChart measured={past.data.filter((p) => p.t <= moment)} predicted={ahead.data ?? []} near={near} moment={moment} zone={zone} height={372} until={load?.target ? moment + DAY : undefined} label={`${load?.label ?? 'Load'} of ${name}, measured and predicted`} />
-          )}
-          {load?.target ? (
-            lost ? <div style={{ marginTop: 12 }}><Problem error={lost} retry={() => { void now.refetch(); void ahead.refetch() }} /></div>
-              : <p className="small soft" style={{ marginTop: 10 }}>{ahead.isFetching ? 'Asking the model for the day ahead…' : 'Each point of the dashed line was forecast 24 hours before its own time. The circles are the forecasts for the next hour.'}</p>
-          ) : load && <div style={{ marginTop: 12 }}><Empty title="No energy forecast for this building">The forecasting models learn from a building-level meter, and this record has none.</Empty></div>}
-        </Block>
-
-        <Block title="The building now" note="Schematic section, room colour is measured air temperature" aside={<HeatScale />}>
-          <Load query={state} height={330}>{(s) => (
-            <div className="stack">
-              {detail.data ? <Section building={detail.data} state={s} roomHeight={detail.data.zones.length > 5 ? 96 : 128} /> : <Wait height={300} />}
-              <NowReadings state={s} comfort={comfort} />
-            </div>
-          )}</Load>
-        </Block>
+      <div className="kpis">
+        <Kpi to={to('/buildings')} label="Using now" value={kw(current)} unit="kW" note={current !== null && yesterday ? (Math.abs(change) < 0.5 ? 'Same as yesterday at this time' : `${signed(change, 0)}% against yesterday, same time`) : load?.metered === 'rooms' ? 'Sum of the room meters' : 'Measured'} />
+        <Kpi to={to('/forecast')} label="Expected in one hour" value={load && !load.target ? 'No forecast' : kw(hour?.value)} unit={hour ? 'kW' : undefined} note={load && !load.target ? 'This building has no main meter' : hour?.lower != null && hour.upper != null ? `Between ${kw(hour.lower)} and ${kw(hour.upper)} kW` : now.error ? 'The model is not answering' : 'Forecast'} />
+        <Kpi to={to('/comfort')} label="Comfort in one hour" value={felt.length ? (outside ? `${outside} of ${felt.length} rooms off` : 'All rooms fine') : comfort.error ? 'No forecast' : NONE} note={felt.length ? 'Forecast against the comfort limits' : comfort.error ? 'Occupancy was not measured here' : 'Asking the model'} />
+        <Kpi to={to('/anomalies')} label="Open alerts" value={events.data ? String(open.length) : NONE} note={events.data ? (urgent ? `${urgent} high or critical` : 'None high or critical') : 'Loading'} />
       </div>
 
-      <div className="grid split-8-4" style={{ marginTop: 'clamp(30px, 4vw, 56px)' }}>
-        <Attention building={building} to={to} />
+      <div className="grid split-8-4">
+        <Block title="Energy" note={`Yesterday until tomorrow. ${load?.target === 'electric_power_gross' ? 'Load before solar production.' : load?.metered === 'rooms' ? 'Sum of the room meters.' : 'Electricity at the main meter.'}`} aside={<Link className="link small" to={to('/forecast')}>Open forecast</Link>}>
+          {past.error ? <Problem error={past.error} retry={past.refetch} /> : !past.data ? <Wait height={380} /> : (
+            <LoadChart measured={past.data.filter((p) => p.t <= moment)} predicted={ahead.data ?? []} near={near} moment={moment} zone={zone} height={350} until={load?.target ? moment + DAY : undefined} label={`${load?.label ?? 'Load'} of ${name}, measured and predicted`} />
+          )}
+          {load?.target ? (lost ? <Problem error={lost} retry={() => { void now.refetch(); void ahead.refetch() }} /> : ahead.isFetching && <p className="small soft">Asking the model for the day ahead…</p>)
+            : load && <p className="small soft">No forecast here: the models learn from a main meter, and this building has none.</p>}
+        </Block>
+        <Insights building={building} to={to} />
+      </div>
+
+      <div className="grid split-8-4 gap-top">
+        <Rooms building={building} to={to} comfort={comfort} />
         <Readiness building={building} forecast={now} hasTarget={Boolean(load?.target)} points={points.isPending} comfort={comfort} twin={state.data?.twin_model} />
       </div>
-
-      <div style={{ marginTop: 'clamp(30px, 4vw, 56px)' }}><LatestDecision building={building} to={to} /></div>
     </div>
   )
 }
 
-function NowReadings({ state, comfort }: { state: NonNullable<ReturnType<typeof useBuildingState>['data']>; comfort: ReturnType<typeof useComfort> }) {
-  const sensed = state.zones.filter((z) => z.occupancy)
-  const occupied = sensed.filter((z) => z.occupancy?.presence).length
-  const people = sensed.every((z) => z.occupancy?.count != null) && sensed.length ? sensed.reduce((s, z) => s + (z.occupancy?.count ?? 0), 0) : null
-  const b = state.building
-  const heatIn = b?.heating_power_kw
-  const coolIn = b?.cooling_power_kw
-  const temps = state.zones.map((z) => z.air_temperature_degc).filter((t): t is number => t !== null)
-  const pmv = comfort.data?.forecasts.map((f) => f.forecast.find((p) => p.horizon_min === 60)).filter((p) => p !== undefined) ?? []
-  const outside = pmv.filter((p) => !p.within_limits).length
+function Kpi({ to, label, value, unit, note }: { to: string; label: string; value: string; unit?: string; note: string }) {
+  return <Link className="kpi" to={to}><span>{label}</span><span className="figure-value">{value}{unit && value !== NONE && <small>{unit}</small>}</span><span>{note}</span></Link>
+}
+
+/** What a person should look at, most pressing first. */
+function Insights({ building, to }: { building: string; to: (p: string, extra?: string) => string }) {
+  const pending = usePending(building)
+  const anomalies = useAnomalies(building)
+  const cycles = useCycles(building)
+  const room = useZoneNames(building)
+  const zone = useBuilding(building).data?.timezone ?? 'UTC'
+  const rank = { CRITICAL: 3, HIGH: 2, MEDIUM: 1, LOW: 0 }
+  const top = (anomalies.data?.filter((a) => a.status === 'OPEN') ?? []).sort((a, b) => rank[b.severity] - rank[a.severity] || Date.parse(b.started_at) - Date.parse(a.started_at)).slice(0, pending.data?.length ? 1 : 2)
+  const last = cycles.data?.[0]
   return (
-    <dl className="readings">
-      <Reading label="Rooms" value={temps.length ? `${degC(Math.min(...temps))} to ${degC(Math.max(...temps))}` : NONE} unit="°C" />
-      {sensed.length > 0 && <Reading label={people !== null ? 'People counted' : 'Rooms occupied'} value={people !== null ? num(people, 0) : `${occupied} of ${sensed.length}`} />}
-      {b?.hvac_power_kw != null ? <Reading label="Heating and cooling" value={kw(b.hvac_power_kw)} unit="kW" />
-        : heatIn != null || coolIn != null ? <Reading label={(coolIn ?? 0) > (heatIn ?? 0) ? 'Cooling delivered' : 'Heating delivered'} value={kw(Math.max(heatIn ?? 0, coolIn ?? 0))} unit="kW" /> : null}
-      {pmv.length > 0 && <Reading label="Comfort in an hour" value={outside ? `${outside} of ${pmv.length} outside` : 'Within limits'} mark={<Prov kind="predicted" />} />}
-    </dl>
+    <Block title="Needs a look" aside={<Link className="link small" to={to('/anomalies')}>All alerts</Link>}>
+      <Load query={anomalies} height={300}>{() => (
+        <div className="insights">
+          {pending.data?.map((r) => (
+            <article className="insight" key={r.id}>
+              <h3>{count(r.actions.length, 'action')} recommended</h3>
+              <Status tone="warning">Waits for approval</Status>
+              <p>{num(r.expected_saving_pct, 1)}% saving expected in the simulation. Nothing is applied until somebody approves it.</p>
+              <div><Link className="btn" to={to('/decisions')}>Review</Link></div>
+            </article>
+          ))}
+          {top.map((a) => (
+            <article className="insight" key={a.id}>
+              <h3>{words(a.anomaly_type)}{a.zone_id ? `, ${room(a.zone_id)}` : ''}</h3>
+              <span className="row small" style={{ gap: 10 }}><Status tone={severityTone[a.severity]}>{words(a.severity)}</Status><time className="soft" dateTime={a.started_at}>{dayClock(a.started_at, zone)}</time></span>
+              <p>{a.zone_id ? a.explanation.summary.replace(`zone ${a.zone_id}`, room(a.zone_id)) : a.explanation.summary}</p>
+              <div><Link className="btn" to={to('/anomalies', `event=${a.id}`)}>Look into it</Link></div>
+            </article>
+          ))}
+          {!top.length && !pending.data?.length && <Empty title="Nothing is waiting">No open alert and no recommendation for this building.</Empty>}
+          {last && <p className="small soft">Latest decision: {cycleStatus(last).text.toLowerCase()}. <Link className="link" to={to('/decisions', `cycle=${last.cycle_id}`)}>See it</Link></p>}
+        </div>
+      )}</Load>
+    </Block>
   )
 }
 
-function Attention({ building, to }: { building: string; to: (p: string) => string }) {
-  const pending = usePending(building)
-  const anomalies = useAnomalies(building)
-  const room = useZoneNames(building)
-  const open = anomalies.data?.filter((a) => a.status === 'OPEN') ?? []
-  const rank = { CRITICAL: 3, HIGH: 2, MEDIUM: 1, LOW: 0 }
-  const top = [...open].sort((a, b) => rank[b.severity] - rank[a.severity] || Date.parse(b.started_at) - Date.parse(a.started_at)).slice(0, 5)
-  const zone = useBuilding(building).data?.timezone ?? 'UTC'
+function Rooms({ building, to, comfort }: { building: string; to: (p: string, extra?: string) => string; comfort: ReturnType<typeof useComfort> }) {
+  const { momentIso } = useScope()
+  const detail = useBuilding(building)
+  const state = useBuildingState(building, momentIso)
   return (
-    <Block title="Needs a person" note={anomalies.data ? `${count(open.length, 'open anomaly', 'open anomalies')} in the record, ${count(pending.data?.length ?? 0, 'recommendation')} waiting` : undefined}
-      aside={<Link className="link small" to={to('/anomalies')}>All anomalies</Link>}>
-      <Load query={anomalies} height={220}>{() => (
-        <ul className="attention">
-          {pending.data?.map((r) => (
-            <li key={r.id}><Link to={to('/decisions')}>
-              <Status tone="warning">Approval</Status>
-              <span><b>{count(r.actions.length, 'action')} recommended, {num(r.expected_saving_pct, 1)}% expected</b><span className="small soft">Simulated saving. Nothing is applied until somebody approves it.</span></span>
-            </Link></li>
-          ))}
-          {top.map((a) => (
-            <li key={a.id}><Link to={`${to('/anomalies')}${to('').includes('?') ? '&' : '?'}event=${a.id}`}>
-              <Status tone={severityTone[a.severity]}>{words(a.severity)}</Status>
-              <span><b>{words(a.anomaly_type)}{a.zone_id ? `, ${room(a.zone_id)}` : ''}</b><span className="small soft">{a.zone_id ? a.explanation.summary.replace(`zone ${a.zone_id}`, room(a.zone_id)) : a.explanation.summary}</span></span>
-              <time className="small soft" dateTime={a.started_at}>{dayClock(a.started_at, zone)}</time>
-            </Link></li>
-          ))}
-          {!top.length && !pending.data?.length && <Empty title="Nothing is waiting">No open anomaly and no recommendation for this building.</Empty>}
-        </ul>
+    <Block title="Rooms" aside={<Link className="link small" to={to('/comfort')}>Open comfort</Link>}>
+      <Load query={state} height={180}>{(s) => (
+        <div className="table-wrap"><table>
+          <thead><tr><th>Room</th><th className="n">Now, °C</th><th>People</th><th>Comfort in one hour</th></tr></thead>
+          <tbody>{detail.data?.zones.map((z) => {
+            const r = s.zones.find((q) => q.zone_id === z.id)
+            const p = comfort.data?.forecasts.find((f) => f.zone_id === z.id)?.forecast.find((q) => q.horizon_min === 60)
+            return <tr key={z.id}><td><Link className="link" to={to('/comfort', `zone=${z.id}`)}>{zoneName(z)}</Link></td><td className="n">{degC(r?.air_temperature_degc)}</td>
+              <td>{r?.occupancy ? (r.occupancy.presence ? (r.occupancy.count != null ? num(r.occupancy.count, 0) : 'Occupied') : 'Empty') : 'Not measured'}</td>
+              <td>{p ? <Status tone={p.within_limits ? 'good' : 'serious'}>{words(p.comfort_class)}</Status> : <span className="soft">No forecast</span>}</td></tr>
+          })}</tbody>
+        </table></div>
       )}</Load>
     </Block>
   )
@@ -155,29 +186,8 @@ function Readiness({ building, forecast, hasTarget, points, comfort, twin }: {
     ['Decisions', policy.data ? (policy.data.kill_switch ? { tone: 'critical', text: 'Stopped by the kill switch' } : { tone: 'good', text: llm ? `Ready, last explained by ${llm}` : 'Ready' }) : word(policy, '')],
   ]
   return (
-    <Block title="What is running">
+    <Block title="System">
       <dl className="readiness">{rows.map(([k, v]) => <div key={k}><dt>{k}</dt><dd><Status tone={v.tone}>{v.text}</Status></dd></div>)}</dl>
     </Block>
   )
 }
-
-function LatestDecision({ building, to }: { building: string; to: (p: string) => string }) {
-  const cycles = useCycles(building)
-  const zone = useBuilding(building).data?.timezone ?? 'UTC'
-  return (
-    <Block title="Latest decision" aside={<Link className="link small" to={to('/decisions')}>Open decisions</Link>}>
-      <Load query={cycles} height={150}>{(all) => {
-        const c = all[0]
-        if (!c) return <Empty title="No decision has been asked for yet">An operator can start one on the decisions page.</Empty>
-        const s = cycleStatus(c)
-        return (
-          <div className="stack">
-            <p className="row"><Status tone={s.tone}>{s.text}</Status><span className="soft">{words(c.policy)}, about {c.simulation_time ? dayClock(c.simulation_time, zone) : 'an unknown moment'}</span></p>
-            <ProcessLine cycle={c} />
-          </div>
-        )
-      }}</Load>
-    </Block>
-  )
-}
-

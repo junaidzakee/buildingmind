@@ -68,12 +68,11 @@ export function Chart({ option, height = 300, label, legend, table, controls, on
 }
 
 export type ChartTone = { text: string; line: string; strong: string; sheet: string }
-export const dark: ChartTone = { text: colour.stageSoft, line: colour.stageLine, strong: colour.stageText, sheet: '#182628' }
-export const light: ChartTone = { text: colour.soft, line: colour.faint, strong: colour.ink, sheet: '#ffffff' }
+export const plain: ChartTone = { text: colour.soft, line: colour.faint, strong: colour.ink, sheet: '#1f1f23' }
 
 export const textStyle = { fontFamily: "'IBM Plex Sans', sans-serif", fontSize: 12.5 }
 
-export function timeAxis(tone: ChartTone = light, extra: object = {}) {
+export function timeAxis(tone: ChartTone = plain, extra: object = {}) {
   return {
     type: 'time', axisLine: { lineStyle: { color: tone.text } }, axisTick: { show: false }, splitLine: { show: false },
     axisLabel: { color: tone.text, ...textStyle, hideOverlap: true, formatter: { day: '{d} {MMM}', hour: '{HH}:{mm}', minute: '{HH}:{mm}', month: '{MMM} {yyyy}', year: '{yyyy}' } },
@@ -81,18 +80,18 @@ export function timeAxis(tone: ChartTone = light, extra: object = {}) {
   }
 }
 
-export function valueAxis(name: string, tone: ChartTone = light, extra: object = {}) {
+export function valueAxis(name: string, tone: ChartTone = plain, extra: object = {}) {
   return {
     type: 'value', name, nameTextStyle: { color: tone.text, ...textStyle, align: 'left', padding: [0, 0, 4, -34] }, scale: true,
     axisLabel: { color: tone.text, ...textStyle }, splitLine: { lineStyle: { color: tone.line } }, axisLine: { show: false }, ...extra,
   }
 }
 
-export function tooltip(tone: ChartTone = light, extra: object = {}) {
+export function tooltip(tone: ChartTone = plain, extra: object = {}) {
   return {
-    trigger: 'axis', confine: true, backgroundColor: tone.sheet, borderColor: tone.text, borderWidth: 1, padding: [8, 12],
+    trigger: 'axis', confine: true, backgroundColor: tone.sheet, borderColor: '#3a3a41', borderWidth: 1, padding: [8, 12],
     textStyle: { color: tone.strong, ...textStyle }, axisPointer: { type: 'line', lineStyle: { color: tone.text, width: 1 } },
-    extraCssText: 'border-radius:2px;box-shadow:0 8px 24px rgba(16,27,28,.16)', ...extra,
+    extraCssText: 'border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.6)', ...extra,
   }
 }
 
@@ -114,7 +113,7 @@ export function band(name: string, points: { t: number; lower: number; upper: nu
 }
 
 /** The replay moment inside a chart. */
-export function momentLine(wall: number, tone: ChartTone = light, atEnd = false, label = 'Replay moment') {
+export function momentLine(wall: number, tone: ChartTone = plain, atEnd = false, label = 'Replay moment') {
   return {
     silent: true, symbol: 'none', animation: false, data: [{ xAxis: wall }], lineStyle: { color: colour.playhead, width: 3, type: 'solid' },
     label: { formatter: label, position: 'insideEndTop', rotate: 0, color: tone.strong, ...textStyle, distance: [6, 4], align: atEnd ? 'right' : 'left' },

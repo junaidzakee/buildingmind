@@ -4,7 +4,8 @@ import { create } from 'zustand'
 import { useBuildings, useRecord, useSummedSeries } from '@/features/buildings/queries'
 import type { Sample } from '@/shared/lib/series'
 import { DAY, HOUR, STEP, day, dayClock, fromInput, toInput, toStep, weekday } from '@/shared/lib/time'
-import { useScope } from './scope'
+import { ClockIcon, DownIcon, LeftIcon, PauseIcon, PlayIcon, RightIcon } from '@/shared/ui/icons'
+import { openingMoment, useScope } from './scope'
 
 export const useReplay = create<{ playing: boolean; set: (playing: boolean) => void }>((set) => ({
   playing: false, set: (playing) => set({ playing }),
@@ -60,17 +61,17 @@ function Track({ data, start, end, moment, label, text, big, onSeek, marks, usab
       onPointerUp={(e) => { if (held !== null) { onSeek(read(e)); setHeld(null) } }}
       onPointerCancel={() => setHeld(null)}
     >
-      <rect width={W} height={H} fill="#182628" />
-      {marks.map((m) => <line key={m.t} x1={pos(m.t)} x2={pos(m.t)} y1="0" y2={H} stroke="#2c3b3c" vectorEffect="non-scaling-stroke"><title>{m.text}</title></line>)}
-      <path d={path} fill="#5f7774" />
-      {usable && <line x1={Math.max(0, pos(usable.start))} x2={Math.min(W, pos(usable.end))} y1={H - 1} y2={H - 1} stroke="#f2c200" strokeWidth="2" vectorEffect="non-scaling-stroke"><title>Scenarios and decisions can be run here</title></line>}
-      <line x1={x} x2={x} y1="0" y2={H} stroke="#f2c200" strokeWidth="3" vectorEffect="non-scaling-stroke" />
+      <rect width={W} height={H} fill="#1f1f23" />
+      {marks.map((m) => <line key={m.t} x1={pos(m.t)} x2={pos(m.t)} y1="0" y2={H} stroke="#2c2c31" vectorEffect="non-scaling-stroke"><title>{m.text}</title></line>)}
+      <path d={path} fill="#6b6b74" />
+      {usable && <line x1={Math.max(0, pos(usable.start))} x2={Math.min(W, pos(usable.end))} y1={H - 1} y2={H - 1} stroke="#f0843f" strokeWidth="2" vectorEffect="non-scaling-stroke"><title>Scenarios and decisions can be run here</title></line>}
+      <line x1={x} x2={x} y1="0" y2={H} stroke="#8b5cf6" strokeWidth="3" vectorEffect="non-scaling-stroke" />
     </svg>
   )
 }
 
-/** The transport of the whole app: the measured record, and the moment every page shows. */
-export function ReplayRail() {
+/** The moment every page shows: one step back or forward, play, or choose any point of the record. */
+export function MomentBar() {
   const { building, moment, go } = useScope()
   const { data: buildings } = useBuildings()
   const zone = buildings?.find((b) => b.id === building)?.timezone ?? 'UTC'
@@ -111,40 +112,37 @@ export function ReplayRail() {
   const now = `${weekday(moment, zone)} ${dayClock(moment, zone)}`
 
   return (
-    <section className="rail" aria-label="Replay of the measured record">
-      <div className="rail-now">
-        <div>
-          <span className="label">Replaying recorded data</span><br />
-          <button type="button" className="moment" onClick={(e) => setAnchor(e.currentTarget)} aria-haspopup="dialog">{now}</button>
+    <section className="moment-bar" aria-label="Replay of the measured record">
+      <button type="button" className="tool" onClick={() => seek(moment - HOUR)} aria-label="Back one hour" title="Back one hour"><LeftIcon /></button>
+      <button type="button" className="moment" onClick={(e) => setAnchor(e.currentTarget)} aria-haspopup="dialog" title="Choose another moment"><ClockIcon /><span><span className="sr">Showing </span>{now}</span><DownIcon /></button>
+      <button type="button" className="tool" onClick={() => seek(moment + HOUR)} aria-label="Forward one hour" title="Forward one hour"><RightIcon /></button>
+      <button type="button" className="tool play" aria-pressed={playing} onClick={() => set(!playing)} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play the record, 15 minutes every 3 seconds'}>{playing ? <PauseIcon /> : <PlayIcon />}</button>
+      <Popover open={Boolean(anchor)} anchorEl={anchor} onClose={() => setAnchor(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }} transformOrigin={{ vertical: 'top', horizontal: 'center' }}
+        slotProps={{ paper: { role: 'dialog', 'aria-label': 'Choose a moment', className: 'moment-panel' } }}>
+        <div className="stack">
+          <div><h2>Which moment do you want to see?</h2><p className="small soft">The dashboard replays recorded data from {day(start, zone)} to {day(end - STEP, zone)}. Every page follows the moment you choose.</p></div>
+          <form key={moment} className="moment-form" onSubmit={(e) => {
+            e.preventDefault()
+            const t = fromInput(String(new FormData(e.currentTarget).get('at')), zone)
+            if (Number.isFinite(t)) { seek(t); setAnchor(null) }
+          }}>
+            <label className="field"><span>Date and time ({zone.replace('_', ' ')})</span>
+              <input name="at" type="datetime-local" step={900} defaultValue={toInput(moment, zone)} min={toInput(start, zone)} max={toInput(end - STEP, zone)} required />
+            </label>
+            <button className="btn fill" type="submit">Go</button>
+          </form>
+          <div className="track"><span>This week. Drag the marker.</span>
+            <Track data={hourly.data ?? []} start={weekStart} end={weekStart + 7 * DAY} moment={moment} label="Replay moment in this week" text={now} big={DAY} onSeek={seek} marks={days} />
+          </div>
+          <div className="track"><span>The whole record{building === 'b-robod' ? '' : '. The orange line marks where scenarios and decisions can run'}</span>
+            <Track data={record.daily} start={start} end={end} moment={moment} label="Replay moment in the whole record" text={now} big={30 * DAY} onSeek={seek} marks={years} usable={building === 'b-robod' ? undefined : SCENARIOS} />
+          </div>
+          <div className="row">
+            <button type="button" className="btn" onClick={() => seek(moment - DAY)}>One day back</button>
+            <button type="button" className="btn" onClick={() => seek(moment + DAY)}>One day on</button>
+            <button type="button" className="link" onClick={() => seek(openingMoment(building))}>Back to the start moment</button>
+          </div>
         </div>
-        <div className="rail-steps">
-          <button type="button" className="far" onClick={() => seek(moment - DAY)} aria-label="Back one day">−1 d</button>
-          <button type="button" onClick={() => seek(moment - HOUR)} aria-label="Back one hour">−1 h</button>
-          <button type="button" className="play" aria-pressed={playing} onClick={() => set(!playing)}>{playing ? 'Pause' : 'Play'}</button>
-          <button type="button" onClick={() => seek(moment + HOUR)} aria-label="Forward one hour">+1 h</button>
-          <button type="button" className="far" onClick={() => seek(moment + DAY)} aria-label="Forward one day">+1 d</button>
-        </div>
-      </div>
-      <div className="rail-tracks">
-        <div className="track record"><span>Record</span>
-          <Track data={record.daily} start={start} end={end} moment={moment} label="Replay moment in the whole record" text={now} big={30 * DAY} onSeek={seek} marks={years} usable={building === 'b-robod' ? undefined : SCENARIOS} />
-        </div>
-        <div className="track"><span>Week</span>
-          <Track data={hourly.data ?? []} start={weekStart} end={weekStart + 7 * DAY} moment={moment} label="Replay moment in this week" text={now} big={DAY} onSeek={seek} marks={days} />
-        </div>
-      </div>
-      <Popover open={Boolean(anchor)} anchorEl={anchor} onClose={() => setAnchor(null)} anchorOrigin={{ vertical: 'top', horizontal: 'left' }} transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}>
-        <form className="stack" style={{ padding: 18, width: 290 }} onSubmit={(e) => {
-          e.preventDefault()
-          const t = fromInput(String(new FormData(e.currentTarget).get('at')), zone)
-          if (Number.isFinite(t)) { seek(t); setAnchor(null) }
-        }}>
-          <label className="field"><span>Go to ({zone.replace('_', ' ')} time)</span>
-            <input name="at" type="datetime-local" step={900} defaultValue={toInput(moment, zone)} min={toInput(start, zone)} max={toInput(end - STEP, zone)} required autoFocus />
-          </label>
-          <p className="small soft">The record runs from {day(start, zone)} to {day(end - STEP, zone)}.</p>
-          <button className="btn fill" type="submit">Go to this moment</button>
-        </form>
       </Popover>
     </section>
   )

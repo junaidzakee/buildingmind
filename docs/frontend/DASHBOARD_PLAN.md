@@ -29,32 +29,30 @@ Facts that shape the design:
 had a controller for it. It is implemented as a read-only pass-through with **no contract or schema change**. The training
 and activation routes stay unimplemented: activation is a deliberate manual step.
 
-## 2. Design direction: the survey sheet
+## 2. Design direction: dark operations view
 
-The interface borrows from architectural section drawings and measuring instruments, not from admin templates.
+Redesigned at the owner's request after the first version ("survey sheet", light) was found confusing. One dark theme.
 
-- **Replay rail** (signature element). A dark strip along the bottom holds the whole measured record of the building. Its
-  yellow playhead is the moment every page shows. Drag it, step it or let it run.
+- **Sidebar with named pages** in three groups: Look, Understand, Act. Open alerts and waiting decisions are counted there.
+- **Time control in the top bar**: one hour back or on, play, and a panel with the date and the whole measured record.
+- **Every page starts the same way**: its name, one sentence with the present answer, then tabs. One part is shown at a time.
 - **Provenance is the colour system.** One meaning, one mark, everywhere:
 
   | Meaning | Colour | Mark |
   | --- | --- | --- |
-  | Measured | ink | solid line |
-  | Predicted | cobalt, as in a blueprint | dashed line and interval band |
-  | Simulated | plum | dotted line, hatched fill |
+  | Measured | white | solid line |
+  | Predicted | orange | dashed line and interval band |
+  | Simulated | teal | dotted line, hatched fill |
 
+  The replay moment is a purple line. Orange is also the accent of buttons; severities carry their own shapes.
 - **Section drawing.** Each building is drawn from its real zones; room colour is measured air temperature.
-- **Rules, not cards.** Sections are separated by hairlines and whitespace on a cool mineral ground. Corners are square to
-  2 px. No gradients, glow or glass.
-- **Type.** Archivo at expanded width for headings and figures, IBM Plex Sans for text and tabular numbers.
-- **Each page has its own composition.** The digital twin is a dark drawing stage, decisions are a process line, anomalies
-  are a time field.
+- **Type.** Archivo for headings and figures, IBM Plex Sans for text and tabular numbers.
 
 ## 3. Structure
 
 ```text
 frontend/src/
-  app/       providers, router, theme, shell (header, replay rail, notifications)
+  app/       providers, router, theme, shell (sidebar, top bar, time control, notifications)
   pages/     one file per route, composition only
   features/  buildings, forecasting, comfort, anomalies, twin, agent: hooks, logic, parts
   shared/    api (generated types, client, errors), auth, ui (chart, panel, states), lib (time, units, statistics)
@@ -62,11 +60,11 @@ frontend/src/
 
 | Route | Page | Lead element |
 | --- | --- | --- |
-| `/` | Command | measured load running into its forecast |
+| `/` | Overview | the building now, four numbers, energy, what needs a look |
 | `/buildings` | Building Explorer | the four buildings drawn side by side |
 | `/forecast` | Energy forecasting | actual against predicted, with interval |
 | `/comfort` | Occupancy and comfort | presence ribbon by room |
-| `/anomalies` | Anomalies | time field of events and an investigation sheet |
+| `/anomalies` | Alerts | list of events with an investigation sheet, timeline |
 | `/twin` | Digital twin | section drawing with scenario bench |
 | `/decisions` | Decisions | observation to verification process line |
 

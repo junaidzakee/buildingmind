@@ -9,12 +9,12 @@ import type { AnomalyEvent } from '@/shared/api/types'
 import { useMe } from '@/shared/auth/AuthGate'
 import { algorithm, count, degC, kw, NONE, num, pct, pointName, signed, words } from '@/shared/lib/format'
 import { DAY, HOUR, MIN, STEP, dayClock, duration, iso, toWall } from '@/shared/lib/time'
-import { Block, Empty, Load, PageHead, Problem, Reading, Segments, Status, Wait } from '@/shared/ui/blocks'
-import { Chart, grid, light, textStyle, timeAxis, tipRows, tooltip, valueAxis } from '@/shared/ui/Chart'
+import { Block, Empty, Load, PageHead, Problem, Reading, Segments, Status, Tabs, Wait } from '@/shared/ui/blocks'
+import { Chart, grid, plain, textStyle, timeAxis, tipRows, tooltip, valueAxis } from '@/shared/ui/Chart'
 import { Confirm } from '@/shared/ui/Confirm'
 import { Prov } from '@/shared/ui/provenance'
 
-const FILL = { LOW: '#8b9794', MEDIUM: '#c08a00', HIGH: '#d0591f', CRITICAL: '#b3232c' }
+const FILL = { LOW: '#8d8d97', MEDIUM: '#f5c542', HIGH: '#ff8f9c', CRITICAL: '#ff5560' }
 const SHAPE = { LOW: 'circle', MEDIUM: 'triangle', HIGH: 'diamond', CRITICAL: 'rect' }
 const ALL: Filter = { severities: [...SEVERITIES], status: '', type: '', room: '', text: '' }
 
@@ -26,6 +26,7 @@ export function AnomaliesPage() {
   const events = useAnomalies(building)
   const room = useZoneNames(building)
   const [filter, setFilter] = useState<Filter>(ALL)
+  const [tab, setTab] = useState<'list' | 'time'>('list')
   const shown = useMemo(() => filterEvents(events.data ?? [], filter, room), [events.data, filter, room])
   const asked = params.get('event')
   const event = events.data?.find((e) => e.id === asked) ?? [...shown].sort((a, b) => SEVERITIES.indexOf(b.severity) - SEVERITIES.indexOf(a.severity))[0]
@@ -35,50 +36,50 @@ export function AnomaliesPage() {
 
   return (
     <div className="page">
-      <PageHead title={events.data ? (events.data.length ? `${count(open, 'open anomaly', 'open anomalies')} in ${detail.data?.name ?? building}` : 'No anomaly is stored for this building') : 'Anomalies'}>
-        <p>Found by running the detector over parts of the record. Periods nobody has checked yet stay empty, which does not mean they are normal.</p>
+      <PageHead title="Alerts" aside={<Detect building={building} moment={moment} zone={zone} onFound={(e) => e[0] && select(e[0].id)} />} answer={events.data ? (events.data.length ? `${count(open, 'open anomaly', 'open anomalies')} in ${detail.data?.name ?? building}` : 'No anomaly is stored for this building') : undefined}>
+        <p>Times when the building used energy differently than expected. Choose one to see why. Periods nobody has checked stay empty.</p>
       </PageHead>
 
-      <Block title="When it happened" aside={<Detect building={building} moment={moment} zone={zone} onFound={(e) => e[0] && select(e[0].id)} />}>
-        <Load query={events} height={260}>{(all) => all.length ? <>
-          <div className="controls tight">
-            <fieldset className="field plain"><legend>Severity</legend><div className="row">{SEVERITIES.map((s) => (
-              <label className="check" key={s}><input type="checkbox" checked={filter.severities.includes(s)} onChange={() => set({ severities: filter.severities.includes(s) ? filter.severities.filter((x) => x !== s) : [...filter.severities, s] })} /><Status tone={severityTone[s]}>{words(s)}</Status></label>
-            ))}</div></fieldset>
+      <Load query={events} height={420}>{(all) => all.length ? <>
+        <div className="controls">
+          <fieldset className="field plain"><legend>Severity</legend><div className="row">{SEVERITIES.map((s) => (
+            <label className="check" key={s}><input type="checkbox" checked={filter.severities.includes(s)} onChange={() => set({ severities: filter.severities.includes(s) ? filter.severities.filter((x) => x !== s) : [...filter.severities, s] })} /><Status tone={severityTone[s]}>{words(s)}</Status></label>
+          ))}</div></fieldset>
+          <label className="field"><span>Search</span><input type="search" value={filter.text} placeholder="fan power" onChange={(e) => set({ text: e.target.value })} /></label>
+          <details className="more"><summary>More filters</summary><div className="row">
             <label className="field"><span>Status</span><select value={filter.status} onChange={(e) => set({ status: e.target.value })}><option value="">Any</option>{['OPEN', 'ACKNOWLEDGED', 'RESOLVED', 'FALSE_POSITIVE'].map((s) => <option key={s} value={s}>{words(s)}</option>)}</select></label>
             <label className="field"><span>Kind</span><select value={filter.type} onChange={(e) => set({ type: e.target.value })}><option value="">Any</option>{[...new Set(all.map((e) => e.anomaly_type))].map((t) => <option key={t} value={t}>{words(t)}</option>)}</select></label>
             {all.some((e) => e.zone_id) && <label className="field"><span>Room</span><select value={filter.room} onChange={(e) => set({ room: e.target.value })}><option value="">Any</option>{detail.data?.zones.map((z) => <option key={z.id} value={z.id}>{zoneName(z)}</option>)}</select></label>}
-            <label className="field"><span>Search the explanations</span><input type="search" value={filter.text} placeholder="fan power" onChange={(e) => set({ text: e.target.value })} /></label>
-          </div>
-          {shown.length ? <TimeField events={shown} selected={event?.id} zone={zone} room={room} onSelect={select} /> : <Empty title="No event matches these filters"><button type="button" className="link" onClick={() => setFilter(ALL)}>Clear the filters</button></Empty>}
-        </> : <Empty title="Nothing found so far">Researchers can check a period with the detector.</Empty>}</Load>
-      </Block>
-
-      {event && events.data && events.data.length > 0 && (
-        <div className="grid split-list" style={{ marginTop: 'clamp(30px, 4vw, 56px)' }}>
-          <Block title={count(shown.length, 'event')}>
-            <ul className="event-list" tabIndex={0} aria-label="Events">
-              {shown.map((e) => (
-                <li key={e.id}><button type="button" aria-pressed={e.id === event.id} onClick={() => select(e.id)}>
-                  <Status tone={severityTone[e.severity]}>{words(e.anomaly_type)}</Status>
-                  <span className="small soft">{e.zone_id ? `${room(e.zone_id)}, ` : ''}{dayClock(e.started_at, zone)}{e.status !== 'OPEN' ? `, ${words(e.status).toLowerCase()}` : ''}</span>
-                </button></li>
-              ))}
-            </ul>
-          </Block>
-          <Sheet key={event.id} event={event} zone={zone} place={event.zone_id ? room(event.zone_id) : 'Whole building'} />
+          </div></details>
         </div>
-      )}
+        <Tabs label="Ways to see the alerts" value={tab} onChange={setTab} options={[{ value: 'list', label: 'List' }, { value: 'time', label: 'Timeline' }]}>
+          {!shown.length ? <Empty title="No event matches these filters"><button type="button" className="link" onClick={() => setFilter(ALL)}>Clear the filters</button></Empty>
+            : tab === 'time' ? <Block title="When it happened"><TimeField events={shown} selected={event?.id} zone={zone} room={room} onSelect={(id) => { select(id); setTab('list') }} /></Block>
+            : event && <div className="grid split-list">
+              <Block title={count(shown.length, 'event')}>
+                <ul className="event-list" tabIndex={0} aria-label="Events">
+                  {shown.map((e) => (
+                    <li key={e.id}><button type="button" aria-pressed={e.id === event.id} onClick={() => select(e.id)}>
+                      <Status tone={severityTone[e.severity]}>{words(e.anomaly_type)}</Status>
+                      <span className="small soft">{e.zone_id ? `${room(e.zone_id)}, ` : ''}{dayClock(e.started_at, zone)}{e.status !== 'OPEN' ? `, ${words(e.status).toLowerCase()}` : ''}</span>
+                    </button></li>
+                  ))}
+                </ul>
+              </Block>
+              <Sheet key={event.id} event={event} zone={zone} place={event.zone_id ? room(event.zone_id) : 'Whole building'} />
+            </div>}
+        </Tabs>
+      </> : <Empty title="Nothing found so far">Researchers can check a period with the detector.</Empty>}</Load>
     </div>
   )
 }
 
 function TimeField({ events, selected, zone, room, onSelect }: { events: AnomalyEvent[]; selected: string | undefined; zone: string; room: (id: string) => string; onSelect: (id: string) => void }) {
   const option = useMemo(() => ({
-    useUTC: true, grid: { ...grid, left: 74, bottom: 74, top: 10 }, xAxis: timeAxis(light, { splitLine: { show: true, lineStyle: { color: light.line } } }),
-    yAxis: { type: 'category', data: SEVERITIES.map((s) => words(s)), axisTick: { show: false }, axisLine: { show: false }, splitLine: { show: true, lineStyle: { color: light.line } }, axisLabel: { color: light.strong, ...textStyle } },
-    dataZoom: [{ type: 'slider', height: 26, bottom: 10, borderColor: light.line, fillerColor: 'rgba(22,33,31,.08)', handleStyle: { color: '#fff', borderColor: colour.ink }, moveHandleStyle: { color: '#a3aeab' }, textStyle: { color: light.text, ...textStyle }, brushSelect: false, showDataShadow: false, labelFormatter: (v: number) => new Date(v).toISOString().slice(0, 10) }, { type: 'inside', zoomOnMouseWheel: 'ctrl' }],
-    tooltip: tooltip(light, { trigger: 'item', formatter: (p: { data: { id: string } }) => {
+    useUTC: true, grid: { ...grid, left: 74, bottom: 74, top: 10 }, xAxis: timeAxis(plain, { splitLine: { show: true, lineStyle: { color: plain.line } } }),
+    yAxis: { type: 'category', data: SEVERITIES.map((s) => words(s)), axisTick: { show: false }, axisLine: { show: false }, splitLine: { show: true, lineStyle: { color: plain.line } }, axisLabel: { color: plain.strong, ...textStyle } },
+    dataZoom: [{ type: 'slider', height: 26, bottom: 10, borderColor: plain.line, fillerColor: 'rgba(255,255,255,.1)', handleStyle: { color: colour.sheet, borderColor: colour.ink }, moveHandleStyle: { color: '#5b5b64' }, textStyle: { color: plain.text, ...textStyle }, brushSelect: false, showDataShadow: false, labelFormatter: (v: number) => new Date(v).toISOString().slice(0, 10) }, { type: 'inside', zoomOnMouseWheel: 'ctrl' }],
+    tooltip: tooltip(plain, { trigger: 'item', formatter: (p: { data: { id: string } }) => {
       const e = events.find((x) => x.id === p.data.id)!
       return tipRows(words(e.anomaly_type), [
         { colour: FILL[e.severity], name: dayClock(e.started_at, zone), value: e.zone_id ? room(e.zone_id) : 'building' },
@@ -87,7 +88,7 @@ function TimeField({ events, selected, zone, room, onSelect }: { events: Anomaly
     } }),
     series: [{ type: 'scatter', data: events.map((e) => ({
       id: e.id, value: [toWall(e.started_at, zone), words(e.severity)], symbol: SHAPE[e.severity], symbolSize: e.id === selected ? 22 : 13,
-      itemStyle: { color: FILL[e.severity], opacity: e.id === selected ? 1 : 0.72, borderColor: e.id === selected ? colour.playhead : '#fff', borderWidth: e.id === selected ? 4 : 1 },
+      itemStyle: { color: FILL[e.severity], opacity: e.id === selected ? 1 : 0.72, borderColor: e.id === selected ? '#ffffff' : colour.sheet, borderWidth: e.id === selected ? 4 : 1 },
     })) }],
   }), [events, selected, zone, room])
   return <Chart option={option} height={270} label="Anomalies by time and severity" onPick={(p) => { const id = (p.data as { id?: string } | undefined)?.id; if (id) onSelect(id) }}
@@ -124,6 +125,12 @@ function Sheet({ event: e, zone, place }: { event: AnomalyEvent; zone: string; p
           <Reading label="Above the reference" value={num(e.wasted_kwh, 2)} unit="kWh" note={e.wasted_kwh == null ? 'not counted as waste' : 'estimate'} />
           {score && <Reading label="Anomaly score" value={num(score.value, 1)} note={score.threshold !== null ? `alarm above ${num(score.threshold, 1)}` : undefined} />}
         </dl>
+        <div className="row">
+          <button type="button" className="btn" onClick={() => { go({ moment: from }) }}>Go to this moment</button>
+          <button type="button" className="btn" onClick={() => navigate(`/?building=${e.building_id}&at=${iso(from)}`)}>See the building then</button>
+          {can('OPERATOR') ? DECISIONS.filter((d) => d.status !== e.status).map((d) => <button type="button" className="btn" key={d.status} onClick={() => { save.reset(); setAsk(d) }}>{d.button}</button>)
+            : <span className="small soft">Operators can acknowledge or resolve events.</span>}
+        </div>
         <Around event={e} zone={zone} />
         <div className="grid split-2">
           <div><h3 style={{ marginBottom: 10 }}>What set the detector off</h3>
@@ -144,12 +151,6 @@ function Sheet({ event: e, zone, place }: { event: AnomalyEvent; zone: string; p
             {e.explanation.evidence.map((x, i) => <tr key={i}><td>{pointName(x.factor)}</td><td className="n">{typeof x.value === 'number' ? num(x.value, 3) : x.value == null ? NONE : pointName(String(x.value))} {x.unit ?? ''}</td><td>{x.effect}</td></tr>)}
           </tbody></table></div>
         </details>
-        <div className="row">
-          <button type="button" className="btn fill" onClick={() => { go({ moment: from }) }}>Move the replay here</button>
-          <button type="button" className="btn" onClick={() => navigate(`/?building=${e.building_id}&at=${iso(from)}`)}>See the building then</button>
-          {can('OPERATOR') ? DECISIONS.filter((d) => d.status !== e.status).map((d) => <button type="button" className="btn" key={d.status} onClick={() => { save.reset(); setAsk(d) }}>{d.button}</button>)
-            : <span className="small soft">Operators can acknowledge or resolve events.</span>}
-        </div>
       </div>
       {ask && <Confirm open title={ask.title} action={ask.button} note="Note (optional)" busy={save.isPending} error={save.error} onClose={() => setAsk(null)}
         onConfirm={(note) => save.mutate({ id: e.id, status: ask.status, note }, { onSuccess: () => setAsk(null) })}><p>{ask.text}</p></Confirm>}
@@ -172,9 +173,9 @@ function Around({ event: e, zone }: { event: AnomalyEvent; zone: string }) {
     const w = (t: number) => toWall(t, zone)
     return {
       useUTC: true, grid, xAxis: timeAxis(), yAxis: valueAxis('kW'),
-      tooltip: tooltip(light, { valueFormatter: (v: number) => `${kw(v)} kW` }),
+      tooltip: tooltip(plain, { valueFormatter: (v: number) => `${kw(v)} kW` }),
       series: [{ type: 'line', name: 'Measured', showSymbol: false, data: series.data?.map((p) => [w(p.t), p.v]), lineStyle: { color: colour.ink, width: 2 }, itemStyle: { color: colour.ink },
-        markArea: { silent: true, itemStyle: { color: `${FILL[e.severity]}2e` }, label: { show: true, position: 'insideTop', color: light.strong, ...textStyle }, data: [[{ name: 'Event', xAxis: w(from) }, { xAxis: w(to) }]] } }],
+        markArea: { silent: true, itemStyle: { color: `${FILL[e.severity]}2e` }, label: { show: true, position: 'insideTop', color: plain.strong, ...textStyle }, data: [[{ name: 'Event', xAxis: w(from) }, { xAxis: w(to) }]] } }],
     }
   }, [series.data, zone, from, to, e.severity])
   if (points.data && !ids.length) return null

@@ -233,7 +233,7 @@ Read-only review using training and validation data only. No model, result, migr
 
 ### Dashboard built (2026-12-31, branch `feat/dashboard`, not merged)
 
-- React app in `frontend/`: command centre, buildings, forecast, comfort, anomalies, digital twin, decisions. Plan and rules in [`docs/frontend/DASHBOARD_PLAN.md`](docs/frontend/DASHBOARD_PLAN.md). It calls the backend only and holds no demo data.
+- React app in `frontend/`: overview, buildings, forecast, comfort, alerts, digital twin, decisions, in one dark theme. Plan and rules in [`docs/frontend/DASHBOARD_PLAN.md`](docs/frontend/DASHBOARD_PLAN.md). It calls the backend only and holds no demo data.
 - Backend: `GET /models`, which the contract already had, is now implemented (`ai.buildingmind.model`). No contract or schema change.
 - Tests: unit tests (`npm test`) and browser tests of every page, four screen sizes, four buildings and the approval workflow (`npm run e2e`, local stack only). CI runs types, unit tests and the build.
 - Not built: dataset upload and mapping editor, model training and activation, starting comparisons, limits editor, user administration, audit view, frontend container.

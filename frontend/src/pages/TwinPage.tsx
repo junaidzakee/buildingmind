@@ -18,7 +18,7 @@ export function TwinPage() {
   const { building } = useScope()
   const detail = useBuilding(building)
   return (
-    <div className="page stage">
+    <div className="page">
       {detail.error ? <Problem error={detail.error} retry={() => detail.refetch()} /> : detail.data ? <Twin key={building} detail={detail.data} /> : <Wait height={520} />}
     </div>
   )
@@ -69,19 +69,19 @@ function Twin({ detail }: { detail: BuildingDetail }) {
 
   return (
     <>
-      <PageHead title={run ? verdict(run.result) : hasTwin === false ? `${detail.name}, as measured` : `What if ${detail.name} were run differently?`}>
+      <PageHead title="Digital twin" answer={run ? verdict(run.result) : hasTwin === false ? `${detail.name}, as measured` : `What if ${detail.name} were run differently?`}>
         <p>{run ? <>An estimate by the digital twin for {duration(run.draft.horizon)} from {dayClock(run.start, zone)}. Nothing was changed in the building and no saving has been measured.</>
-          : hasTwin === false ? 'This building has no digital twin: its rooms can be seen here, but not simulated.' : 'Choose rooms and an action. The twin simulates the same hours twice, with and without the action.'}</p>
+          : hasTwin === false ? 'This building has no digital twin: its rooms can be seen here, but not simulated.' : 'Pick rooms, pick an action, press Run. The twin simulates the same hours with and without it. Nothing real is touched.'}</p>
       </PageHead>
 
       <div className="grid twin-top">
-        <div className="stack">
+        <div className="block stack">
           <div className="row between">
             {run ? <Prov kind="simulated">Simulated, {dayClock(time, zone)}</Prov> : <Prov kind="measured">Measured, {dayClock(time, zone)}</Prov>}
-            <HeatScale night />
+            <HeatScale />
           </div>
           {state.error && !state.data ? <Problem error={state.error} retry={() => state.refetch()} /> : (
-            <Section building={detail} state={state.data} night roomHeight={detail.zones.length > 5 ? 140 : 190} selected={room} onSelect={pickRoom} simulated={simulated} acted={acted} />
+            <Section building={detail} state={state.data} roomHeight={detail.zones.length > 5 ? 140 : 190} selected={room} onSelect={pickRoom} simulated={simulated} acted={acted} />
           )}
           {run && length > 0 && (
             <label className="scrub"><span className="small">Move through the simulated hours</span>
@@ -135,18 +135,18 @@ function Bench({ detail, draft, setDraft, moment, zone, onRun }: { detail: Build
   const times = [15, 30, 60, 120, 240, 480, 720, 1440]
   const run = () => simulate.mutate({ building: detail.id, start: moment, draft, title: title(draft, name, detail.zones.length), strict }, { onSuccess: onRun })
   return (
-    <Block title="Scenario" note={`Starts at the replay moment, ${dayClock(moment, zone)}`}>
+    <Block title="Try something" note={`Starts at the replay moment, ${dayClock(moment, zone)}`}>
       {!inside ? (
         <Empty title="Scenarios cannot start here"><p>The twin may only be used from July 2019 to June 2021, so later data stays unseen for testing.</p><button type="button" className="link" onClick={() => go({ moment: openingMoment(detail.id) })}>Go to January 2021</button></Empty>
       ) : (
         <form className="stack" onSubmit={(e) => { e.preventDefault(); if (!wrong.length) run() }}>
-          <div className="field"><span>Heating and cooling</span>
+          <div className="field"><span>1. What to do with heating and cooling</span>
             <div className="kinds" role="group" aria-label="Kind of action">{KINDS.map((k) => (
               <button key={k.value} type="button" aria-pressed={draft.kind === k.value} onClick={() => { simulate.reset(); set({ kind: k.value, value: k.value === 'SET_SETPOINT' ? 21 : 50 }) }}>{k.label}</button>
             ))}</div>
           </div>
           {draft.kind !== 'NONE' && <>
-            <div className="field"><span>Rooms</span>
+            <div className="field"><span>2. In which rooms</span>
               <div className="row">{detail.zones.map((z) => (
                 <label className="check" key={z.id}><input type="checkbox" checked={draft.rooms.includes(z.id)} onChange={() => set({ rooms: draft.rooms.includes(z.id) ? draft.rooms.filter((r) => r !== z.id) : [...draft.rooms, z.id] })} />{name(z.id)}</label>
               ))}</div>
@@ -158,8 +158,8 @@ function Bench({ detail, draft, setDraft, moment, zone, onRun }: { detail: Build
               <label className="field"><span>Starting</span><select value={draft.offset} onChange={(e) => set({ offset: Number(e.target.value) })}>{[0, 60, 120, 240, 480].map((t) => <option key={t} value={t}>{t ? `after ${duration(t)}` : 'at once'}</option>)}</select></label>
             </div>
           </>}
-          <div className="field"><span>Simulate</span><Segments label="Simulated time" value={draft.horizon} onChange={(horizon) => set({ horizon })} options={[240, 480, 1440, 2880].map((v) => ({ value: v, label: duration(v) }))} /></div>
-          <label className="check"><input type="checkbox" checked={strict} onChange={() => setStrict(!strict)} />Refuse anything outside what the twin was trained on</label>
+          <div className="field"><span>3. How long to simulate</span><Segments label="Simulated time" value={draft.horizon} onChange={(horizon) => set({ horizon })} options={[240, 480, 1440, 2880].map((v) => ({ value: v, label: duration(v) }))} /></div>
+          <details><summary>More options</summary><label className="check"><input type="checkbox" checked={strict} onChange={() => setStrict(!strict)} />Refuse anything outside what the twin was trained on</label></details>
           {wrong.map((w) => <p key={w} className="small" role="alert">{w}</p>)}
           {can('RESEARCHER') ? <button type="submit" className="btn fill" disabled={wrong.length > 0 || simulate.isPending}>{simulate.isPending ? 'Simulating…' : 'Run the simulation'}</button>
             : <p className="small soft">Running scenarios needs the researcher role. You can look at the measured building.</p>}

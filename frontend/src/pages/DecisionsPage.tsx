@@ -11,7 +11,7 @@ import type { AgentPolicy, Cycle, Recommendation } from '@/shared/api/types'
 import { useMe } from '@/shared/auth/AuthGate'
 import { count, degC, list, NONE, num, pct, words } from '@/shared/lib/format'
 import { MIN, day, dayClock, duration } from '@/shared/lib/time'
-import { Block, Empty, Load, PageHead, Reading, Status, Wait } from '@/shared/ui/blocks'
+import { Block, Empty, Load, PageHead, Reading, Status, Tabs, Wait } from '@/shared/ui/blocks'
 import { Confirm } from '@/shared/ui/Confirm'
 import { Prov } from '@/shared/ui/provenance'
 
@@ -22,6 +22,7 @@ export function DecisionsPage() {
   const zone = detail.data?.timezone ?? 'UTC'
   const cycles = useCycles(building)
   const pending = usePending(building)
+  const [tab, setTab] = useState<'cycles' | 'compare' | 'rules'>('cycles')
   const [filter, setFilter] = useState({ policy: '', result: '', text: '' })
   const shown = useMemo(() => (cycles.data ?? []).filter((c) =>
     (!filter.policy || c.policy === filter.policy) && (!filter.result || cycleStatus(c).text === filter.result) &&
@@ -33,13 +34,14 @@ export function DecisionsPage() {
 
   return (
     <div className="page">
-      <PageHead title={pending.data ? (waiting ? `${count(waiting, 'recommendation')} ${waiting === 1 ? 'waits' : 'wait'} for your decision` : 'Nothing is waiting for a decision') : 'Decisions'}>
-        <p>The agent watches, simulates and recommends. A person approves. Approved actions are applied in the simulation only: this platform is connected to recorded data, not to a real building.</p>
+      <PageHead title="Decisions" answer={pending.data ? (waiting ? `${count(waiting, 'recommendation')} ${waiting === 1 ? 'waits' : 'wait'} for your decision` : 'Nothing is waiting for a decision') : undefined}>
+        <p>The agent recommends, a person approves. Approved actions are applied in the simulation only, never in a real building.</p>
       </PageHead>
 
       {pending.data?.map((r) => <Approval key={r.id} rec={r} cycle={cycles.data?.find((c) => c.cycle_id === r.cycle_id || c.recommendation?.id === r.id)} zone={zone} building={building} />)}
 
-      <div className="grid split-list">
+      <Tabs label="Parts of decisions" value={tab} onChange={setTab} options={[{ value: 'cycles', label: 'All decisions' }, { value: 'compare', label: 'Which method saves most?' }, { value: 'rules', label: 'Safety rules' }]}>
+      {tab === 'compare' ? <Comparison building={building} /> : tab === 'rules' ? <PolicyPanel key={building} building={building} /> : <div className="grid split-list">
         <div className="grid">
           <StartCycle building={building} zone={zone} onStarted={select} />
           <Block title={cycles.data ? count(shown.length, 'decision cycle') : 'Decision cycles'}>
@@ -64,12 +66,8 @@ export function DecisionsPage() {
         {cycle ? <CycleSheet key={cycle.cycle_id} cycle={cycle} zone={zone} building={building} /> : cycles.data ? (
           <Block title="How a decision is made"><Empty title="Observation, analysis, recommendation, human approval, execution, verification">Every cycle goes through these six steps and stops where it has to. Start one to follow it here.</Empty></Block>
         ) : <Wait height={480} />}
-      </div>
-
-      <div className="grid split-7-5 gap-top">
-        <Comparison building={building} />
-        <PolicyPanel key={building} building={building} />
-      </div>
+      </div>}
+      </Tabs>
     </div>
   )
 }
@@ -171,7 +169,7 @@ function CycleSheet({ cycle: c, zone, building }: { cycle: Cycle; zone: string; 
               <span className="small soft">{x.llm ? x.llm.model : ''}{x.duration_ms != null ? ` ${num(x.duration_ms / 1000, 1)} s` : ''}</span></li>
           ))}</ol>
         </details>
-        {c.simulation_time && <div><button type="button" className="btn" onClick={() => go({ moment: Date.parse(c.simulation_time!) })}>Move the replay to this moment</button></div>}
+        {c.simulation_time && <div><button type="button" className="btn" onClick={() => go({ moment: Date.parse(c.simulation_time!) })}>Go to this moment</button></div>}
       </div>
     </Block>
   )
