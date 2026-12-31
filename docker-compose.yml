@@ -9,7 +9,10 @@
 # Backend in a container (optional; you can also run it with Maven):
 #   docker compose --profile app up -d --build backend
 #
-# Further profiles (ml, agent, sim, obs) are added in later build steps.
+# Python services (forecasting, occupancy, anomalies, twin, optimiser, agent):
+#   docker compose --profile ml up -d --build
+#
+# Further profiles (sim, obs) are added in later build steps.
 
 name: buildingmind
 
@@ -86,8 +89,9 @@ services:
       BM_OCCUPANCY_URL: http://occupancy-comfort:8102
       BM_ANOMALY_URL: http://anomaly-detection:8103
       BM_TWIN_URL: http://digital-twin:8104
-      # Decision cycles for HIGH and CRITICAL anomalies: off while empty; http://agentic-ai:<port> once S5 exists.
-      BM_AGENT_URL: ${BM_AGENT_URL:-}
+      # Decision cycles, by an operator, a schedule or a HIGH or CRITICAL anomaly.
+      BM_AGENT_URL: http://agentic-ai:8200
+      BM_AGENT_SCHEDULE: ${BM_AGENT_SCHEDULE:--}
     volumes:
       - uploads:/var/lib/buildingmind/uploads
     ports:
@@ -293,6 +297,94 @@ services:
       postgres:
         condition: service_healthy
     networks: [data, internal]     # internal: batches ask S2 for comfort
+
+  optimization:
+    profiles: [ml]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/optimization.Dockerfile
+    restart: unless-stopped
+    environment: &optimization-env
+      BM_DB_HOST: postgres
+      BM_DB_USER: bm_optimization
+      BM_DB_PASSWORD: ${BM_OPTIMIZATION_DB_PASSWORD:?run infrastructure/scripts/create-service-logins.sh}
+      BM_JWT_ISSUER: http://localhost:8081/realms/buildingmind
+      BM_JWT_JWKS_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/certs
+      # Every candidate is simulated by S4 and its comfort limits come from S2, with this service's own token.
+      BM_TWIN_URL: http://digital-twin:8104
+      BM_OCCUPANCY_URL: http://occupancy-comfort:8102
+      BM_TOKEN_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/token
+      BM_CLIENT_ID: bm-optimization
+      BM_CLIENT_SECRET: ${BM_OPTIMIZATION_CLIENT_SECRET:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data, internal]
+
+  optimization-worker:
+    profiles: [ml]
+    image: buildingmind-optimization
+    build:
+      context: .
+      dockerfile: infrastructure/docker/optimization.Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "optimization.worker"]
+    environment: *optimization-env
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data, internal]
+
+  agentic-ai:
+    profiles: [ml]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/agentic-ai.Dockerfile
+    restart: unless-stopped
+    environment: &agentic-env
+      BM_DB_HOST: postgres
+      BM_DB_USER: bm_agent
+      BM_DB_PASSWORD: ${BM_AGENT_DB_PASSWORD:?run infrastructure/scripts/create-service-logins.sh}
+      BM_JWT_ISSUER: http://localhost:8081/realms/buildingmind
+      BM_JWT_JWKS_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/certs
+      BM_FORECASTING_URL: http://forecasting:8101
+      BM_OCCUPANCY_URL: http://occupancy-comfort:8102
+      BM_ANOMALY_URL: http://anomaly-detection:8103
+      BM_TWIN_URL: http://digital-twin:8104
+      BM_OPTIMIZATION_URL: http://optimization:8105
+      BM_BACKEND_URL: http://backend:8080
+      BM_TOKEN_URL: http://keycloak:8081/realms/buildingmind/protocol/openid-connect/token
+      BM_CLIENT_ID: bm-agentic-ai
+      BM_CLIENT_SECRET: ${BM_AGENTIC_CLIENT_SECRET:-}
+      # Language model (see .env.example): the only containers that hold the keys. Either key is enough.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      BM_LLM_PROVIDER: ${BM_LLM_PROVIDER:-}
+      BM_LLM_MODEL: ${BM_LLM_MODEL:-}
+      # Assumed heat per unit of electricity, behind every cost shown (S5_AGENTIC_AI.md section 3b).
+      BM_HVAC_COP: ${BM_HVAC_COP:-3}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data, internal]
+
+  agentic-ai-worker:
+    profiles: [ml]
+    image: buildingmind-agentic-ai
+    build:
+      context: .
+      dockerfile: infrastructure/docker/agentic-ai.Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "agentic.worker"]
+    environment: *agentic-env
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data, internal]
 
 volumes:
   pgdata:

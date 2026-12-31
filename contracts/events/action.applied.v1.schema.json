@@ -22,7 +22,7 @@
         "required": ["zone_id", "action_type", "duration_min"],
         "properties": {
           "zone_id": { "type": "string" },
-          "action_type": { "enum": ["SET_SETPOINT", "HVAC_REDUCE", "HVAC_OFF", "SCHEDULE_SHIFT", "NO_ACTION"] },
+          "action_type": { "enum": ["SET_SETPOINT", "HVAC_REDUCE", "HVAC_OFF", "SCHEDULE_SHIFT", "NO_ACTION", "LIGHTING_OFF"] },
           "value": { "type": ["number", "null"] },
           "start_offset_min": { "type": "integer", "minimum": 0 },
           "duration_min": { "type": "integer", "minimum": 0 }

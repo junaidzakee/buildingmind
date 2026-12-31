@@ -1,13 +1,13 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S5 Agentic AI
-  version: 1.0.0
+  version: 1.4.0
   description: |
     LangGraph decision cycles (Observe, Reason, Plan, Simulate, Decide,
     Recommend/Act, Evaluate) and the policy comparison experiments.
     Consumer: backend only. Calls forecasting, occupancy-comfort,
     anomaly-detection, digital-twin, optimization, backend /internal/*, and the
-    Claude API. The agent never applies actions itself.
+    API of the configured language model (Claude or Gemini). The agent never applies actions itself.
     See docs/architecture/API_CONTRACTS.md section 9.
 servers:
   - url: http://agentic-ai:8200
@@ -176,6 +176,11 @@ paths:
       responses:
         '202': { $ref: 'common.v1.yaml#/components/responses/Accepted' }
         '400': { $ref: 'common.v1.yaml#/components/responses/BadRequest' }
+        '409':
+          description: AGENTIC was asked for but no language model can be used, e.g. no API key is configured (MODEL_NOT_READY); a fallback is never reported as an agentic result.
+          content:
+            application/problem+json:
+              schema: { $ref: 'common.v1.yaml#/components/schemas/Problem' }
 
 components:
   parameters:
@@ -204,10 +209,38 @@ components:
         policy: { $ref: 'common.v1.yaml#/components/schemas/Policy' }
         autonomy_mode: { $ref: 'common.v1.yaml#/components/schemas/AutonomyMode' }
         weights: { $ref: 'common.v1.yaml#/components/schemas/Weights' }
+        scope: { $ref: '#/components/schemas/CycleScope' }
         simulation_time:
           oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }, { type: 'null' } ]
-          description: Replay a historical moment (experiments); null means now.
+          description: |
+            Replay a historical moment (experiments, demonstrations). Null means now; a cycle started by an anomaly
+            then uses the time of that anomaly, so that it also works on replayed data.
         experiment_run_id: { type: [string, 'null'] }
+
+    CycleScope:
+      type: string
+      enum: [HVAC, HVAC_SCHEDULE, LIGHTING]
+      default: HVAC
+      description: |
+        What the cycle decides. HVAC - one action per zone for the next hour or two. HVAC_SCHEDULE - an operating schedule of
+        heating and cooling for the next 24 hours: blocks of hours in which a zone gets less (policies OPTIMISATION and
+        AGENTIC). LIGHTING - lights off in empty rooms for the next hour (policies RULE_BASED and AGENTIC), only for buildings
+        with measured lighting power and occupancy, otherwise the cycle ends without an action.
+
+    Savings:
+      type: object
+      description: |
+        The saving in energy, electricity and money. For heating and cooling the twin's energy is heat, so electricity and cost
+        rest on an assumed coefficient of performance; `basis` states every assumption. cost and price are null when no
+        electricity price is stored for the building and year.
+      required: [energy_kwh, electricity_kwh, cost, currency, price_per_kwh, basis]
+      properties:
+        energy_kwh: { type: number, description: Heat for heating and cooling actions, electricity for lighting. }
+        electricity_kwh: { type: number }
+        cost: { type: [number, 'null'], description: Money saved, in currency. }
+        currency: { type: [string, 'null'] }
+        price_per_kwh: { type: [number, 'null'] }
+        basis: { type: string }
 
     CycleStatus:
       type: string
@@ -252,6 +285,8 @@ components:
           minItems: 1
           items: { $ref: 'common.v1.yaml#/components/schemas/Action' }
         expected_saving_pct: { type: number }
+        expected_savings:
+          oneOf: [ { $ref: '#/components/schemas/Savings' }, { type: 'null' } ]
         expected_comfort:
           type: object
           properties:
@@ -279,6 +314,8 @@ components:
         status: { $ref: '#/components/schemas/CycleStatus' }
         policy: { $ref: 'common.v1.yaml#/components/schemas/Policy' }
         autonomy_mode: { $ref: 'common.v1.yaml#/components/schemas/AutonomyMode' }
+        scope: { $ref: '#/components/schemas/CycleScope' }
+        weights: { $ref: 'common.v1.yaml#/components/schemas/Weights' }
         started_at: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
         finished_at:
           oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }, { type: 'null' } ]
@@ -289,6 +326,11 @@ components:
         recommendation:
           oneOf: [ { $ref: '#/components/schemas/Recommendation' }, { type: 'null' } ]
         no_action_reason: { type: [string, 'null'] }
+        simulation_time:
+          oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }, { type: 'null' } ]
+          description: The moment in the building's data the decision is about.
+        outcome:
+          oneOf: [ { $ref: 'backend-internal.v1.yaml#/components/schemas/ActionOutcome' }, { type: 'null' } ]
         fallback_reason: { type: [string, 'null'], description: Why the cycle fell back to the optimisation-only policy. }
 
     ExperimentEnvironment:
@@ -324,6 +366,8 @@ components:
         weights: { $ref: 'common.v1.yaml#/components/schemas/Weights' }
         energy_kwh: { type: number }
         energy_savings_pct: { type: number, description: Relative to the no-action baseline over the same period. }
+        cost: { type: [number, 'null'], description: Estimated electricity cost of energy_kwh; see ExperimentResult.cost_basis. }
+        cost_savings: { type: [number, 'null'], description: Baseline cost minus cost. }
         comfort_violation_zone_h: { type: number, minimum: 0 }
         peak_demand_kw: { type: number }
         unnecessary_actions: { type: integer, minimum: 0 }
@@ -331,7 +375,17 @@ components:
         mean_response_time_s: { type: number, minimum: 0 }
         cycles: { type: integer }
         actions: { type: integer }
+        actions_while_off:
+          type: integer
+          minimum: 0
+          description: Actions during which heating and cooling were measured as off in every zone they cover. They have no effect in the score.
         fallbacks: { type: integer, description: Cycles where the LLM was unavailable. }
+        no_action_cycles: { type: integer }
+        added_comfort_violation_zone_h: { type: number, description: Against the same days without actions. }
+        mean_prediction_error_pct: { type: [number, 'null'], description: Mean absolute difference between expected and realised saving of an action. }
+        llm_model: { type: [string, 'null'], description: Language model that answered; null when the policy uses none. }
+        llm_input_tokens: { type: integer }
+        llm_output_tokens: { type: integer }
 
     ExperimentResult:
       type: object
@@ -346,6 +400,17 @@ components:
             energy_kwh: { type: number }
             peak_demand_kw: { type: number }
             comfort_violation_zone_h: { type: number }
+            cost: { type: [number, 'null'] }
+        currency: { type: [string, 'null'] }
+        cost_basis: { type: [string, 'null'], description: Assumptions behind every cost in this result. }
         metrics:
           type: array
           items: { $ref: '#/components/schemas/PolicyMetrics' }
+        scoring:
+          type: integer
+          description: |
+            Version of the scoring; results of different versions must not be compared. 1 (or absent) counted every action, 2
+            counts an action only in zones where heating or cooling was measured as running during it.
+        days_used: { type: integer }
+        days_skipped: { type: array, items: { type: string, format: date }, description: Days without complete measurements. }
+        notes: { type: array, items: { type: string } }

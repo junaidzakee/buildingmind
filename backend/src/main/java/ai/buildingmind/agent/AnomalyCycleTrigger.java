@@ -19,8 +19,6 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import ai.buildingmind.event.DomainEvent;
-import ai.buildingmind.remote.ServiceClient;
-import ai.buildingmind.security.ServiceTokens;
 import ai.buildingmind.shared.ApiException;
 import ai.buildingmind.shared.ErrorCode;
 
@@ -38,7 +36,7 @@ class AnomalyCycleTrigger {
     private static final Set<String> SEVERE = Set.of("HIGH", "CRITICAL");
     private static final int ATTEMPTS = 3;
 
-    private final ServiceClient s5;
+    private final AgentClient s5;
     private final JdbcClient jdbc;
     private final JsonMapper json;
     private final Duration retryDelay;
@@ -48,16 +46,12 @@ class AnomalyCycleTrigger {
     private final ExecutorService sender =
             Executors.newSingleThreadExecutor(Thread.ofPlatform().name("cycle-trigger").daemon().factory());
 
-    AnomalyCycleTrigger(ServiceTokens tokens, JsonMapper json, JdbcClient jdbc,
-                        @Value("${bm.services.agentic-ai.url}") String baseUrl,
-                        @Value("${bm.services.agentic-ai.connect-timeout}") Duration connectTimeout,
-                        @Value("${bm.services.agentic-ai.read-timeout}") Duration readTimeout,
+    AnomalyCycleTrigger(AgentClient s5, JsonMapper json, JdbcClient jdbc,
                         @Value("${bm.agent.retry-delay}") Duration retryDelay,
                         @Value("${bm.agent.weights.alpha}") double alpha,
                         @Value("${bm.agent.weights.beta}") double beta,
                         @Value("${bm.agent.weights.gamma}") double gamma) {
-        this.s5 = baseUrl.isBlank() ? null
-                : new ServiceClient(tokens, json, "agentic-ai", "S5", "Agentic AI", baseUrl, connectTimeout, readTimeout);
+        this.s5 = s5;
         this.jdbc = jdbc;
         this.json = json;
         this.retryDelay = retryDelay;
@@ -68,7 +62,7 @@ class AnomalyCycleTrigger {
 
     @EventListener
     void on(DomainEvent event) {
-        if (s5 != null && event.type().equals(ANOMALY) && SEVERE.contains(event.data().path("severity").asString(""))) {
+        if (s5.enabled() && event.type().equals(ANOMALY) && SEVERE.contains(event.data().path("severity").asString(""))) {
             sender.execute(() -> start(event));
         }
     }
@@ -90,8 +84,8 @@ class AnomalyCycleTrigger {
             JsonNode request = request(building, anomaly, mode);
             for (int attempt = 1; ; attempt++) {
                 try {
-                    var answer = s5.postAccepting("/v1/cycles", request, event.id(), event.traceparent());
-                    LOG.info("Cycle {} started for anomaly {}", answer.body().path("cycle_id").asString(""), anomaly);
+                    var answer = s5.start(request, event.id(), event.traceparent());
+                    LOG.info("Cycle {} started for anomaly {}", answer.path("cycle_id").asString(""), anomaly);
                     return;
                 } catch (ApiException e) {
                     if (e.code() != ErrorCode.DEPENDENCY_UNAVAILABLE || attempt == ATTEMPTS) {

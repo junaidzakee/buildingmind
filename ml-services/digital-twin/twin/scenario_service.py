@@ -51,7 +51,7 @@ MAX_TRAJECTORY_CANDIDATES = 20
 STEP_H = STEP_MIN / 60
 TOLERANCE_H = 1e-9
 BATCH_FIELDS = {"building_id", "start", "horizon_min", "candidates", "backend", "weather_override",
-                "include_trajectories", "reject_out_of_distribution"}
+                "include_trajectories", "reject_out_of_distribution", "store"}
 DEFERRED_NOTE = ("the action leaves the building warmer or cooler than the baseline at the end of the horizon "
                  "(final_temp_delta_degc): energy to make up for that comes later and is not in this result")
 CARRIED_NOTE = ("temperatures include part of the error the twin made over the 24 h before the start, equally with and "
@@ -437,7 +437,7 @@ def _store(conn: psycopg.Connection, run: Run, result: dict[str, Any], requested
 # ---------------------------------------------------------------- operations
 
 def _run(raws: list[dict[str, Any]], candidate_ids: list[str | None], shared_zones: bool,
-         requested_by: str | None) -> list[dict[str, Any]]:
+         requested_by: str | None, store: bool = True) -> list[dict[str, Any]]:
     runs, pairing = simulate(raws, candidate_ids, shared_zones)
     first = runs[0].inputs
     with db.connect() as conn:
@@ -447,6 +447,9 @@ def _run(raws: list[dict[str, Any]], candidate_ids: list[str | None], shared_zon
             runs = [replace(r, day_before=before) for r in runs]
     comforts, assumptions = assess_comfort(runs, people, pairing["dataset_id"])
     now = datetime.now(timezone.utc)
+    if not store:
+        return [{**answer(run, zones, assumptions, pairing["dataset_id"], "", now), "scenario_id": None}
+                for run, zones in zip(runs, comforts)]
     results, folders = [], []
     try:
         with db.connect() as conn:
@@ -495,9 +498,13 @@ def parse_batch(body: Any) -> tuple[list[dict[str, Any]], list[str]]:
             ids.append(c["candidate_id"])
     if body.get("include_trajectories") is True and len(candidates) > MAX_TRAJECTORY_CANDIDATES:
         errors.append({"field": "include_trajectories", "message": f"at most {MAX_TRAJECTORY_CANDIDATES} candidates"})
+    if not isinstance(body.get("store", True), bool):
+        errors.append({"field": "store", "message": "true or false"})
+    elif body.get("store") is False and body.get("include_trajectories") is True:
+        errors.append({"field": "store", "message": "trajectories need a stored scenario"})
     if errors:
         raise ApiError("VALIDATION_FAILED", INVALID, errors[:50])
-    base = {k: v for k, v in body.items() if k != "candidates"}
+    base = {k: v for k, v in body.items() if k not in ("candidates", "store")}
     raws = [{**base, "actions": c["actions"]} for c in candidates]
     parse_request({**base, "actions": []})                  # the shared part, once, without a candidate's name
     return raws, ids
@@ -505,7 +512,7 @@ def parse_batch(body: Any) -> tuple[list[dict[str, Any]], list[str]]:
 
 def run_batch(body: Any, requested_by: str | None = None) -> dict[str, Any]:
     raws, ids = parse_batch(body)
-    results = _run(raws, ids, True, requested_by)
+    results = _run(raws, ids, True, requested_by, body.get("store", True))
     return {"baseline": results[0]["baseline"], "results": results, "provenance": results[0]["provenance"]}
 
 

@@ -225,6 +225,20 @@ def test_a_batch_equals_its_scenarios_and_shares_the_baseline(client, active):  
     assert alone["result"]["energy_kwh"] == out["results"][0]["result"]["energy_kwh"]
 
 
+def test_a_batch_can_ask_not_to_be_stored(client, env):
+    count = "SELECT count(*) FROM twin.scenario"
+    stored = client.post("/v1/twin/scenarios:batch", json=_batch({"off": [_off()], "none": []})).json()["results"]
+    before = env.execute(count).fetchone()[0]
+    r = client.post("/v1/twin/scenarios:batch", json=_batch({"off": [_off()], "none": []}, store=False))
+    assert r.status_code == 200, r.text
+    assert env.execute(count).fetchone()[0] == before
+    for a, b in zip(r.json()["results"], stored):
+        assert a["scenario_id"] is None and b["scenario_id"]
+        assert (a["result"], a["zones"], a["comfort"]) == (b["result"], b["zones"], b["comfort"])
+    assert client.post("/v1/twin/scenarios:batch", json=_batch({"none": []}, store="no")).status_code == 400
+    assert client.post("/v1/twin/scenarios:batch", json=_batch({"none": []}, store=False, include_trajectories=True)).status_code == 400
+
+
 @pytest.mark.parametrize("change, field", [
     (lambda b: b.update(candidates=[]), "candidates"), (lambda b: b.update(candidates="x"), "candidates"),
     (lambda b: b.update(extra=1), "extra"), (lambda b: b["candidates"].append(b["candidates"][0]), "candidates[1].candidate_id"),

@@ -94,7 +94,7 @@ Modules: **S1** forecasting · **S2** occupancy and comfort · **S3** anomaly de
 | `quality` | `0` measured · `1` gap-filled · `2` synthetic · `3` outlier-flagged · `4` out-of-range |
 | `occupancy_source` | `MEASURED_COUNT` · `MEASURED_PRESENCE` · `PREDICTED` · `SYNTHETIC_SCHEDULE` |
 | `capability` | `electric_power_total` · `electric_power_gross` · `hvac_power` · `heating_power` · `cooling_power` · `pv_power` · `lighting_power` · `zone_air_temperature` · `zone_setpoint` · `valve_position` · `indoor_humidity` · `co2` · `occupancy_measured` · `occupancy_presence` · `occupancy_synthetic` · `outdoor_temperature` · `outdoor_humidity` · `solar_irradiance` · `window_state` · `blind_position` · `comfort_votes` · `fault_labels` · `tariff` · `carbon_intensity` · `holidays` |
-| `action_type` | `SET_SETPOINT` · `HVAC_REDUCE` · `HVAC_OFF` · `SCHEDULE_SHIFT` · `NO_ACTION` |
+| `action_type` | `SET_SETPOINT` · `HVAC_REDUCE` · `HVAC_OFF` · `SCHEDULE_SHIFT` · `NO_ACTION` · `LIGHTING_OFF` |
 | `anomaly_type` | `EMPTY_ROOM_LOAD` · `UNEXPECTED_CONSUMPTION` · `HVAC_INEFFICIENCY` · `SENSOR_FAULT` · `OTHER` |
 | `severity` | `LOW` · `MEDIUM` · `HIGH` · `CRITICAL` |
 | `autonomy_mode` | `OFF` · `RECOMMEND` · `AUTO_WITHIN_LIMITS` |
@@ -529,7 +529,7 @@ Minimise J = αE + βC + γD with E, C, D normalised to 0–1.
   "random_seed": 42
 }
 ```
-`solver`: `DIFFERENTIAL_EVOLUTION` (SciPy, GA family) · `PSO` · `MILP` (PuLP, on a linearised twin surrogate) · `GRID` · `EXHAUSTIVE` (used to define decision accuracy).
+`solver`: `DIFFERENTIAL_EVOLUTION` (SciPy, GA family) · `PSO` · `MILP` (SciPy with HiGHS, on a linearised twin surrogate) · `GRID` · `EXHAUSTIVE` (used to define decision accuracy).
 
 ```json
 {
@@ -556,7 +556,7 @@ Minimise J = αE + βC + γD with E, C, D normalised to 0–1.
 
 ## 9. S5 Agentic AI — `agentic-ai:8200`
 
-Consumers: **BE** only. Calls: S1, S2, S3, S4, OPT, BE `/internal/agent/*`, Claude API.
+Consumers: **BE** only. Calls: S1, S2, S3, S4, OPT, BE `/internal/agent/*`, the language model (Claude or Gemini API).
 
 ### `POST /v1/cycles`
 
@@ -574,6 +574,9 @@ Start a decision cycle (from the scheduler, an `anomaly.detected` event, or an o
 }
 ```
 `simulation_time` replays a historical moment (experiments); `null` means now.
+`scope` (optional): `HVAC` (default, the next hour), `HVAC_SCHEDULE` (blocks of the next 24 hours; not for `RULE_BASED`) or `LIGHTING` (lights off in
+empty rooms, only where lighting power and occupancy are measured; not for `OPTIMISATION`). A recommendation carries `expected_savings`: energy,
+electricity and cost with `basis`, the assumptions behind the cost. Rules: research doc `S5_AGENTIC_AI.md` section 3b.
 Response `202`: `{ "cycle_id": "c-3001", "status": "RUNNING" }`.
 
 ### `GET /v1/cycles/{cycle_id}`
@@ -610,7 +613,7 @@ Response `202`: `{ "cycle_id": "c-3001", "status": "RUNNING" }`.
 
 ### `POST /v1/cycles/{cycle_id}/resume`
 
-Called by BE after an operator decision: `{ "recommendation_id": "r-812", "decision": "APPROVED" | "REJECTED", "operator": "user-id" }`.
+Called by BE after an operator decision: `{ "recommendation_id": "r-812", "decision": "APPROVED" | "REJECTED" | "EXPIRED", "operator": "user-id" }`.
 
 ### `POST /v1/experiments/run` → `202` job
 
@@ -632,11 +635,13 @@ Job result: per policy and weight set — energy (kWh), savings (%), comfort vio
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| PUT | `/internal/agent/cycles/{cycle_id}` | Store the cycle and its steps, as they are now |
 | POST | `/internal/agent/recommendations` | Store a recommendation (BE emits `recommendation.created`) |
 | POST | `/internal/agent/actions` | Request application of an approved or auto action; BE runs the safety policy and returns `APPLIED` or `BLOCKED` with reason |
 | GET | `/internal/agent/policy?building_id=…` | Autonomy mode per zone, safety limits, kill switch state |
 | POST | `/internal/agent/outcomes` | Store an evaluated outcome |
-| GET | `/internal/telemetry/series?…` | Read canonical series for findings |
+| GET | `/internal/agent/outcomes?building_id=…` | How earlier actions turned out, per zone and action type |
+| GET | `/internal/telemetry/series?…` | Read canonical series for findings (not built: the agent gets the measured state from S4) |
 
 ---
 
@@ -649,7 +654,7 @@ Job result: per policy and weight set — energy (kWh), savings (%), comfort vio
 | OPT | S4 batch | Fails the run with `DEPENDENCY_UNAVAILABLE` (no silent optimisation without the twin) |
 | S5 | S1 / S2 / S3 | Skips that agent's finding, records it in the trace, continues |
 | S5 | S4 or OPT | Cycle ends `NO_ACTION` with reason — never acts without simulation |
-| S5 | Claude API | `FELL_BACK` to optimisation-only policy |
+| S5 | Claude or Gemini API | `FELL_BACK` to optimisation-only policy |
 | BE | Any ML service | UI shows `degraded` for that panel; other panels keep working |
 
 ---

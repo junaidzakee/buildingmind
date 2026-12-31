@@ -366,7 +366,8 @@ components:
 
     ActionType:
       type: string
-      enum: [SET_SETPOINT, HVAC_REDUCE, HVAC_OFF, SCHEDULE_SHIFT, NO_ACTION]
+      enum: [SET_SETPOINT, HVAC_REDUCE, HVAC_OFF, SCHEDULE_SHIFT, NO_ACTION, LIGHTING_OFF]
+      description: LIGHTING_OFF (no value) switches a zone's lights off until somebody enters; only for zones with measured lighting power and occupancy.
 
     Action:
       type: object

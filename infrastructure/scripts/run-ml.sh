@@ -8,6 +8,7 @@
 #   ./infrastructure/scripts/run-ml.sh occupancy occupancy.experiments occupancy --building b-robod
 #   ./infrastructure/scripts/run-ml.sh anomaly anomaly.experiments lbnl
 #   ./infrastructure/scripts/run-ml.sh twin twin.experiments train --building b-dfab
+#   ./infrastructure/scripts/run-ml.sh optimization optimization.rl
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 service="$1"; module="$2"; shift 2
@@ -18,6 +19,8 @@ case "$service" in
   occupancy)   user=bm_occupancy;   pass="$BM_OCCUPANCY_DB_PASSWORD" ;;
   anomaly)     user=bm_anomaly;     pass="$BM_ANOMALY_DB_PASSWORD" ;;
   twin)        user=bm_twin;        pass="$BM_TWIN_DB_PASSWORD" ;;
+  optimization) user=bm_optimization; pass="$BM_OPTIMIZATION_DB_PASSWORD" ;;
+  agent)       user=bm_agent;       pass="$BM_AGENT_DB_PASSWORD" ;;
   *) echo "unknown service '$service'" >&2; exit 2 ;;
 esac
 export BM_DB_HOST=localhost BM_DB_PORT=5432 BM_DB_USER="$user" BM_DB_PASSWORD="$pass"
