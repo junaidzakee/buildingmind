@@ -137,7 +137,7 @@ which counts an action only where heating or cooling was measured as running (ru
 | SolAce | no action | 777.3 | | (88.5 already there) | 3.51 | | | | |
 | SolAce | `RULE_BASED` | 585.5 | 24.7% | 4.50 | 3.51 | 460 | 109 | 84.3% | 0.79 |
 | SolAce | `OPTIMISATION` | 553.0 | 28.9% | 4.50 | 3.51 | 473 | 93 | 100% | 2.26 |
-| SolAce | `AGENTIC` | no result with scoring 2 | | | | | | | |
+| SolAce | `AGENTIC` | February week only, see below | | | | | | | |
 | DFAB | no action | 1378.7 | | (1461.75 already there) | 7.25 | | | | |
 | DFAB | `RULE_BASED` | 1088.2 | 21.1% | 71.25 | 7.25 | 409 | 81 | 75.8% | 2.07 |
 | DFAB | `OPTIMISATION` | 1036.9 | 24.8% | 75.75 | 7.25 | 487 | 78 | 99.5% | 13.38 |
@@ -175,8 +175,26 @@ What this shows, and what it does not:
   274 / 238, 352 / 197 and 25 / 20 kWh, DFAB 361 / 312, 389 / 446, 570 / 473 and 59 / 48 kWh for the four weeks. SolAce in February
   is far too high, so its result is the least reliable.
 - Response times were measured with four days running at once on one laptop and one twin, so they are upper values.
-- **`AGENTIC` has no result with scoring 2 and with the present agent.** The runs below used the first scoring and the agent before its
-  change; they cannot be compared with the tables above.
+- `AGENTIC` has one week with scoring 2 and the present agent (next table), so it has no row over 27 days. The first agentic day and
+  the first agentic week further below used the first scoring and the agent before its change; do not compare them with these tables.
+
+**Agentic week with the present agent (2026-12-31, simulated, scoring 2).** SolAce, 2021-02-08 to 02-15, all seven days; Gemini
+`gemini-3.5-flash-lite` on the free tier; 147 decisions, 1 of them fell back to the optimiser (service overloaded). Experiment
+`ea810490`; the rule and the optimiser are their runs of 2026-12-30 on the same week (`831700ff`).
+
+| Policy | HVAC energy, kWh | Saving | Added comfort violation, zone-h | Actions | Unnecessary | Decision accuracy | Response, s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| no action | 352.3 | | | | | | |
+| `RULE_BASED` | 311.9 | 11.5% | 1.25 | 66 | 6 | 83.7% | 0.68 |
+| `OPTIMISATION` | 299.6 | 14.9% | 1.25 | 75 | 6 | 100% | 2.22 |
+| `AGENTIC` | 301.8 | 14.3% | 1.25 | 67 | 1 | 94.6% | 10.24 |
+
+The agent saves more than the rule and 2.1 kWh less than the optimiser, with the same added comfort violation. It acts less often and
+almost never without need (1 action against 6). This is close to the optimiser by design, because the optimiser makes nearly all
+energy choices of the agent in a comparison ("the optimiser searches every zone" below); it is no evidence that the language model
+saves energy. It is one week, one building and one run, in the week in which the twin is furthest from the meter.
+An earlier attempt on the same day gave no result: Google could not be reached in the first 40 seconds, so 21 of 147 decisions
+fell back and the experiment failed by the rule of section 3. It was repeated without any change.
 
 **First agentic day (2026-12-30, simulated, first scoring).** SolAce, 2020-08-17, the first day of the first week; Gemini `gemini-3.5-flash-lite`
 on the free tier; 21 decisions, none of them fell back to the optimiser.
@@ -245,10 +263,10 @@ skill. In live use it still chooses action type and duration, and explains.
 **Signed meter (found 2026-12-30).** DFAB has one meter for heating (positive) and cooling (negative). The agent took cooling for "off",
 so its triage would have ended every summer cycle in DFAB. It now uses the magnitude. No agentic run of DFAB had been made.
 
-**No agentic result with this change yet.** The February week was repeated twice on 2026-12-30 and both runs failed by the rule of
+**Failed repeats before the valid run of 2026-12-31.** The February week was repeated twice on 2026-12-30 and both runs failed by the rule of
 section 3 (more than 5% fallbacks): 9 of 147 decisions, reason not recorded at that time, then 34 of 147, of which 30 at a rate limit
 and 4 because the service was overloaded. The free key allows 500 requests a day for `gemini-3.5-flash-lite`, and they were used
-up. The reason of every fallback is now logged and named in the error. The table above is the agent before the change.
+up. The reason of every fallback is now logged and named in the error. The table of the first agentic week is the agent before the change.
 
 ### 4.2 DQN and PPO (2026-12-30, simulated)
 
@@ -273,7 +291,7 @@ would then no longer be a fair test.
 
 ### 4.3 Open
 
-- The agentic row, all four weeks in both buildings, with the present agent and scoring 2: about 1,130 decisions, each with at most one
+- The agentic row for the other three weeks in SolAce and all four in DFAB: about 990 decisions, each with at most one
   call to the language model. The free Gemini key allows 500 calls a day.
 - The optimiser and the rule act at hours when nothing runs; a check as in the agent's triage would avoid it.
 - `GET /internal/telemetry/series` is in the contract but not built; the agent takes the measured state from the digital twin.
