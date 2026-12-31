@@ -65,6 +65,22 @@ With the `ml` services running, the digital twin's building state and what-if an
 python3 tests/e2e/check-digital-twin.py
 ```
 
+### The dashboard
+
+Needs Node.js 22 and Google Chrome (for the browser tests only). With the `app` and `ml` services running:
+
+```bash
+npm --prefix frontend install
+```
+
+```bash
+npm --prefix frontend run dev
+```
+
+Open `http://localhost:5173` and sign in as `viewer`, `researcher`, `operator` or `admin` (password `BM_DEV_USER_PASSWORD` in `.env`). The dashboard replays the recorded data: the time control in the top bar sets the moment every page shows. Predictions, simulations and measurements are drawn differently on purpose. Design and limits: [dashboard plan](docs/frontend/DASHBOARD_PLAN.md).
+
+Checks: `npm test` (logic) and `npm run e2e` (browser, against the running local stack; it starts, rejects and approves decisions in simulation), both in `frontend/`.
+
 ### The decision agent
 
 With the `ml` services running, one decision can be shown from start to end: the agent looks at the building, recommends an action, an operator approves it, it is applied in simulation and evaluated.

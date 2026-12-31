@@ -9,7 +9,7 @@ import pandas as pd
 
 from bm_common import db
 from bm_common.problems import ApiError
-from forecasting import CONTRACT_VERSION, SERVICE, STEP_MIN, features, intervals, registry
+from forecasting import CONTRACT_VERSION, HVAC_CONTEXTS, SERVICE, STEP_MIN, features, intervals, registry
 from forecasting.training import clip
 from forecasting.data import LOOKAHEAD, LOOKBACK, building_info, load_frame
 
@@ -70,7 +70,7 @@ def forecast(req: dict[str, Any]) -> dict[str, Any]:
             raise ApiError("MODEL_NOT_READY", f"model {row['model_id']} was not trained for horizons {missing}")
         history = intervals.history_days(max(req["horizons_min"])) if want_intervals else pd.Timedelta(0)
         frame = load_frame(conn, building_id, (issue - history - LOOKBACK).to_pydatetime(),
-                           (issue + LOOKAHEAD).to_pydatetime())
+                           (issue + LOOKAHEAD).to_pydatetime(), hvac=spec["context_set"] in HVAC_CONTEXTS)
     if issue not in frame.index or target not in frame or pd.isna(frame.at[issue, target]):
         raise ApiError("VALIDATION_FAILED", f"no '{target}' observation at issue_time {issue.isoformat()}")
 
@@ -120,10 +120,15 @@ def expected_consumption(req: dict[str, Any]) -> dict[str, Any]:
                        errors=[{"field": "window", "message": "end after start, at most 31 days"}])
     with db.connect() as conn:
         info = building_info(conn, building_id, target)
-        row, bundle = _model(conn, building_id, target, req.get("context_set"), None)
+        context_set = req.get("context_set")
+        row, bundle = _model(conn, building_id, target, context_set, None)
+        if context_set is None and bundle["spec"]["context_set"] in HVAC_CONTEXTS:
+            # A model that knows the HVAC state would call wasteful heating or cooling expected.
+            row, bundle = _model(conn, building_id, target, "ENERGY_WEATHER_KNOWN", None)
         if STEP_MIN not in bundle["models"]:
             raise ApiError("MODEL_NOT_READY", "expected consumption needs a model trained for the 15-min horizon")
-        frame = load_frame(conn, building_id, (start - LOOKBACK).to_pydatetime(), (end + LOOKAHEAD).to_pydatetime())
+        frame = load_frame(conn, building_id, (start - LOOKBACK).to_pydatetime(), (end + LOOKAHEAD).to_pydatetime(),
+                           hvac=bundle["spec"]["context_set"] in HVAC_CONTEXTS)
     fs = features.build(frame, target, STEP_MIN, bundle["spec"]["context_set"], info.timezone, info.holidays,
                         bundle.get("sequence_steps", 0))
     issues = fs.X.index[(fs.X.index >= start - pd.Timedelta(minutes=STEP_MIN)) & (fs.X.index < end - pd.Timedelta(minutes=STEP_MIN))]

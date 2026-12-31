@@ -27,7 +27,7 @@ import pandas as pd
 
 from bm_common import db
 from bm_common.metrics import regression_report
-from forecasting import HORIZONS, features, intervals, registry
+from forecasting import HVAC_CONTEXTS, HORIZONS, features, intervals, registry
 from forecasting.data import LOOKBACK, building_info, load_frame, window
 from forecasting.training import _rows, clip
 
@@ -64,7 +64,8 @@ def build(building_id: str, target: str, context_set: str, horizons: tuple[int, 
         rows = candidates(conn, building_id, target, context_set)
         tr_start, tr_end = window(info.split, "train")
         va_start, va_end = window(info.split, "validation")
-        frame = load_frame(conn, building_id, (va_start - LOOKBACK).to_pydatetime(), va_end.to_pydatetime())
+        frame = load_frame(conn, building_id, (va_start - LOOKBACK).to_pydatetime(), va_end.to_pydatetime(),
+                           hvac=context_set in HVAC_CONTEXTS)
     if len(rows) < 2:
         raise ValueError(f"need at least two candidate models, found {len(rows)}")
     bundles = {r["model_id"]: registry.load(r) for r in rows}

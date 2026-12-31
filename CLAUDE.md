@@ -27,6 +27,7 @@ Guidance for Claude Code in this repository.
 - Local stack: see README "Run locally"; end-to-end check `./tests/e2e/smoke-backend.sh`.
 - Python services use Python 3.12 (`.python-version`), one venv at `ml-services/.venv`. Tests: `cd ml-services/<service> && ../.venv/bin/python -m pytest` (Testcontainers; needs Docker).
 - Run an ML module locally as its own DB login: `./infrastructure/scripts/run-ml.sh <service> <module> [args]` (e.g. `forecasting forecasting.experiments ablation --building b-solace --target electric_power_gross`).
+- Dashboard: `cd frontend && npm run typecheck && npm test && npm run build`; browser tests against the running local stack: `npm run e2e`. API types: `npm run generate:api`, never edited by hand.
 - Point types and canonical units: `ml-services/common/bm_common/points.py` — add a type there before using it in a mapping.
 
 ## Conventions

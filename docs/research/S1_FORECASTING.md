@@ -569,3 +569,58 @@ The project owner approved activating one model per building. Selection used the
 - On DFAB, random forest and the deep models are within 0.0006 kW on validation, in line with the backtest finding that deep models are not better there (§13).
 - **How it was done:** the backend route `POST /models/{module}/{model_id}/activate` is in the contract but not implemented, and no service client is allowed scope `ml:train`. Activation therefore ran S1's own `registry.activate` as the `bm_forecasting` login, through `run-ml.sh`: the same code and transaction as S1's activate endpoint.
 - **Checked:** the local stack was rebuilt from `main`; Flyway applied V11 and V12; `POST /api/v1/forecasts` returned 200 with context `ENERGY_WEATHER_KNOWN` for all three buildings; `tests/e2e/smoke-backend.sh` passed (12 of 12).
+
+## 15. HVAC status as an input (service 0.6.0, contract 1.4.0)
+
+The project document lists HVAC status among the forecasting inputs; until now no model used it. Lighting load, also listed,
+is still not an input: only ROBOD measures it, and ROBOD has no building meter to forecast.
+
+### Protocol (written 2026-12-31, before any model with this input was trained)
+
+- **Input set `ENERGY_WEATHER_KNOWN_HVAC`** = `ENERGY_WEATHER_KNOWN` (§11) plus the building's HVAC status up to the issue time:
+  heating, cooling or HVAC power, the mean valve opening of the zones and the share of valves open (each now, mean of the last
+  hour, mean of the last 24 hours), and whether the HVAC runs (any power above 0.1 kW or any valve more than 5% open).
+  Nothing after the issue time is used. A signal that is itself the forecast target is left out.
+- **Models:** all seven algorithms with default settings on SolAce, DFAB and UMAR, trained on the training split and scored on
+  validation, as every earlier model. The comparison is with the registered `ENERGY_WEATHER_KNOWN` model of the same algorithm.
+- **The test year is not read** for this section. Any test scoring needs the owner's approval first, and happens once.
+- **Candidate** per building: the unchanged rule, lowest validation MAE at 15 min within the new set.
+- **Recommended instead of the ACTIVE model only if all hold on validation:**
+  1. MAE at 15 min at least 2% lower than the ACTIVE model's;
+  2. the daily loss difference at 15 min is significant (Diebold-Mariano as in §13, p < 0.05);
+  3. no other horizon more than 1% worse;
+  4. if the candidate or the ACTIVE model is stochastic, 1 also holds for the mean over seeds 42, 43 and 44.
+- **Known weakness:** validation has been used for earlier choices, and the candidate is the best of seven, so its advantage is
+  optimistic. The comparison per algorithm is therefore reported for all seven, not only for the best.
+- **Expected consumption** (used by anomaly detection) must not use HVAC status: a model that knows the heating is on would call
+  wasteful heating normal. Without an explicit `context_set` it falls back to `ENERGY_WEATHER_KNOWN` if the ACTIVE model uses HVAC.
+
+### Results (2026-12-31, validation year; the test year was not read)
+
+**HVAC status does not improve the forecasts.** All 21 models (seven algorithms, three buildings, seed 42) were compared with
+the same algorithm without HVAC status, on identical rows (`forecasting.experiments compare`; values stored on the models as
+`cmp_*`). "Clear" means p < 0.05 after Holm's correction over the seven algorithms of one building and horizon.
+
+| | Comparisons | Lower error | Higher error | Clearly lower | Clearly higher | Mean change |
+|---|---|---|---|---|---|---|
+| All | 84 | 22 | 62 | 6 | 22 | +1.0% |
+| SolAce | 28 | 5 | 23 | 1 | 10 | +1.3% |
+| DFAB | 28 | 12 | 16 | 2 | 4 | +0.2% |
+| UMAR | 28 | 5 | 23 | 3 | 8 | +1.5% |
+
+Best new model of each building against the ACTIVE one (change in MAE; negative is better):
+
+| Building | New | ACTIVE | 15 min | 30 min | 60 min | 1 day | Rules |
+|---|---|---|---|---|---|---|---|
+| SolAce | CNN-LSTM | LSTM | −2.0% (p < 0.001) | −0.6% | 0.0% | +2.5% | fails 1 (−1.97%, needs −2%) and 3 |
+| DFAB | CNN-LSTM | random forest | −1.1% (p = 0.09) | +1.2% | −0.9% | −6.6% | fails 1, 2 and 3 |
+| UMAR | Transformer | Transformer | +0.5% (p = 0.74) | +4.3% | +4.5% | +1.9% | fails 1, 2 and 3 |
+
+- **No model is recommended.** The ACTIVE models stay. Rule 4 (three seeds) was not reached, so no further seeds were trained.
+- DFAB's −6.6% at one day is not an HVAC effect: the CNN-LSTM without HVAC status is already 5.8% better than the ACTIVE model
+  there; HVAC status adds −0.9% (not significant).
+- **Likely reason:** on validation, the HVAC signals are only weakly correlated with the electrical load (at most 0.34 in size, DFAB's
+  HVAC power; 0.20 or less elsewhere). They are thermal power and valve positions, and the load's own history is already an input.
+- **Limits:** one seed per model, so a single deep-model difference also contains training randomness; the significance test
+  covers days, not seeds. The random forest, XGBoost and linear models, which vary least, show the same picture.
+- The input stays available as `ENERGY_WEATHER_KNOWN_HVAC` for buildings where HVAC drives the electrical load.

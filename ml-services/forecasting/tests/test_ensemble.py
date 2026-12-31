@@ -33,9 +33,9 @@ def test_ensemble_is_chosen_on_validation_then_served_and_scored(env, monkeypatc
     ends = []
     real = ensemble.load_frame
 
-    def spy(conn, building_id, start, end):
+    def spy(conn, building_id, start, end, **options):
         ends.append(pd.Timestamp(end))
-        return real(conn, building_id, start, end)
+        return real(conn, building_id, start, end, **options)
     monkeypatch.setattr(ensemble, "load_frame", spy)
     model = ensemble.build("b-syn", "electric_power_total", ctx, horizons=(15, 1440))
     assert ends and max(ends) <= pd.Timestamp("2022-02-20T00:00Z")      # never past validation

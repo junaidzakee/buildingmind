@@ -1,0 +1,138 @@
+import { expect, test } from '@playwright/test'
+import { as, enter } from './login'
+
+test.describe.configure({ mode: 'parallel' })
+
+const DESK = { viewport: { width: 1440, height: 900 } }
+
+test('forecast: horizon, range, layers and table', async ({ browser }) => {
+  const { context, page } = await as(browser, 'viewer', DESK)
+  await enter(page, '/forecast')
+  await page.getByRole('button', { name: '60 min' }).click()
+  await expect(page.getByRole('heading', { name: 'Measured load against the 60-minute forecast' })).toBeVisible()
+  await expect(page.getByText('Choose a point on a line to inspect it')).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByText('Average error').first()).toBeVisible()
+  await page.getByText('Lines to show').first().click()
+  await page.getByLabel('Predicted', { exact: true }).uncheck()
+  await page.getByRole('button', { name: 'Show as table' }).first().click()
+  await expect(page.getByRole('region', { name: /table/ }).first()).toContainText('Measured')
+  await page.getByRole('tab', { name: 'How good is it?' }).click()
+  await expect(page.getByText('is the only one that answers requests')).toBeVisible()
+  await context.close()
+})
+
+test('anomalies: filter, investigate, confirm before a change', async ({ browser }) => {
+  const { context, page } = await as(browser, 'operator', DESK)
+  await enter(page, '/anomalies?building=b-robod')
+  const events = page.getByRole('list', { name: 'Events' }).getByRole('button')
+  await expect(events.first()).toBeVisible()
+  const all = await events.count()
+  await page.getByLabel('Medium').uncheck()
+  await expect.poll(() => events.count()).toBeLessThan(all)
+  await events.first().click()
+  await expect(page).toHaveURL(/event=/)
+  // The answer is replaced: a real event must not be closed by a test, and the server cannot reopen it.
+  let sent: unknown
+  await page.route('**/anomalies/*', (route) => route.request().method() === 'PATCH' ? (sent = route.request().postDataJSON(), route.fulfill({ status: 403, contentType: 'application/problem+json', body: '{"code":"FORBIDDEN","title":"Not in a test","status":403}' })) : route.continue())
+  await page.getByRole('button', { name: 'Acknowledge' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
+  expect(sent).toBeUndefined()
+  await page.getByRole('button', { name: 'Acknowledge' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Acknowledge' }).click()
+  await expect(page.getByRole('dialog')).toContainText('Not in a test')
+  expect(sent).toMatchObject({ status: 'ACKNOWLEDGED' })
+  await context.close()
+})
+
+test('anomalies: the detector runs on a checked day', async ({ browser }) => {
+  const { context, page } = await as(browser, 'researcher', DESK)
+  await enter(page, '/anomalies?building=b-solace&at=2022-01-05T00:00:00Z')
+  await page.getByRole('button', { name: 'Check a period' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Run the detector' }).click()
+  await expect(page.getByText(/events? found|nothing unusual found/)).toBeVisible({ timeout: 40_000 })
+  await expect(page.getByRole('button', { name: 'Resolve' })).toHaveCount(0)
+  await context.close()
+})
+
+test('twin: baseline, scenario, comparison and refusals', async ({ browser }) => {
+  const { context, page } = await as(browser, 'researcher', DESK)
+  await enter(page, '/twin?building=b-solace')
+  const run = page.getByRole('button', { name: 'Run the simulation' })
+  await page.getByRole('button', { name: 'No action' }).click()
+  await run.click()
+  await expect(page.locator('.answer')).toContainText('Without any action')
+  await page.getByRole('button', { name: 'Switch off' }).click()
+  await run.click()
+  await expect(page.locator('.answer')).toContainText(/^Simulated:/)
+  await expect(page.getByText('no saving has been measured')).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Remove / })).toHaveCount(2)
+  await page.getByRole('slider', { name: /Move through/ }).press('Home')
+  await expect(page.getByText('Simulated, 12 Jan 2021, 10:15')).toBeVisible()
+  await page.getByRole('button', { name: 'Change setpoint' }).click()
+  await run.click()
+  await expect(page.getByText(/not supported for this zone/i)).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Remove / })).toHaveCount(2)
+  await context.close()
+})
+
+test('twin: not outside its period, not without a model, not for a viewer', async ({ browser }) => {
+  const { context, page } = await as(browser, 'viewer', DESK)
+  await enter(page, '/twin?building=b-solace&at=2022-02-01T09:00:00Z')
+  await expect(page.getByText('Scenarios cannot start here')).toBeVisible()
+  await page.getByRole('button', { name: 'Go to January 2021' }).click()
+  await expect(page.getByText('needs the researcher role')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Run the simulation' })).toHaveCount(0)
+  await page.getByRole('button', { name: /NEST SolAce/ }).first().click()
+  await page.getByRole('menuitem', { name: /SDE4/ }).click()
+  await expect(page.getByText('No twin for this building')).toBeVisible()
+  await context.close()
+})
+
+test('decisions: nothing is applied before a person approves', async ({ browser }) => {
+  test.setTimeout(100_000)
+  const operator = await as(browser, 'operator', DESK)
+  const viewer = await as(browser, 'viewer', DESK)
+  const path = '/decisions?building=b-solace&at=2020-07-06T10:00:00Z'
+  await enter(operator.page, path)
+  const waiting = operator.page.getByRole('region', { name: 'Recommendation waiting for approval' })
+  const start = async () => {
+    await operator.page.getByRole('button', { name: 'Start', exact: true }).click()
+    await expect(operator.page.getByRole('dialog')).toContainText('it will wait for approval')
+    await operator.page.getByRole('button', { name: 'Start the cycle' }).click()
+    await expect(waiting).toBeVisible({ timeout: 40_000 })
+    await expect(waiting).toContainText('Not applied, waits for approval')
+  }
+  await start()
+  await enter(viewer.page, path)
+  await expect(viewer.page.getByText('Only an operator can approve or reject.')).toBeVisible()
+  await expect(viewer.page.getByRole('button', { name: 'Approve' })).toHaveCount(0)
+  await waiting.getByRole('button', { name: 'Reject' }).click()
+  await operator.page.getByRole('dialog').getByRole('button', { name: 'Reject' }).click()
+  await expect(waiting).toHaveCount(0)
+  const execution = operator.page.locator('.process li').filter({ hasText: 'Execution' })
+  await expect(execution).toContainText('Not applied')
+
+  await start()
+  await waiting.getByRole('button', { name: 'Approve' }).click()
+  await expect(operator.page.getByRole('dialog')).toContainText('No real equipment is touched')
+  await operator.page.getByRole('dialog').getByRole('button', { name: 'Approve and apply in simulation' }).click()
+  await expect(waiting).toHaveCount(0, { timeout: 30_000 })
+  // The server may refuse even an approved action, for example while the one of an earlier run is still active.
+  await expect(execution).toContainText(/Applied in simulation|Not applied: another action is still running/, { timeout: 30_000 })
+  await operator.context.close()
+  await viewer.context.close()
+})
+
+test('rules: a mode change asks first, the kill switch is for administrators', async ({ browser }) => {
+  const { context, page } = await as(browser, 'operator', DESK)
+  await enter(page, '/decisions?building=b-umar')
+  await page.getByRole('tab', { name: 'Safety rules' }).click()
+  const mode = page.getByLabel(/Mode of/).first()
+  const before = await mode.inputValue()
+  await mode.selectOption('AUTO_WITHIN_LIMITS')
+  await expect(page.getByRole('dialog')).toContainText('without asking a person first')
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
+  await expect(mode).toHaveValue(before)
+  await expect(page.getByRole('button', { name: 'Stop all decisions' })).toHaveCount(0)
+  await context.close()
+})

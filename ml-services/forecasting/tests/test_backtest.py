@@ -51,9 +51,9 @@ def test_backtest_never_reads_the_test_year_and_stores_cv_metrics(env, monkeypat
     seen = []
     real = data.load_frame
 
-    def spy(conn, building_id, start, end):
+    def spy(conn, building_id, start, end, **options):
         seen.append(pd.Timestamp(end))
-        return real(conn, building_id, start, end)
+        return real(conn, building_id, start, end, **options)
     monkeypatch.setattr(backtest, "load_frame", spy)
     fitted = []
     real_fit = backtest.algorithms.fit
