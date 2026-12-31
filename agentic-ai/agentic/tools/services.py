@@ -9,6 +9,7 @@ from urllib.parse import quote
 import httpx
 
 from agentic.settings import get_settings
+from bm_common import db
 from bm_common.problems import ApiError
 from bm_common.service_token import TokenError, default_client, service_token
 
@@ -80,6 +81,15 @@ class Tools:
     def _backend(self, method: str, path: str, key: str | None = None, **kwargs: Any) -> Any:
         return self._call("backend", get_settings().backend_url, "agent:recommend", method, path,
                           headers={"Idempotency-Key": key} if key else {}, **kwargs)
+
+    # ------------------------------------------------------------ reference data (schema ctx, which every module reads)
+    def price(self, building_id: str, at: str) -> dict[str, Any] | None:
+        """The electricity price of the building at that time, or None when none is stored."""
+        with db.connect() as conn:
+            row = conn.execute("""SELECT price_per_kwh, currency, category, source, extract(year FROM valid_from)::int AS year FROM ctx.tariff
+                                   WHERE building_id = %s AND category = %s AND CAST(%s AS timestamptz)::date BETWEEN valid_from AND valid_to
+                                   ORDER BY valid_from DESC, id LIMIT 1""", (building_id, get_settings().tariff_category, at)).fetchone()
+        return None if row is None else dict(row)
 
     # ------------------------------------------------------------ transport
     def _call(self, name: str, base: str, scope: str, method: str, path: str, headers: dict[str, str] | None = None,

@@ -20,6 +20,7 @@ from typing import Any
 import pandas as pd
 
 from agentic.agents import specialists
+from agentic.tools import cost
 from agentic.tools.llm import Llm
 from agentic.tools.services import Tools
 from agentic.workflows import catalogue as cat
@@ -195,16 +196,28 @@ class Experiment:
                 progress(len(results) / len(jobs))
         base = {"energy_kwh": sum(baselines[d]["energy_kwh"] for d in used), "peak_demand_kw": max(baselines[d]["peak_kw"] for d in used),
                 "comfort_violation_zone_h": sum(baselines[d]["comfort_violation_zone_h"] for d in used)}
+        prices = [self.tools.price(self.r["building_id"], iso(d)) for d in used]
+        base["cost"] = self.cost([baselines[d]["energy_kwh"] for d in used], prices)
         metrics = []
         for i, w in enumerate(self.r["weight_sets"]):
             part = results[i * len(used):(i + 1) * len(used)]
-            metrics += [self.metrics(p, w, [r[p] for r in part], base["energy_kwh"]) for p in self.r["policies"]]
+            for p in self.r["policies"]:
+                m = self.metrics(p, w, [r[p] for r in part], base["energy_kwh"])
+                spent = self.cost([r[p].kpis["energy_kwh"] for r in part], prices)
+                metrics.append({**m, "cost": spent, "cost_savings": None if spent is None else round(base["cost"] - spent, 3)})
         notes = [*NOTES, f"Catalogue: HVAC_REDUCE {cat.REDUCE_MIN:g} to 1 in steps of {setup['reduce_step']:g}, {ACTION_MIN} min, {len(zones)} zones."]
         if (state.get("building") or {}).get("occupancy_synthetic") is not None:
             notes.append("Occupancy is not measured in this building; the rule uses a synthetic schedule.")
         return {"experiment_id": self.r["experiment_id"], "environment": self.r["environment"], "scoring": SCORING, "period": self.r["period"],
-                "baseline": {k: round(v, 3) for k, v in base.items()}, "metrics": metrics, "days_used": len(used),
+                "baseline": {k: None if v is None else round(v, 3) for k, v in base.items()},
+                "currency": prices[0] and prices[0]["currency"], "cost_basis": " ".join(dict.fromkeys(cost.basis(p) for p in prices)), "metrics": metrics, "days_used": len(used),
                 "days_skipped": [d.date().isoformat() for d in days if baselines[d] is None], "notes": notes}
+
+    @staticmethod
+    def cost(kwh: list[float], prices: list[dict[str, Any] | None]) -> float | None:
+        """Heat per day at that day's price; None as soon as one day has no price."""
+        parts = [cost.savings(k, p)["electricity_kwh"] * p["price_per_kwh"] for k, p in zip(kwh, prices) if p is not None]
+        return round(sum(parts), 3) if len(parts) == len(kwh) else None
 
     def metrics(self, policy: str, weights: dict[str, float], days: list[PolicyDay], base_kwh: float) -> dict[str, Any]:
         decisions = [d for x in days for d in x.decisions]

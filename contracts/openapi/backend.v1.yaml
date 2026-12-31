@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind Backend public API
-  version: 1.5.0
+  version: 1.6.0
   description: |
     The only API the frontend calls (AD-1). Served behind the reverse proxy at /api/v1.
     Users authenticate with Keycloak (OIDC). Each operation lists the minimum role in
@@ -22,6 +22,7 @@ info:
     POST /twin/scenarios/batch is new.
     1.5.0 (additive): the /agent and /experiments routes are implemented and document their errors; POST /agent/cycles
     takes weights and simulation_time.
+    1.6.0 (additive): POST /agent/cycles takes scope (schedules and lighting); recommendations carry expected_savings.
 servers:
   - url: /api/v1
 security:
@@ -658,6 +659,7 @@ paths:
                 building_id: { $ref: 'common.v1.yaml#/components/schemas/BuildingId' }
                 policy: { $ref: 'common.v1.yaml#/components/schemas/Policy' }
                 weights: { $ref: 'common.v1.yaml#/components/schemas/Weights' }
+                scope: { $ref: 'agentic-ai.v1.yaml#/components/schemas/CycleScope' }
                 simulation_time:
                   oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }, { type: 'null' } ]
                   description: Replay this moment of the building's data; null means now.

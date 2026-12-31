@@ -27,7 +27,7 @@ class PolicyService {
 
     static final String AUTO = "AUTO_WITHIN_LIMITS";
     static final Set<String> MODES = Set.of("OFF", "RECOMMEND", AUTO);
-    static final Set<String> ACTIONS = Set.of("SET_SETPOINT", "HVAC_REDUCE", "HVAC_OFF", "SCHEDULE_SHIFT", "NO_ACTION");
+    static final Set<String> ACTIONS = Set.of("SET_SETPOINT", "HVAC_REDUCE", "HVAC_OFF", "SCHEDULE_SHIFT", "NO_ACTION", "LIGHTING_OFF");
 
     record ZonePolicy(String zoneId, String autonomyMode, List<String> allowedActions,
                       @JsonProperty("hard_t_min_degc") double hardTMinDegc,   // the naming rule would write hard_tmin_degc
@@ -54,7 +54,9 @@ class PolicyService {
     public AgentPolicy find(String buildingId) {
         List<ZonePolicy> zones = jdbc.sql("""
                         SELECT z.id, COALESCE(p.autonomy_mode, 'RECOMMEND') AS mode,
-                               COALESCE(p.allowed_actions, ARRAY['SET_SETPOINT', 'HVAC_REDUCE', 'NO_ACTION']) AS allowed,
+                               COALESCE(p.allowed_actions, ARRAY['SET_SETPOINT', 'HVAC_REDUCE', 'NO_ACTION']
+                                 || CASE WHEN EXISTS (SELECT 1 FROM core.point t WHERE t.zone_id = z.id AND t.point_type = 'lighting_power')
+                                         THEN ARRAY['LIGHTING_OFF'] ELSE ARRAY[]::text[] END) AS allowed,
                                COALESCE(p.hard_t_min_degc, 18) AS t_min, COALESCE(p.hard_t_max_degc, 28) AS t_max,
                                COALESCE(p.max_actions_per_hour, 2) AS per_hour
                           FROM core.zone z LEFT JOIN agent.zone_policy p ON p.zone_id = z.id

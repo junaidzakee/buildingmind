@@ -157,7 +157,7 @@ def test_bad_cycle_requests(http, change, field):
 
 def test_unknown_cycle_and_service_endpoints(http):
     assert http.get("/v1/cycles/nope").status_code == 404 == decide(http, {"cycle_id": "c-1", "recommendation": {"id": "x"}}).status_code
-    assert http.get("/ready").status_code == 200 and http.get("/v1/info").json()["contract_version"] == "1.3.0"
+    assert http.get("/ready").status_code == 200 and http.get("/v1/info").json()["contract_version"] == "1.4.0"
 
 
 # ---------------------------------------------------------------- calls to other modules

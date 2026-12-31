@@ -203,3 +203,38 @@ def test_service_endpoints(env):
     assert http.get("/health").json() == {"status": "UP"}
     assert http.get("/ready").status_code == 200
     assert http.get("/v1/info").json()["contract_version"] == service.CONTRACT_VERSION
+
+
+# ---------------------------------------------------------------- operating schedules: several windows per zone
+
+def schedule(**changes) -> dict:
+    var = {"action_type": "HVAC_REDUCE", "min": 0.5, "max": 1.0, "step": 0.25, "duration_min": 60}
+    return request(solver="MILP", decision_variables=[{"zone_id": z, **var, "start_offset_min": s} for z in ("z-a", "z-b") for s in (0, 60, 120)], **changes)
+
+
+def test_a_zone_may_have_one_variable_per_window(twin):
+    body = http.post("/v1/optimize", json=schedule()).json()
+    assert_contract(body, "optimization.v1.yaml#/components/schemas/OptimizeResult")
+    got = {(a["zone_id"], a.get("start_offset_min", 0)): a["value"] for a in body["best"]["actions"]}
+    assert got == {(z, s): 0.5 for z in ("z-a", "z-b") for s in (0, 60, 120)}
+
+
+@pytest.mark.parametrize("offset", [30, 7, -15, 235])
+def test_windows_that_overlap_or_leave_the_horizon_are_refused(twin, offset):
+    body = request()
+    body["decision_variables"] = [body["decision_variables"][0], {**body["decision_variables"][0], "start_offset_min": offset}]
+    assert http.post("/v1/optimize", json=body).status_code == 400
+
+
+def test_a_plan_can_be_judged_as_if_every_room_were_full(twin):
+    http.post("/v1/optimize", json=schedule())
+    assert twin.people is None
+    assert http.post("/v1/optimize", json=schedule(constraints={"assume_occupied": True})).status_code == 200 and twin.people == service.FULL_ROOM
+
+
+def test_milp_builds_a_plan_step_by_step_when_everything_together_is_too_much(twin):
+    twin.warm = {"z-a": 1.1, "z-b": 1.1}        # each hour at half warms by 0.55 K, x5: one fits below 26 degC, two do not
+    twin.accumulate = True
+    acts = http.post("/v1/optimize", json=schedule(weights={"alpha": 1, "beta": 0, "gamma": 0})).json()["best"]["actions"]
+    kept = {z: sum(1 - a["value"] for a in acts if a["zone_id"] == z) for z in ("z-a", "z-b")}
+    assert kept == {"z-a": 0.5, "z-b": 0.5}

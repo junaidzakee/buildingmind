@@ -41,6 +41,8 @@ class ActionService {
 
     private static final Logger LOG = LoggerFactory.getLogger(ActionService.class);
     private static final int MAX_DURATION_MIN = 240;
+    /** Every action of a recommendation, a schedule's too, ends within a day. */
+    private static final int MAX_END_MIN = 24 * 60;
     private static final String SOURCE = "/backend";
 
     enum Blocked { KILL_SWITCH, AUTONOMY_OFF, NOT_APPROVED, OUT_OF_CATALOGUE, OUT_OF_BOUNDS, RATE_LIMIT, CONCURRENCY_LIMIT, OUT_OF_DISTRIBUTION, EXPIRED }
@@ -102,14 +104,14 @@ class ActionService {
         String scenario = body.path("evidence").path("scenario_id").asString(null);
         int added = jdbc.sql("""
                         INSERT INTO agent.recommendation (id, cycle_id, scenario_id, actions, expected_saving_pct, expected_comfort, rationale,
-                                                          evidence, expires_at)
+                                                          evidence, expires_at, expected_savings)
                         VALUES (:id, :cycle, CAST(:scenario AS uuid), CAST(:actions AS jsonb), :saving, CAST(:comfort AS jsonb), :rationale,
-                                CAST(:evidence AS jsonb), :expires)
+                                CAST(:evidence AS jsonb), :expires, CAST(:savings AS jsonb))
                         ON CONFLICT (id) DO NOTHING
                         """)
                 .param("id", id).param("cycle", cycle).param("scenario", scenario == null ? null : CycleStore.uuid(scenario).map(UUID::toString).orElse(null))
                 .param("actions", body.path("actions").toString()).param("saving", body.path("expected_saving_pct").asDouble())
-                .param("comfort", CycleStore.text(body.path("expected_comfort"))).param("rationale", body.path("rationale").asString(""))
+                .param("comfort", CycleStore.text(body.path("expected_comfort"))).param("savings", CycleStore.text(body.path("expected_savings"))).param("rationale", body.path("rationale").asString(""))
                 .param("evidence", body.path("evidence").isObject() ? body.path("evidence").toString() : "{}")
                 .param("expires", CycleStore.utc(expires))
                 .update();
@@ -192,7 +194,7 @@ class ActionService {
             Instant now = Instant.now();
             int minutes = 0;
             for (JsonNode a : r.actions()) {
-                minutes = Math.max(minutes, a.path("duration_min").asInt(0));
+                minutes = Math.max(minutes, end(a));
             }
             Instant revert = now.plus(Duration.ofMinutes(minutes));
             jdbc.sql("INSERT INTO agent.action (id, recommendation_id, target, applied_at, revert_at) VALUES (:id, :r, :target, :now, :revert)")
@@ -244,7 +246,7 @@ class ActionService {
                 case "SET_SETPOINT" -> value.isNumber() && value.asDouble() >= z.hardTMinDegc() && value.asDouble() <= z.hardTMaxDegc();
                 default -> true;
             };
-            if (!valid || minutes < 15 || minutes > MAX_DURATION_MIN) {
+            if (!valid || minutes < 15 || minutes > MAX_DURATION_MIN || a.path("start_offset_min").asInt(0) < 0 || end(a) > MAX_END_MIN) {
                 out.add(Blocked.OUT_OF_BOUNDS);
             }
             if (actionsLastHour(z.zoneId()) >= z.maxActionsPerHour()) {
@@ -279,6 +281,9 @@ class ActionService {
 
     /** Asks S4 for the scenario behind the recommendation: it must be of this building, hold the same actions and lie in the training range. */
     private boolean inTrainingRange(Stored r, String traceparent) {
+        if (lightingOnly(r.actions())) {
+            return true;        // based on measured lighting and occupancy: there is no simulation that could be out of range
+        }
         if (r.scenarioId() == null) {
             return false;
         }
@@ -293,6 +298,20 @@ class ActionService {
         }
         return s.path("in_distribution").asBoolean(false) && s.path("building_id").asString("").equals(r.buildingId())
                 && signature(s.path("actions")).equals(signature(r.actions()));
+    }
+
+    private static boolean lightingOnly(JsonNode actions) {
+        for (JsonNode a : actions) {
+            if (!a.path("action_type").asString("").equals("LIGHTING_OFF")) {
+                return false;
+            }
+        }
+        return !actions.isEmpty();
+    }
+
+    /** Minutes from the start of the recommendation to the end of this action. */
+    private static int end(JsonNode action) {
+        return action.path("start_offset_min").asInt(0) + action.path("duration_min").asInt(0);
     }
 
     /** The actions as comparable text: zone, type, value and length, without zones left alone. */

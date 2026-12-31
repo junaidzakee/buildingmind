@@ -7,6 +7,9 @@ One graph serves the three policies: OPTIMISATION goes from observe straight to 
 plan, where the rule takes the planner's place, and then to optimise, which only checks it. The language model is called in plan and
 explain and nowhere else. A cycle of an experiment ends at the guard; a live one stores a recommendation and pauses for
 an operator unless every zone involved may act within limits by itself.
+
+A request's scope chooses what is decided: HVAC as above; HVAC_SCHEDULE lets the optimiser plan blocks of the next 24 hours;
+LIGHTING goes from plan straight to decide, because switching lights off is measured and not simulated (workflows/scopes.py).
 """
 
 from __future__ import annotations
@@ -22,9 +25,12 @@ from langgraph.types import interrupt
 
 from agentic.agents import specialists
 from agentic.settings import get_settings
+from agentic.tools import cost
 from agentic.tools.llm import Llm, LlmUnavailable
 from agentic.tools.services import Tools
 from agentic.workflows import catalogue as cat
+from agentic.workflows import scopes
+from agentic.workflows.scopes import HVAC, LIGHTING, SCHEDULE, WINDOWS, scope_of
 from agentic.workflows.state import CycleState, iso, now_iso, shift
 from bm_common.problems import ApiError
 
@@ -46,7 +52,7 @@ def _stop(reason: str, summary: str | None = None, **extra: Any) -> Result:
 def describe(actions: list[dict[str, Any]]) -> str:
     def one(a: dict[str, Any]) -> str:
         what = {"HVAC_REDUCE": lambda: f"heating and cooling at {a['value']:.0%}", "HVAC_OFF": lambda: "heating and cooling off",
-                "SET_SETPOINT": lambda: f"setpoint {a['value']:g} degC"}[a["action_type"]]()
+                "SET_SETPOINT": lambda: f"setpoint {a['value']:g} degC", "LIGHTING_OFF": lambda: "lights off"}[a["action_type"]]()
         return f"{a['zone_id']}: {what} for {a['duration_min']} min"
     return "; ".join(one(a) for a in actions)
 
@@ -73,8 +79,8 @@ class CycleGraph:
         g.add_conditional_edges("triage", go("plan"), ["plan", END])
         # Candidates are starting points. Without any (language model unavailable, or none that is allowed, can be simulated and
         # keeps comfort) the optimiser searches from nothing.
-        g.add_conditional_edges("plan", go(lambda s: "optimise" if not s["candidates"] or s["request"]["policy"] == "RULE_BASED"
-                                           else "simulate"), ["simulate", "optimise", END])
+        g.add_conditional_edges("plan", go(lambda s: "decide" if scope_of(s["request"]) == LIGHTING else "optimise"
+                                           if not s["candidates"] or s["request"]["policy"] == "RULE_BASED" else "simulate"), ["simulate", "optimise", "decide", END])
         g.add_conditional_edges("simulate", go(lambda s: "validate_comfort" if s["candidates"] else "optimise"), ["validate_comfort", "optimise", END])
         for a, b in (("validate_comfort", "optimise"), ("optimise", "decide"),
                      ("decide", "explain"), ("explain", "guard")):
@@ -116,21 +122,28 @@ class CycleGraph:
             at = r.get("simulation_time")
             if at is None and r["trigger"]["type"] == "ANOMALY" and r["trigger"].get("ref"):
                 at = self.tools.anomaly(r["trigger"]["ref"])["started_at"]
-            raw = self.tools.building_state(building, None if at is None else iso(pd.Timestamp(at).ceil("15min")))
+            at = None if at is None else iso(pd.Timestamp(at).ceil("15min"))
+            lights = scope_of(r) == LIGHTING            # decided from the last complete step, the one before `at`
+            raw = self.tools.building_state(building, shift(at, -scopes.STEP_MIN) if at and lights else at)
         except ApiError as exc:
             return _stop(f"the building cannot be observed: {exc.detail}", error=_problem(exc))
         o = specialists.summarise_state(raw)
         if o["freshness_s"] > STALE_S:
             return _stop(f"the newest measurements are {o['freshness_s'] / 3600:.0f} hours older than the time asked for")
-        catalogue = cat.build(o["zones"], policy, (experiment or {}).get("reduce_step", 0.1))
+        catalogue = scopes.lighting_catalogue(raw, policy) if lights else cat.build(o["zones"], policy, (experiment or {}).get("reduce_step", 0.1))
+        if lights:
+            o["at"] = shift(o["at"], scopes.STEP_MIN)
         update = {"at": iso(o["at"]), "agent_policy": policy, "observation": o, "catalogue": catalogue,
-                  "replay": pd.Timestamp(o["at"]) < pd.Timestamp.now("UTC") - pd.Timedelta(minutes=cat.WINDOW_MIN)}
+                  "replay": pd.Timestamp(o["at"]) < pd.Timestamp.now("UTC") - pd.Timedelta(minutes=WINDOWS[scope_of(r)])}
         if not catalogue:
-            return {**update, "status": "NO_ACTION", "no_action_reason": "no zone may be acted on"}, "no zone may be acted on", {}
+            why = "no zone with measured lighting and occupancy may be acted on" if lights else "no zone may be acted on"
+            return {**update, "status": "NO_ACTION", "no_action_reason": why}, why, {}
         temps = [z["air_temperature_degc"] for z in o["zones"] if z["air_temperature_degc"] is not None]
         shown = [f"{len(o['zones'])} zones" + (f" at {min(temps):.1f} to {max(temps):.1f} degC" if temps else "")]
         if o["hvac_kw"] is not None:
             shown.append(f"heating and cooling {o['hvac_kw']:.2f} kW")
+        if lights:
+            shown.append(f"lights {sum(c['lighting_kw'] for c in catalogue):.2f} kW, {sum(not c['occupied'] for c in catalogue)} rooms empty")
         if o["outdoor_temperature_degc"] is not None:
             shown.append(f"outside {o['outdoor_temperature_degc']:.1f} degC")
         return update, ", ".join(shown), {}
@@ -160,11 +173,17 @@ class CycleGraph:
         return self._finding("anomalies", lambda: specialists.anomalies(self.tools, s["request"]["building_id"], s["at"], ref))
 
     def triage(self, s: CycleState) -> Result:
+        if scope_of(s["request"]) != HVAC:
+            return {}, "worth looking at: asked for " + ("an operating schedule" if scope_of(s["request"]) == SCHEDULE else "lighting"), {}
         worth, reason = specialists.worth_acting(s["observation"], s["findings"])
         return ({}, f"worth acting: {reason}", {}) if worth else _stop(reason)
 
     # ------------------------------------------------------------ plan
     def plan(self, s: CycleState) -> Result:
+        if scope_of(s["request"]) == LIGHTING:
+            return self._lights(s)
+        if scope_of(s["request"]) == SCHEDULE:
+            return {"candidates": []}, f"blocks of {scopes.BLOCK_MIN // 60} hours over the next 24 hours; the optimiser searches them", {}
         if s["request"]["policy"] == "RULE_BASED":
             return self._rule(s)
         experiment = s["request"].get("experiment")
@@ -188,6 +207,19 @@ class CycleGraph:
                 good.append({"candidate_id": f"plan-{i + 1}", "actions": actions})
         dropped = f"; {len(refused)} refused: {'; '.join(refused)}" if refused else ""
         return {**update, "candidates": good}, f"{len(good)} candidates{dropped}. {plan.assessment}", extra
+
+    @staticmethod
+    def _lights(s: CycleState) -> Result:
+        """Lights off where nobody was measured; the agent also asks whether somebody is expected."""
+        predicted = None
+        if s["request"]["policy"] == "AGENTIC":
+            predicted = s["findings"].get("occupancy")
+            if predicted is None:
+                return _stop("whether somebody is expected in the empty rooms is not known")
+        actions = scopes.lights_off(s["catalogue"], predicted)
+        if not actions:
+            return _stop("no empty room has its lights on" + (" and is expected to stay empty" if predicted is not None else ""))
+        return {"candidates": [], "decision": scopes.lighting_decision(s["catalogue"], actions)}, f"lights off in {', '.join(a['zone_id'] for a in actions)}", {}
 
     @staticmethod
     def _rule(s: CycleState) -> Result:
@@ -264,14 +296,18 @@ class CycleGraph:
         body = {"building_id": r["building_id"], "start": s["at"], "horizon_min": cat.WINDOW_MIN, "weights": r["weights"],
                 "seed_candidates": seeds, "random_seed": r.get("random_seed") or 42, "solver": settings.solver,
                 "budget": {"max_evaluations": settings.solver_evaluations, "max_seconds": 60}}
-        if rule:                        # nothing to vary: only the hard limits and the training range are checked
+        if scope_of(r) == SCHEDULE:
+            body |= {"horizon_min": scopes.DAY_MIN, "solver": "MILP", "decision_variables": scopes.blocks(s["catalogue"]),
+                     "constraints": {"assume_occupied": True},          # nobody knows a day ahead who will be there
+                     "budget": {"max_evaluations": settings.schedule_evaluations, "max_seconds": 90}}
+        elif rule:                      # nothing to vary: only the hard limits and the training range are checked
             body |= {"constraints": {"use_comfort_constraints": False, "hard_temperature_limits": True},
                      "decision_variables": [{"zone_id": a["zone_id"], "action_type": "HVAC_REDUCE", "min": 1, "max": 1, "step": None,
                                              "duration_min": a["duration_min"]} for a in seeds[0]["actions"]]}
         else:
             body["decision_variables"] = cat.variables(s["catalogue"], candidates)
-            if not body["decision_variables"]:
-                return _stop("no zone allows an action the optimiser can vary")
+        if not body["decision_variables"]:
+            return _stop("no zone allows an action the optimiser can vary")
         try:
             result = self.tools.optimise(body)
             if rule:
@@ -298,7 +334,7 @@ class CycleGraph:
 
     def decide(self, s: CycleState) -> Result:
         d, threshold = s["decision"], s["agent_policy"]["unnecessary_action_threshold_pct"]
-        if s["request"]["policy"] == "RULE_BASED":
+        if s["request"]["policy"] == "RULE_BASED" and scope_of(s["request"]) == HVAC:
             return {}, "act: the rule fired", {}
         if not d["actions"]:
             return _stop("leaving everything alone is the best option")
@@ -307,16 +343,40 @@ class CycleGraph:
         return {}, f"act: expected saving {d['expected_saving_pct']:.1f}% >= {threshold:g}%", {}
 
     # ------------------------------------------------------------ explain, guard
+    def _savings(self, s: CycleState) -> dict[str, Any] | None:
+        """The expected saving in energy and money; None when the twin gives no energy."""
+        d, building, scope = s["decision"], s["request"]["building_id"], scope_of(s["request"])
+        if scope == LIGHTING:
+            kwh = d["energy_kwh"]
+        else:
+            try:
+                r = self.tools.simulate(building, s["at"], WINDOWS[scope], [{"candidate_id": "chosen", "actions": d["actions"]}], store=False)["results"][0]
+            except ApiError:
+                return None             # shown with the recommendation, not needed for the decision
+            if r["result"]["energy_kwh"] is None:
+                return None
+            kwh = r["baseline"]["energy_kwh"] - r["result"]["energy_kwh"]
+        return cost.savings(kwh, self.tools.price(building, s["at"]), lighting=scope == LIGHTING)
+
     def explain(self, s: CycleState) -> Result:
         d = s["decision"]
-        plain = (f"{describe(d['actions'])}. Expected saving {d['expected_saving_pct']:.1f}% of the heating and cooling energy of the "
-                 f"next {cat.WINDOW_MIN // 60} hours, simulated by the digital twin.")
-        if s["request"]["policy"] != "AGENTIC" or s.get("fallback_reason") or s["mode"] == "EXPERIMENT":
-            return {"recommendation": {"rationale": plain}}, "standard text", {}
+        scope = scope_of(s["request"])
+        hours, live = WINDOWS[scope] // 60, s["mode"] != "EXPERIMENT"
+        savings = self._savings(s) if live else None
+        what = scopes.describe_schedule(s["at"], d["actions"]) if scope == SCHEDULE else describe(d["actions"])
+        share = (f"{d['expected_saving_pct']:.1f}% of the building's lighting energy of the next hour, if the lights had stayed as they are and nobody comes in"
+                 if scope == LIGHTING else f"{d['expected_saving_pct']:.1f}% of the heating and cooling energy of the next {hours} hours, simulated by the digital twin")
+        money = (f" Money saved: about {savings['cost']:.2f} {savings['currency']} ({'' if scope == LIGHTING else f'assuming {get_settings().hvac_cop:g} units of heat per unit of electricity, '}"
+                 f"price {savings['price_per_kwh']:.3f} {savings['currency']}/kWh).") if savings and savings["cost"] is not None else ""
+        plain = f"{what}. Expected saving {share}.{money}"
+        done = {"expected_savings": savings}
+        if s["request"]["policy"] != "AGENTIC" or s.get("fallback_reason") or not live:
+            return {"recommendation": {"rationale": plain, **done}}, "standard text", {}
         data = {"time_utc": s["at"], "building_state": s["observation"], "findings": s["findings"],
-                "decision": {k: d[k] for k in ("actions", "expected_saving_pct", "expected_comfort")}, "window_hours": cat.WINDOW_MIN // 60}
+                "decision": {k: d[k] for k in ("actions", "expected_saving_pct", "expected_comfort")},
+                "schedule": what if scope == SCHEDULE else None, "window_hours": hours}
         text, update, extra, why = self._ask(s, lambda: self.llm.explain(data))
-        return ({**update, "recommendation": {"rationale": text or plain}}, f"explained by {extra['llm']['model']}" if text else f"standard text: {why}", extra)
+        return ({**update, "recommendation": {"rationale": text + money + (f" Schedule: {what}." if scope == SCHEDULE else "") if text else plain, **done}}, f"explained by {extra['llm']['model']}" if text else f"standard text: {why}", extra)
 
     def guard(self, s: CycleState) -> Result:
         """The deterministic last check before anything is recommended. The backend checks again before it acts."""
@@ -336,8 +396,8 @@ class CycleGraph:
         recommendation = {
             "id": str(uuid.uuid5(uuid.UUID(s["cycle_id"]), "recommendation")), "cycle_id": s["cycle_id"], "actions": d["actions"],
             "expected_saving_pct": d["expected_saving_pct"], "expected_comfort": d.get("expected_comfort") or {},
-            "rationale": s["recommendation"]["rationale"],
-            "evidence": {"anomaly_id": anomaly, "scenario_id": d.get("scenario_id"), "optimisation_run_id": s["optimisation"]["run_id"],
+            "expected_savings": s["recommendation"].get("expected_savings"), "rationale": s["recommendation"]["rationale"],
+            "evidence": {"anomaly_id": anomaly, "scenario_id": d.get("scenario_id"), "optimisation_run_id": (s.get("optimisation") or {}).get("run_id"),
                          "forecast_issue_time": s["at"] if findings.get("energy") else None}}
         try:
             stored = self.tools.store_recommendation(recommendation)
@@ -377,10 +437,13 @@ class CycleGraph:
     def evaluate(self, s: CycleState) -> Result:
         """Predicted against realised saving. A replayed moment is evaluated at once, a live one after its window."""
         if not s["replay"]:
-            interrupt({"waiting_for": "OUTCOME", "resume_after": shift(s["at"], cat.WINDOW_MIN)})
-        actions = s["decision"]["actions"]
+            interrupt({"waiting_for": "OUTCOME", "resume_after": shift(s["at"], WINDOWS[scope_of(s["request"])])})
+        actions, building, scope = s["decision"]["actions"], s["request"]["building_id"], scope_of(s["request"])
         try:
-            effect = realised(self.tools, s["request"]["building_id"], s["at"], actions)
+            if scope == LIGHTING:
+                effect = scopes.realised_lighting(self.tools, building, s["at"], [c["zone_id"] for c in s["catalogue"]], actions)
+            else:
+                effect = (scopes.realised_schedule if scope == SCHEDULE else realised)(self.tools, building, s["at"], actions)
         except ApiError as exc:
             return {"status": "COMPLETED"}, f"the outcome could not be evaluated: {exc.detail}", {"error": _problem(exc)}
         if effect is None:
@@ -390,7 +453,10 @@ class CycleGraph:
                    "realised_saving_pct": effect["saving_pct"], "comfort_violation_zone_h": effect["added_violation_zone_h"],
                    "unnecessary": effect["saving_pct"] < threshold, "evaluated_with": "DATA_DRIVEN_TWIN", "evaluated_at": now_iso()}
         update: dict[str, Any] = {"status": "COMPLETED", "outcome": outcome}
-        summary = (f"expected {outcome['predicted_saving_pct']:.1f}%, simulated over {effect['hours']} h {outcome['realised_saving_pct']:.1f}%, "
+        if scope == LIGHTING:
+            outcome["evaluated_with"] = "MEASURED"          # the lighting power and occupancy are; that the lights went off is assumed
+        how = "measured lighting while empty" if scope == LIGHTING else f"simulated over {effect['hours']} h"
+        summary = (f"expected {outcome['predicted_saving_pct']:.1f}%, {how} {outcome['realised_saving_pct']:.1f}%, "
                    f"added comfort violations {outcome['comfort_violation_zone_h']:g} zone-hours")
         try:
             self.tools.store_outcome(outcome)

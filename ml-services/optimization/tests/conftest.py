@@ -60,9 +60,11 @@ class FakeTwin:
         self.added = {}                         # zone -> added violation hours when acted on
         self.limit = {"t_min_degc": 20.0, "t_max_degc": 26.0, "hard_t_min_degc": 18.0, "hard_t_max_degc": 28.0}
         self.in_distribution = True
+        self.accumulate = False
         self.energy = True
 
-    def comfort_limits(self, zone_id, time):
+    def comfort_limits(self, zone_id, time, people=None):
+        self.people = people
         if zone_id not in ZONES:
             raise ApiError("NOT_FOUND", f"Zone '{zone_id}' not found")
         return self.limit
@@ -84,6 +86,9 @@ class FakeTwin:
                 zones.append({"zone_id": a["zone_id"], "max_abs_pmv": 0.2, "min_temp_degc": 23.0, "max_temp_degc": 23.0 + rise,
                               "baseline_min_temp_degc": 23.0, "baseline_max_temp_degc": 23.0, "final_temp_delta_degc": 0.0,
                               "comfort_violation_h": hours, "baseline_comfort_violation_h": 0.0})
+            if self.accumulate:             # several windows of a zone warm it together
+                rise = {z: sum(x["max_temp_degc"] - 23.0 for x in zones if x["zone_id"] == z) for z in ZONES}
+                zones = [{**z, "max_temp_degc": 23.0 + rise[z["zone_id"]]} for z in {z["zone_id"]: z for z in zones}.values()]
             kpi = {"peak_kw": 1.0, "comfort_violation_zone_h": 0.0}
             results.append({"scenario_id": str(uuid.uuid4()) if store else None, "candidate_id": c["candidate_id"], "actions": c["actions"],
                             "baseline": {**kpi, "energy_kwh": base if self.energy else None},

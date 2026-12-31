@@ -6,6 +6,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,6 +30,11 @@ class AgentSettings(BaseSettings):
 
     solver: str = "DIFFERENTIAL_EVOLUTION"
     solver_evaluations: int = 128
+    schedule_evaluations: int = 256
+
+    # Assumptions behind every cost (docs/research/S5_AGENTIC_AI.md section 3b).
+    hvac_cop: float = Field(3.0, gt=0)          # heat delivered or removed per unit of electricity
+    tariff_category: str = "H4-standard"        # ElCom consumer category in ctx.tariff
 
 
 @lru_cache

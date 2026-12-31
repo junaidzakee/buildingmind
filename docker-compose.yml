@@ -363,6 +363,8 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       BM_LLM_PROVIDER: ${BM_LLM_PROVIDER:-}
       BM_LLM_MODEL: ${BM_LLM_MODEL:-}
+      # Assumed heat per unit of electricity, behind every cost shown (S5_AGENTIC_AI.md section 3b).
+      BM_HVAC_COP: ${BM_HVAC_COP:-3}
     depends_on:
       postgres:
         condition: service_healthy

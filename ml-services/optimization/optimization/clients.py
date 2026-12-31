@@ -56,10 +56,10 @@ def simulate(building_id: str, start: str, horizon_min: int, candidates: list[di
                        "store": store})
 
 
-def comfort_limits(zone_id: str, time: str) -> dict[str, Any]:
-    """S2 GET /v1/comfort/constraints."""
+def comfort_limits(zone_id: str, time: str, people: int | None = None) -> dict[str, Any]:
+    """S2 GET /v1/comfort/constraints; for the occupancy at that time, or for this many people."""
     return _call("The comfort service", "BM_OCCUPANCY_URL", "comfort:evaluate", "GET", "/v1/comfort/constraints",
-                 params={"zone_id": zone_id, "time": time})
+                 params={"zone_id": zone_id, "time": time, **({} if people is None else {"occupancy_count": people})})
 
 
 def building_state(building_id: str, at: str) -> dict[str, Any]:

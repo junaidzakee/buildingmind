@@ -284,6 +284,43 @@ class AgentTest extends IntegrationTestBase {
     }
 
     @Test
+    void lightsGoOffWithoutASimulationButOnlyWhereTheyAreMeasured() throws Exception {
+        String lights = "[{\"zone_id\":\"z-1\",\"action_type\":\"LIGHTING_OFF\",\"duration_min\":60}]";
+        scenario = null;
+        cycle("RECOMMEND", "RUNNING");
+        recommend(lights, "null");
+        decide("APPROVED");
+        act().andExpect(jsonPath("$.blocked_reasons[0]").value("OUT_OF_CATALOGUE"));
+        db.update("INSERT INTO core.dataset (id, name, status) VALUES ('lit', 'lit', 'READY')");
+        db.update("INSERT INTO core.point (building_id, zone_id, dataset_id, point_type, unit, kind, source_column) "
+                + "VALUES ('b-x', 'z-1', 'lit', 'lighting_power', 'kW', 'meter', 'light')");
+        db.update("UPDATE agent.recommendation SET status = 'APPROVED'");
+        act().andExpect(jsonPath("$.status").value("APPLIED"));
+        assertThat(event("action.applied").path("actions").get(0).path("action_type").asString()).isEqualTo("LIGHTING_OFF");
+    }
+
+    @Test
+    void aScheduleRunsUntilItsLastBlockEndsAndNotLongerThanADay() throws Exception {
+        for (int offset : new int[] {1260, 720}) {
+            String day = "[{\"zone_id\":\"z-1\",\"action_type\":\"HVAC_REDUCE\",\"value\":0.5,\"start_offset_min\":0,\"duration_min\":240},"
+                    + "{\"zone_id\":\"z-1\",\"action_type\":\"HVAC_REDUCE\",\"value\":0.75,\"start_offset_min\":" + offset + ",\"duration_min\":240}]";
+            scenario = "{\"scenario_id\":\"" + SCENARIO + "\",\"building_id\":\"b-x\",\"in_distribution\":true,\"actions\":" + day + "}";
+            db.update("DELETE FROM agent.recommendation");
+            cycle("RECOMMEND", "RUNNING");
+            recommend(day, "{\"energy_kwh\":3.0,\"cost\":0.2,\"currency\":\"CHF\"}");
+            decide("APPROVED");
+            if (offset == 1260) {           // ends after 25 hours
+                act().andExpect(jsonPath("$.blocked_reasons[0]").value("OUT_OF_BOUNDS"));
+            } else {
+                act().andExpect(jsonPath("$.status").value("APPLIED"));
+            }
+        }
+        assertThat(db.queryForObject("SELECT extract(epoch FROM revert_at - applied_at)::int / 60 FROM agent.action", Integer.class)).isEqualTo(960);
+        mvc.perform(get("/api/v1/agent/cycles/" + CYCLE).with(viewer())).andExpect(jsonPath("$.recommendation.expected_savings.cost").value(0.2))
+                .andExpect(jsonPath("$.scope").value("HVAC"));
+    }
+
+    @Test
     void anActionNeedsItsOwnCycleAndAKnownRecommendation() throws Exception {
         act().andExpect(status().isNotFound());
         recommend(0.5).andExpect(status().isBadRequest());      // no such cycle
@@ -380,6 +417,13 @@ class AgentTest extends IntegrationTestBase {
         return mvc.perform(send(post("/internal/agent/recommendations"), """
                 {"id":"%s","cycle_id":"%s","actions":%s,"expected_saving_pct":10.0,"expected_comfort":{"pmv_max":0.4},"rationale":"The rooms are empty",
                  "evidence":{"scenario_id":"%s"}}""".formatted(REC, CYCLE, actions(value), SCENARIO)).with(agent()));
+    }
+
+    private ResultActions recommend(String actions, String savings) throws Exception {
+        return mvc.perform(send(post("/internal/agent/recommendations"), """
+                {"id":"%s","cycle_id":"%s","actions":%s,"expected_saving_pct":10.0,"expected_savings":%s,"rationale":"x",
+                 "evidence":{"scenario_id":%s}}""".formatted(REC, CYCLE, actions, savings, scenario == null ? "null" : "\"" + SCENARIO + "\"")).with(agent()))
+                .andExpect(status().isCreated());
     }
 
     private ResultActions decide(String decision) throws Exception {

@@ -124,6 +124,34 @@ exhaustive search, always 0.5, never acting and the rule. Five seeds, mean and r
   wherever the result is shown; results of two models are never added up.
 - At a per-minute limit the Gemini calls wait and repeat, and this waiting is part of the measured response time.
 
+## 3b. Cost, schedules and lighting (2026-12-31; rules written before any result, two later changes are marked)
+
+These add to the comparison of section 4 and change nothing in it: its catalogue stays `HVAC_REDUCE` for one hour.
+
+**Cost.** Cost = heat / COP x price. The twin's energy is heat (section 2), so electricity needs an assumed coefficient of
+performance: **3.0** (`BM_HVAC_COP`), a common value for a heat pump, not measured in these buildings. Price: ElCom's for the
+building and year, category **H4-standard** (`BM_TARIFF_CATEGORY`; a household of 4,500 kWh a year); the buildings' real contract
+is not known. Every cost is shown with this basis. Without a stored price there is no cost. ROBOD has none, so none is invented.
+
+**Schedule** (`scope: HVAC_SCHEDULE`). An operating schedule for the 24 hours from the decision: 4-hour blocks per zone, in each of
+which heating and cooling stay as they are or are kept at 50 to 75%. One simulation covers the whole day; the comfort, temperature
+and training-range rules of section 3 apply to it, with the band of a full room (20 to 26 degC) for every zone and hour, because nobody knows a day ahead who will be
+there. (The first version used the band of the start. At midnight that is the band of an empty room, 16 to 30 degC, which also passed
+schedules for hours in which somebody was there. Found and corrected on development days, before any test day.) Solver: `MILP`, which
+now builds the plan block by block when every combined answer was infeasible (also changed on development days). `SCHEDULE_SHIFT` (moving a
+timetable by minutes) stays unsupported: DFAB's setpoints change at irregular hours, so there is no timetable to move, and SolAce's twin
+cannot simulate setpoints. Outcome of a replayed day: simulated again with only the hours in which heating or cooling was measured
+as running in the zone (as in scoring 2).
+
+**Lighting** (`scope: LIGHTING`, `LIGHTING_OFF`). Only where lighting power and occupancy are measured: ROBOD. Nothing is simulated.
+At a decision a room's lights go off for the next hour if nobody was measured in it in the last complete 15 minutes and its lights
+used more than 0.01 kW then. `RULE_BASED` stops there; `AGENTIC` also asks the occupancy model and leaves the room alone unless the
+probability of anyone being there in the next hour is below 50%. If somebody enters, the lights come back and nothing more is
+saved; that 15-minute step counts as 0.25 zone-hours in the dark. Expected saving: the lighting power of that step for an hour.
+Realised saving: the measured lighting energy of the steps before anyone entered. Evaluated on ROBOD's validation days only
+(2021-09-27 to 10-01 and 10-25 to 11-17), one decision per hour. The occupancy models were chosen on these days, so the result of
+`AGENTIC` is slightly favourable to it. The test period and the reserved week from 2021-12-20 are not used.
+
 ## 4. Results
 
 ### 4.1 The three policies (2026-12-30, simulated)
@@ -289,7 +317,38 @@ one decision in seven, so on average their reward is below never acting. Search 
 picks an infeasible action, so the live system keeps the optimiser. The methods were not tuned further, because the four weeks
 would then no longer be a fair test.
 
-### 4.3 Open
+### 4.3 Schedules and lighting (2026-12-31)
+
+**Schedules, eight development days, not a test result.** Decision at 00:00 UTC, policy `OPTIMISATION`, saving of the day's heat:
+
+| Building, day | Blocks | Expected % | Counting only hours in which HVAC ran % |
+| --- | --- | --- | --- |
+| SolAce 2020-12-14 | 7 | 19.1 | 19.1 |
+| SolAce 2020-12-15 | 7 | 29.4 | 29.4 |
+| SolAce 2021-01-11 | 11 | 41.2 | 31.4 |
+| SolAce 2021-01-12 | 9 | 32.2 | 29.5 |
+| SolAce 2021-02-16 | 5 | 18.0 | 14.6 |
+| SolAce 2021-02-17 | 8 | 28.7 | 23.5 |
+| DFAB 2020-12-14 | 7 | 8.6 | 6.8 |
+| DFAB 2020-12-15 | 14 | 7.1 | 4.8 |
+
+No day adds comfort violations in the twin. These savings are optimistic: keeping 50% of the heat all day cooled SolAce's office by only 0.5 K
+in the twin, less than a real room would show, and the safety factor of 5 was derived for the first hours, not for a day. The schedule was changed
+twice on these days (band and solver, section 3b), so they do not measure it independently. The test weeks were not used. They are not comparable
+with section 4.1, whose policies act for one hour at a time.
+
+**Lighting, ROBOD's 23 validation days** (550 building-hours, 681.4 kWh of measured lighting; rooms 1 to 3 have only the first 5 days):
+
+| Policy | Saved kWh | Saving % | Switched off (room-hours decided) | Somebody entered within the hour | Zone-hours in the dark |
+| --- | --- | --- | --- | --- | --- |
+| `RULE_BASED` | 109.2 | 16.0 | 472 | 45 | 11.25 |
+| `AGENTIC` | 94.1 | 13.8 | 406 | 16 | 4.0 |
+
+Asking the occupancy model first cuts the times somebody finds the room dark by about two thirds (45 to 16) and gives up 2.2 points of saving. Neither is
+better in every respect. No language model is involved in the choice; it only words the explanation of a live cycle. The savings use measured power and
+occupancy, but the lights were never really switched off. Energy only: no price is stored for ROBOD.
+
+### 4.4 Open
 
 - The agentic row for the other three weeks in SolAce and all four in DFAB: about 990 decisions, each with at most one
   call to the language model. The free Gemini key allows 500 calls a day.

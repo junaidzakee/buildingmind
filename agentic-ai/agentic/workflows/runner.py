@@ -24,6 +24,7 @@ from psycopg_pool import ConnectionPool
 from agentic.tools.llm import Llm
 from agentic.tools.services import Tools
 from agentic.workflows.cycle import CycleGraph
+from agentic.workflows.scopes import scope_of
 from agentic.workflows.state import now_iso
 from bm_common import db
 from bm_common.problems import ApiError
@@ -177,7 +178,7 @@ def record(state: dict[str, Any], finished: bool = False) -> dict[str, Any]:
     status = state["status"]
     recommendation = state.get("recommendation")
     return {"cycle_id": state["cycle_id"], "building_id": request["building_id"], "status": "FELL_BACK" if fell_back and status == "COMPLETED" else status,
-            "policy": request["policy"], "autonomy_mode": request["autonomy_mode"], "weights": request["weights"],
+            "policy": request["policy"], "autonomy_mode": request["autonomy_mode"], "weights": request["weights"], "scope": scope_of(request),
             "trigger": {"type": request["trigger"]["type"], "ref": request["trigger"].get("ref")},
             "started_at": state["started_at"], "finished_at": now_iso() if finished else None, "response_time_ms": ms,
             "simulation_time": state.get("at"), "steps": state.get("steps", []),

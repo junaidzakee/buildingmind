@@ -75,6 +75,9 @@ class FakeTools:
         self.incomplete_days: set[str] = set()
         self.no_setpoints = False
         self.valves: dict[str, float] = {}
+        self.lights: dict[str, float] = {}          # kW, only in buildings that measure it
+        self.enters: dict[str, str] = {}            # zone -> time from which somebody is there
+        self.tariff = {"price_per_kwh": 0.2, "currency": "CHF", "category": "H4-standard", "source": "elcom", "year": 2020}
         self.agent_policy = {"building_id": "b-x", "kill_switch": False, "unnecessary_action_threshold_pct": 2.0, "zones": [
             {"zone_id": z, "autonomy_mode": "RECOMMEND", "allowed_actions": ["HVAC_REDUCE", "SET_SETPOINT", "NO_ACTION"],
              "hard_t_min_degc": 18.0, "hard_t_max_degc": 28.0, "max_actions_per_hour": 2} for z in ZONES]}
@@ -93,7 +96,11 @@ class FakeTools:
         return {"building_id": building_id, "at": at or AT, "freshness_s": 0 if at else 10**8, "weather": {"outdoor_temperature_degc": 3.3},
                 "building": {"electric_power_kw": 0.29, "electric_power_gross_kw": 0.34, "heating_power_kw": self.hvac_kw, "cooling_power_kw": 0.0},
                 "zones": [{"zone_id": z, "air_temperature_degc": 21.8, "setpoint_degc": 22.5, "hvac_mode": "HEATING", "valve_position": self.valves.get(z, 0.7),
-                           "occupancy": {"count": None, "presence": p, "source": "MEASURED_PRESENCE"}} for z, p in self.presence.items()]}
+                           "occupancy": {"count": None, "presence": p or (at or AT) >= self.enters.get(z, "9"), "source": "MEASURED_PRESENCE"},
+                           **({"equipment": {"lighting_power_kw": self.lights[z]}} if z in self.lights else {})} for z, p in self.presence.items()]}
+
+    def price(self, building_id, at):
+        return self.tariff
 
     def forecast(self, building_id, target, issue_time, horizons):
         self._called("forecast")
@@ -149,7 +156,10 @@ class FakeTools:
         self.last_optimise = body
         variables = body["decision_variables"]
         steps = [[v["min"] + i * v["step"] for i in range(round((v["max"] - v["min"]) / v["step"]) + 1)] if v["step"] else [1.0] for v in variables]
-        every = [{"candidate_id": f"opt-{i}", "actions": [{"zone_id": v["zone_id"], "action_type": v["action_type"], "value": round(x, 4), "duration_min": v["duration_min"]}
+        if len(variables) > 6:          # a schedule: too many combinations to try, and more reduction is always better
+            steps = [[s[0]] for s in steps]
+        every = [{"candidate_id": f"opt-{i}", "actions": [{"zone_id": v["zone_id"], "action_type": v["action_type"], "value": round(x, 4), "duration_min": v["duration_min"],
+                                                                **({"start_offset_min": v["start_offset_min"]} if v.get("start_offset_min") else {})}
                                                           for v, x in zip(variables, xs) if x < 1]} for i, xs in enumerate(itertools.product(*steps))]
         rows = []
         for c in [*body["seed_candidates"], *every]:

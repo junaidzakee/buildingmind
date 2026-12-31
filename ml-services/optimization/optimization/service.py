@@ -38,6 +38,9 @@ def run(problem: Problem, evaluator: Evaluator | None = None, w: Weights | None 
     return result
 
 
+FULL_ROOM = 20                  # people; from this count on the comfort service applies its strictest limits
+
+
 def limits(problem: Problem) -> dict[str, dict]:
     if not (problem.use_comfort or problem.hard_limits):
         return {}
@@ -45,7 +48,7 @@ def limits(problem: Problem) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for z in sorted(zones):
         try:
-            out[z] = clients.comfort_limits(z, problem.start)
+            out[z] = clients.comfort_limits(z, problem.start, FULL_ROOM if problem.assume_occupied else None)
         except ApiError as exc:
             if exc.code != "NOT_FOUND" or any(v.zone_id == z for v in problem.variables):
                 raise               # an unknown zone in a seed is that seed's fault and is reported with it

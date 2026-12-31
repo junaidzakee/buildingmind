@@ -8,6 +8,7 @@ import pandas as pd
 
 from agentic.evaluation.experiment import POLICIES
 from agentic.tools.llm import Llm
+from agentic.workflows import scopes
 from bm_common import validation
 from bm_common.problems import ApiError
 
@@ -15,6 +16,7 @@ TRIGGERS = ("SCHEDULE", "ANOMALY", "OPERATOR", "EXPERIMENT")
 MODES = ("OFF", "RECOMMEND", "AUTO_WITHIN_LIMITS")
 DECISIONS = ("APPROVED", "REJECTED", "EXPIRED")
 MAX_DAYS = 62
+NOT_FOR = {scopes.SCHEDULE: "RULE_BASED", scopes.LIGHTING: "OPTIMISATION"}      # the policy a scope does not have
 
 
 def _object(body: Any, known: set[str]) -> validation.Errors:
@@ -45,7 +47,7 @@ def _weights(raw: Any, field: str, errors: validation.Errors) -> None:
 
 
 def cycle(body: Any) -> dict[str, Any]:
-    errors = _object(body, {"building_id", "trigger", "policy", "autonomy_mode", "weights", "simulation_time", "experiment_run_id"})
+    errors = _object(body, {"building_id", "trigger", "policy", "autonomy_mode", "weights", "simulation_time", "experiment_run_id", "scope"})
     _text(body, "building_id", errors)
     trigger = body.get("trigger")
     if not isinstance(trigger, dict) or set(trigger) - {"type", "ref"} or not isinstance(trigger.get("ref"), (str, type(None))):
@@ -55,6 +57,10 @@ def cycle(body: Any) -> dict[str, Any]:
     _one_of(body.get("policy"), "policy", POLICIES, errors)
     _one_of(body.get("autonomy_mode"), "autonomy_mode", MODES, errors)
     _weights(body.get("weights"), "weights", errors)
+    if body.get("scope") is not None:
+        _one_of(body["scope"], "scope", scopes.SCOPES, errors)
+        if isinstance(body["scope"], str) and NOT_FOR.get(body["scope"]) == body.get("policy"):
+            errors.append({"field": "policy", "message": f"{body['policy']} cannot decide {body['scope']}"})
     validation.utc_time(body.get("simulation_time"), "simulation_time", errors, required=False)
     if body.get("experiment_run_id") is not None:
         errors.append({"field": "experiment_run_id", "message": "experiments run with POST /v1/experiments/run"})

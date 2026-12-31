@@ -267,5 +267,5 @@ components:
         realised_saving_pct: { type: number }
         comfort_violation_zone_h: { type: number, minimum: 0 }
         unnecessary: { type: boolean }
-        evaluated_with: { type: string, enum: [DATA_DRIVEN_TWIN, BOPTEST, MEASURED] }
+        evaluated_with: { type: string, enum: [DATA_DRIVEN_TWIN, BOPTEST, MEASURED], description: 'MEASURED - from measured data (LIGHTING_OFF: measured lighting power while the room was empty, assuming the lights had gone off).' }
         evaluated_at: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }

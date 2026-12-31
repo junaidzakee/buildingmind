@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind Optimisation
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Minimise J = alpha*E + beta*C + gamma*D with E, C, D normalised to 0-1, using
     SciPy (differential evolution), PSO, MILP (HiGHS, on a linearised surrogate of
@@ -115,7 +115,8 @@ components:
     DecisionVariable:
       type: object
       description: |
-        One action on one zone, starting at the start of the horizon; at most one variable per zone and window.
+        One action on one zone, start_offset_min after the start of the horizon; at most one variable per zone and window
+        (windows of a zone must not overlap). Several windows make an operating schedule.
         A value that changes nothing (HVAC_REDUCE 1) leaves the zone alone, so "do nothing" is always a candidate.
         HVAC_OFF has no value: min 0 and max 1 mean "leave alone" (0) or "switch off" (1).
       required: [zone_id, action_type, min, max, duration_min]
@@ -126,6 +127,7 @@ components:
         max: { type: number }
         step: { type: [number, 'null'], exclusiveMinimum: 0 }
         duration_min: { type: integer, minimum: 0 }
+        start_offset_min: { type: integer, minimum: 0, multipleOf: 15, default: 0 }
 
     OptimizeRequest:
       type: object
@@ -148,6 +150,12 @@ components:
           properties:
             use_comfort_constraints: { type: boolean, default: true }
             hard_temperature_limits: { type: boolean, default: true }
+            assume_occupied:
+              type: boolean
+              default: false
+              description: >
+                Judge every zone by the limits of a full room instead of those of its occupancy at start. For plans over many
+                hours, where nobody knows who will be there.
         solver:
           oneOf: [ { $ref: '#/components/schemas/Solver' }, { type: 'null' } ]
         budget:

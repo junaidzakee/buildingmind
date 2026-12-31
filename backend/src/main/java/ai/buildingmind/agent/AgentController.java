@@ -107,6 +107,9 @@ class AgentController {
         } else {
             request.put("policy", "AGENTIC");
         }
+        if (body.hasNonNull("scope")) {
+            request.set("scope", body.path("scope"));
+        }
         if (body.hasNonNull("weights")) {
             request.set("weights", body.path("weights"));
         } else {

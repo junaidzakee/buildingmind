@@ -18,7 +18,7 @@ from scipy.optimize import Bounds, LinearConstraint, differential_evolution, mil
 from bm_common.problems import ApiError
 from optimization import clients
 from optimization.objective import Outcome, evaluate
-from optimization.problem import Problem, Weights
+from optimization.problem import Problem, Weights, named
 
 Vector = tuple[int, ...]
 INFEASIBLE = 1.0                    # added to J (which is at most the sum of the weights)
@@ -58,17 +58,21 @@ class Evaluator:
             raise BudgetUsed
         batch = ([nothing] if first else []) + chosen
         if batch:
-            named = [{"candidate_id": "none" if v == nothing else f"opt-{len(self.seen) + i}",
-                      "actions": [x.action(k) for x, k in zip(self.problem.variables, v)]} for i, v in enumerate(batch)]
-            self.seen.update(zip(batch, self._simulate(named)))
+            batched = [{"candidate_id": "none" if v == nothing else f"opt-{len(self.seen) + i}",
+                      "actions": named(self.problem.variables, v)} for i, v in enumerate(batch)]
+            self.seen.update(zip(batch, self._simulate(batched)))
         if len(chosen) < len([v for v in new if v != nothing]):
             raise BudgetUsed
+
+    def _idle(self, acted: set[str]) -> list[dict]:
+        """The other zones, named once each."""
+        return [a for a in named(self.problem.variables, (0,) * len(self.problem.variables)) if a["zone_id"] not in acted]
 
     def ask_seeds(self) -> None:
         """Seeds as proposed. One the twin refuses is reported as infeasible, the others still count."""
         def fill(seed: dict) -> dict:
-            named = {a["zone_id"] for a in seed["actions"]}
-            return {**seed, "actions": [*seed["actions"], *(v.action(0) for v in self.problem.variables if v.zone_id not in named)]}
+            acted = {a["zone_id"] for a in seed["actions"]}
+            return {**seed, "actions": [*seed["actions"], *self._idle(acted)]}
 
         seeds = [fill(s) for s in self.problem.seeds]
         if not seeds:
@@ -92,7 +96,7 @@ class Evaluator:
     def stored(self, o: Outcome) -> str | None:
         """Simulates the chosen candidate once more, stored, so that its scenario can be looked up."""
         p, acted = self.problem, {a["zone_id"] for a in o.actions}
-        actions = [*o.actions, *(v.action(0) for v in p.variables if v.zone_id not in acted)]
+        actions = [*o.actions, *self._idle(acted)]
         answer = clients.simulate(p.building_id, p.start, p.horizon_min, [{"candidate_id": o.candidate_id, "actions": actions}], store=True)
         return answer["results"][0]["scenario_id"]
 
@@ -171,7 +175,8 @@ def _pso(ev: Evaluator, w: Weights, inertia: float = 0.7, own: float = 1.5, swar
 def _milp(ev: Evaluator, w: Weights) -> None:
     """Mixed-integer linear programme on a linearised twin: every level of every variable is simulated alone, the
     changes of J are taken to add up, and HiGHS picks one level per variable. The twin then checks the answer; a
-    combination it finds infeasible is cut off and the programme solved again."""
+    combination it finds infeasible is cut off and the programme solved again. When every answer was infeasible, the levels are
+    added one variable at a time, best first, keeping each that the twin finds feasible and better."""
     sizes = [len(v.levels) for v in ev.problem.variables]
     per = max(1, (ev.problem.max_evaluations - MILP_CUTS) // max(1, len(sizes)))
     choices = [sorted({0, *(round(x) for x in np.linspace(1, s - 1, min(per, s - 1)))}) if s > 1 else [0] for s in sizes]
@@ -192,6 +197,13 @@ def _milp(ev: Evaluator, w: Weights) -> None:
         if ev.seen[vector].feasible:
             return
         rows.append(LinearConstraint([[1.0 if key in on else 0.0 for key in keys]], 0, n - 1))
+    kept, best = (0,) * n, nothing
+    for _, (i, k) in sorted((c, key) for c, key in zip(cost, keys) if c < 0):
+        if kept[i] == 0:
+            vector = (*kept[:i], k, *kept[i + 1:])
+            ev.ask([vector])
+            if ev.seen[vector].feasible and ev.seen[vector].objective(w) < best:
+                kept, best = vector, ev.seen[vector].objective(w)
 
 
 SOLVER: dict[str, Callable[[Evaluator, Weights], None]] = {

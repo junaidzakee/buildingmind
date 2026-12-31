@@ -94,7 +94,7 @@ Modules: **S1** forecasting · **S2** occupancy and comfort · **S3** anomaly de
 | `quality` | `0` measured · `1` gap-filled · `2` synthetic · `3` outlier-flagged · `4` out-of-range |
 | `occupancy_source` | `MEASURED_COUNT` · `MEASURED_PRESENCE` · `PREDICTED` · `SYNTHETIC_SCHEDULE` |
 | `capability` | `electric_power_total` · `electric_power_gross` · `hvac_power` · `heating_power` · `cooling_power` · `pv_power` · `lighting_power` · `zone_air_temperature` · `zone_setpoint` · `valve_position` · `indoor_humidity` · `co2` · `occupancy_measured` · `occupancy_presence` · `occupancy_synthetic` · `outdoor_temperature` · `outdoor_humidity` · `solar_irradiance` · `window_state` · `blind_position` · `comfort_votes` · `fault_labels` · `tariff` · `carbon_intensity` · `holidays` |
-| `action_type` | `SET_SETPOINT` · `HVAC_REDUCE` · `HVAC_OFF` · `SCHEDULE_SHIFT` · `NO_ACTION` |
+| `action_type` | `SET_SETPOINT` · `HVAC_REDUCE` · `HVAC_OFF` · `SCHEDULE_SHIFT` · `NO_ACTION` · `LIGHTING_OFF` |
 | `anomaly_type` | `EMPTY_ROOM_LOAD` · `UNEXPECTED_CONSUMPTION` · `HVAC_INEFFICIENCY` · `SENSOR_FAULT` · `OTHER` |
 | `severity` | `LOW` · `MEDIUM` · `HIGH` · `CRITICAL` |
 | `autonomy_mode` | `OFF` · `RECOMMEND` · `AUTO_WITHIN_LIMITS` |
@@ -574,6 +574,9 @@ Start a decision cycle (from the scheduler, an `anomaly.detected` event, or an o
 }
 ```
 `simulation_time` replays a historical moment (experiments); `null` means now.
+`scope` (optional): `HVAC` (default, the next hour), `HVAC_SCHEDULE` (blocks of the next 24 hours; not for `RULE_BASED`) or `LIGHTING` (lights off in
+empty rooms, only where lighting power and occupancy are measured; not for `OPTIMISATION`). A recommendation carries `expected_savings`: energy,
+electricity and cost with `basis`, the assumptions behind the cost. Rules: research doc `S5_AGENTIC_AI.md` section 3b.
 Response `202`: `{ "cycle_id": "c-3001", "status": "RUNNING" }`.
 
 ### `GET /v1/cycles/{cycle_id}`

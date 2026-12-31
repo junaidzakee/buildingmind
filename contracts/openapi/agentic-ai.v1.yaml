@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BuildingMind S5 Agentic AI
-  version: 1.3.0
+  version: 1.4.0
   description: |
     LangGraph decision cycles (Observe, Reason, Plan, Simulate, Decide,
     Recommend/Act, Evaluate) and the policy comparison experiments.
@@ -209,12 +209,38 @@ components:
         policy: { $ref: 'common.v1.yaml#/components/schemas/Policy' }
         autonomy_mode: { $ref: 'common.v1.yaml#/components/schemas/AutonomyMode' }
         weights: { $ref: 'common.v1.yaml#/components/schemas/Weights' }
+        scope: { $ref: '#/components/schemas/CycleScope' }
         simulation_time:
           oneOf: [ { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }, { type: 'null' } ]
           description: |
             Replay a historical moment (experiments, demonstrations). Null means now; a cycle started by an anomaly
             then uses the time of that anomaly, so that it also works on replayed data.
         experiment_run_id: { type: [string, 'null'] }
+
+    CycleScope:
+      type: string
+      enum: [HVAC, HVAC_SCHEDULE, LIGHTING]
+      default: HVAC
+      description: |
+        What the cycle decides. HVAC - one action per zone for the next hour or two. HVAC_SCHEDULE - an operating schedule of
+        heating and cooling for the next 24 hours: blocks of hours in which a zone gets less (policies OPTIMISATION and
+        AGENTIC). LIGHTING - lights off in empty rooms for the next hour (policies RULE_BASED and AGENTIC), only for buildings
+        with measured lighting power and occupancy, otherwise the cycle ends without an action.
+
+    Savings:
+      type: object
+      description: |
+        The saving in energy, electricity and money. For heating and cooling the twin's energy is heat, so electricity and cost
+        rest on an assumed coefficient of performance; `basis` states every assumption. cost and price are null when no
+        electricity price is stored for the building and year.
+      required: [energy_kwh, electricity_kwh, cost, currency, price_per_kwh, basis]
+      properties:
+        energy_kwh: { type: number, description: Heat for heating and cooling actions, electricity for lighting. }
+        electricity_kwh: { type: number }
+        cost: { type: [number, 'null'], description: Money saved, in currency. }
+        currency: { type: [string, 'null'] }
+        price_per_kwh: { type: [number, 'null'] }
+        basis: { type: string }
 
     CycleStatus:
       type: string
@@ -259,6 +285,8 @@ components:
           minItems: 1
           items: { $ref: 'common.v1.yaml#/components/schemas/Action' }
         expected_saving_pct: { type: number }
+        expected_savings:
+          oneOf: [ { $ref: '#/components/schemas/Savings' }, { type: 'null' } ]
         expected_comfort:
           type: object
           properties:
@@ -286,6 +314,7 @@ components:
         status: { $ref: '#/components/schemas/CycleStatus' }
         policy: { $ref: 'common.v1.yaml#/components/schemas/Policy' }
         autonomy_mode: { $ref: 'common.v1.yaml#/components/schemas/AutonomyMode' }
+        scope: { $ref: '#/components/schemas/CycleScope' }
         weights: { $ref: 'common.v1.yaml#/components/schemas/Weights' }
         started_at: { $ref: 'common.v1.yaml#/components/schemas/Timestamp' }
         finished_at:
@@ -337,6 +366,8 @@ components:
         weights: { $ref: 'common.v1.yaml#/components/schemas/Weights' }
         energy_kwh: { type: number }
         energy_savings_pct: { type: number, description: Relative to the no-action baseline over the same period. }
+        cost: { type: [number, 'null'], description: Estimated electricity cost of energy_kwh; see ExperimentResult.cost_basis. }
+        cost_savings: { type: [number, 'null'], description: Baseline cost minus cost. }
         comfort_violation_zone_h: { type: number, minimum: 0 }
         peak_demand_kw: { type: number }
         unnecessary_actions: { type: integer, minimum: 0 }
@@ -369,6 +400,9 @@ components:
             energy_kwh: { type: number }
             peak_demand_kw: { type: number }
             comfort_violation_zone_h: { type: number }
+            cost: { type: [number, 'null'] }
+        currency: { type: [string, 'null'] }
+        cost_basis: { type: [string, 'null'], description: Assumptions behind every cost in this result. }
         metrics:
           type: array
           items: { $ref: '#/components/schemas/PolicyMetrics' }

@@ -26,13 +26,14 @@ class CycleStore {
 
     static final String RECOMMENDATION = """
             jsonb_build_object('id', r.id, 'cycle_id', r.cycle_id, 'actions', r.actions, 'expected_saving_pct', r.expected_saving_pct,
+              'expected_savings', r.expected_savings,
               'expected_comfort', COALESCE(r.expected_comfort, '{}'::jsonb), 'rationale', r.rationale, 'evidence', r.evidence,
               'status', r.status, 'expires_at', %s)
             """.formatted(iso("r.expires_at"));
 
     private static final String CYCLE = """
             SELECT jsonb_build_object('cycle_id', c.id, 'building_id', c.building_id, 'status', c.status, 'policy', c.policy,
-                     'autonomy_mode', c.autonomy_mode, 'weights', c.weights, 'started_at', %s, 'finished_at', %s,
+                     'autonomy_mode', c.autonomy_mode, 'scope', c.scope, 'weights', c.weights, 'started_at', %s, 'finished_at', %s,
                      'response_time_ms', c.response_time_ms, 'simulation_time', %s, 'no_action_reason', c.no_action_reason,
                      'fallback_reason', c.fallback_reason,
                      'steps', COALESCE((SELECT jsonb_agg(jsonb_build_object('node', s.node, 'summary', s.summary, 'duration_ms', s.duration_ms,
@@ -95,9 +96,9 @@ class CycleStore {
         }
         int written = jdbc.sql("""
                         INSERT INTO agent.decision_cycle AS old (id, building_id, trigger_type, trigger_ref, policy, autonomy_mode, status, started_at,
-                                                          finished_at, response_time_ms, no_action_reason, fallback_reason, simulation_time, weights)
+                                                          finished_at, response_time_ms, no_action_reason, fallback_reason, simulation_time, weights, scope)
                         VALUES (:id, :b, :trigger, :ref, :policy, :mode, :status, COALESCE(CAST(:started AS timestamptz), now()),
-                                CAST(:finished AS timestamptz), :ms, :reason, :fallback, CAST(:at AS timestamptz), CAST(:weights AS jsonb))
+                                CAST(:finished AS timestamptz), :ms, :reason, :fallback, CAST(:at AS timestamptz), CAST(:weights AS jsonb), :scope)
                         ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, finished_at = EXCLUDED.finished_at,
                           response_time_ms = EXCLUDED.response_time_ms, no_action_reason = EXCLUDED.no_action_reason,
                           fallback_reason = EXCLUDED.fallback_reason, simulation_time = EXCLUDED.simulation_time
@@ -111,6 +112,7 @@ class CycleStore {
                 .param("ms", cycle.path("response_time_ms").isNumber() ? cycle.path("response_time_ms").asInt() : null)
                 .param("reason", cycle.path("no_action_reason").asString(null)).param("fallback", cycle.path("fallback_reason").asString(null))
                 .param("at", cycle.path("simulation_time").asString(null)).param("weights", text(cycle.path("weights")))
+                .param("scope", cycle.path("scope").asString("HVAC"))
                 .update();
         if (written == 0) {
             throw ApiException.conflict("The cycle belongs to another building");
@@ -129,7 +131,7 @@ class CycleStore {
         }
     }
 
-    /** How earlier actions turned out, per zone and action type (contract OutcomeStatistic). */
+    /** How earlier actions turned out, per zone and action type (contract OutcomeStatistic). A day's schedule is not comparable with one action, so it is left out. */
     List<Map<String, Object>> statistics(String buildingId) {
         return jdbc.sql("""
                         SELECT x.action ->> 'zone_id' AS zone_id, x.action ->> 'action_type' AS action_type, count(*) AS actions,
@@ -139,7 +141,7 @@ class CycleStore {
                           FROM agent.action_outcome o JOIN agent.action a ON a.id = o.action_id
                           JOIN agent.recommendation r ON r.id = a.recommendation_id JOIN agent.decision_cycle c ON c.id = r.cycle_id
                          CROSS JOIN LATERAL jsonb_array_elements(r.actions) AS x(action)
-                         WHERE c.building_id = :b GROUP BY 1, 2 ORDER BY 1, 2
+                         WHERE c.building_id = :b AND c.scope <> 'HVAC_SCHEDULE' GROUP BY 1, 2 ORDER BY 1, 2
                         """)
                 .param("b", buildingId).query().listOfRows();
     }
