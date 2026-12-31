@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from bm_common.problems import ApiError
-from forecasting import data, features, predict, registry, training
+from forecasting import compare, data, features, predict, registry, training
 
 HVAC, KNOWN = "ENERGY_WEATHER_KNOWN_HVAC", "ENERGY_WEATHER_KNOWN"
 
@@ -118,3 +118,34 @@ def test_trains_serves_and_never_answers_expected_consumption_unasked(valves):
         valves.execute("UPDATE ml.model SET status = 'READY' WHERE id = %s", (hvac["model_id"],))
         for (i,) in before:
             valves.execute("UPDATE ml.model SET status = 'ACTIVE' WHERE id = %s", (i,))
+
+
+def test_comparison_uses_validation_only_and_identical_rows(valves, monkeypatch):
+    from bm_common import db
+    ids = {}
+    for context in (KNOWN, HVAC):
+        ids[context] = training.train({"building_id": "b-syn", "algorithm": "random_forest",
+                                       "config": {"context_set": context, "horizons": [15], "n_estimators": 5}})["model_id"]
+    ends = []
+    real = compare.load_frame
+
+    def spy(conn, building_id, start, end, **options):
+        ends.append(pd.Timestamp(end))
+        return real(conn, building_id, start, end, **options)
+    monkeypatch.setattr(compare, "load_frame", spy)
+    before = [str(i) for (i,) in valves.execute("SELECT id FROM ml.model WHERE status = 'ACTIVE' AND module = 'forecasting'").fetchall()]
+    try:
+        with db.connect() as conn:
+            registry.activate(conn, ids[KNOWN])
+        out = compare.run("b-syn", "electric_power_total", KNOWN, HVAC)
+    finally:
+        valves.execute("UPDATE ml.model SET status = 'READY' WHERE id = %s", (ids[KNOWN],))
+        for i in before:
+            valves.execute("UPDATE ml.model SET status = 'ACTIVE' WHERE id = %s", (i,))
+    assert ends == [pd.Timestamp("2022-02-20T00:00Z")]                                 # the validation split's end
+    with db.connect() as conn:
+        stored = {k: registry.get(conn, i)["metrics"] for k, i in ids.items()}
+    r = out["algorithms"]["random_forest"][15]
+    assert r["mae"] <= stored[HVAC]["val_h15_mae"] + 1e-6 and out["active"] == "random_forest"   # clipping only helps
+    assert stored[HVAC]["cmp_h15_mae"] == pytest.approx(r["mae"]) and not any(k.startswith("test_") for k in stored[HVAC])
+    assert not any(k.startswith("cmp_") for k in stored[KNOWN])

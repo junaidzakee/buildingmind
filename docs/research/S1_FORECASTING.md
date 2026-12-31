@@ -594,3 +594,33 @@ is still not an input: only ROBOD measures it, and ROBOD has no building meter t
   optimistic. The comparison per algorithm is therefore reported for all seven, not only for the best.
 - **Expected consumption** (used by anomaly detection) must not use HVAC status: a model that knows the heating is on would call
   wasteful heating normal. Without an explicit `context_set` it falls back to `ENERGY_WEATHER_KNOWN` if the ACTIVE model uses HVAC.
+
+### Results (2026-12-31, validation year; the test year was not read)
+
+**HVAC status does not improve the forecasts.** All 21 models (seven algorithms, three buildings, seed 42) were compared with
+the same algorithm without HVAC status, on identical rows (`forecasting.experiments compare`; values stored on the models as
+`cmp_*`). "Clear" means p < 0.05 after Holm's correction over the seven algorithms of one building and horizon.
+
+| | Comparisons | Lower error | Higher error | Clearly lower | Clearly higher | Mean change |
+|---|---|---|---|---|---|---|
+| All | 84 | 22 | 62 | 6 | 22 | +1.0% |
+| SolAce | 28 | 5 | 23 | 1 | 10 | +1.3% |
+| DFAB | 28 | 12 | 16 | 2 | 4 | +0.2% |
+| UMAR | 28 | 5 | 23 | 3 | 8 | +1.5% |
+
+Best new model of each building against the ACTIVE one (change in MAE; negative is better):
+
+| Building | New | ACTIVE | 15 min | 30 min | 60 min | 1 day | Rules |
+|---|---|---|---|---|---|---|---|
+| SolAce | CNN-LSTM | LSTM | −2.0% (p < 0.001) | −0.6% | 0.0% | +2.5% | fails 1 (−1.97%, needs −2%) and 3 |
+| DFAB | CNN-LSTM | random forest | −1.1% (p = 0.09) | +1.2% | −0.9% | −6.6% | fails 1, 2 and 3 |
+| UMAR | Transformer | Transformer | +0.5% (p = 0.74) | +4.3% | +4.5% | +1.9% | fails 1, 2 and 3 |
+
+- **No model is recommended.** The ACTIVE models stay. Rule 4 (three seeds) was not reached, so no further seeds were trained.
+- DFAB's −6.6% at one day is not an HVAC effect: the CNN-LSTM without HVAC status is already 5.8% better than the ACTIVE model
+  there; HVAC status adds −0.9% (not significant).
+- **Likely reason:** on validation, the HVAC signals are only weakly correlated with the electrical load (at most 0.34 in size, DFAB's
+  HVAC power; 0.20 or less elsewhere). They are thermal power and valve positions, and the load's own history is already an input.
+- **Limits:** one seed per model, so a single deep-model difference also contains training randomness; the significance test
+  covers days, not seeds. The random forest, XGBoost and linear models, which vary least, show the same picture.
+- The input stays available as `ENERGY_WEATHER_KNOWN_HVAC` for buildings where HVAC drives the electrical load.
