@@ -155,9 +155,9 @@ The graph has no cycles, so modules can start and be tested bottom-up: ingestion
 
 ## 3. Frontend architecture
 
-**Stack:** React 18 + TypeScript (strict), Vite, React Router, TanStack Query (server state), Zustand (UI state), MUI component library, Apache ECharts for time series, `react-hook-form` + Zod for forms, `oidc-client-ts` for login (authorization code + PKCE), API types generated from the backend OpenAPI with `openapi-typescript` + `openapi-fetch`.
+**Stack:** React 18 + TypeScript (strict), Vite, React Router, TanStack Query (server state), Zustand (UI state), MUI component library, Apache ECharts for time series, `oidc-client-ts` for login (authorization code + PKCE), API types generated from the backend OpenAPI with `openapi-typescript` + `openapi-fetch`.
 
-**Structure (feature-sliced)**
+**Structure (feature-sliced).** *As built: features `buildings`, `forecasting`, `comfort`, `anomalies`, `twin`, `agent`; see [dashboard plan](../frontend/DASHBOARD_PLAN.md). `datasets`, `models` and `admin` are not built.*
 
 ```text
 frontend/src/

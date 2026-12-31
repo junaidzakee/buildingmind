@@ -229,7 +229,14 @@ Read-only review using training and validation data only. No model, result, migr
 3. ~~Data ingestion service + mappings for NEST (3 units), ROBOD, ASHRAE DB II, LBNL.~~ Done.
 4. ~~S1~~, ~~S2~~ and ~~S3~~ (merged; open items under their limitations sections), then **S4 digital twin** (plan approved; milestone 1 merged in PR #5; milestone 2 merged in PR #7; milestone 2.1 (valve lag, offset-free power) merged in PR #8; **milestone 3 scenario engine: design approved 2026-12-10; stage 1 (pairings, V10, CLI) merged in PR #9; stage 2 paused for model remediation `m2.2` (R0 documentation and R1 evaluation framework done; R2 not adopted; R3 closure gate: DFAB B passed CV and validation confirmation, code-reviewed and merged in PR #13, separate 13.12 review not yet held, adoption undecided; stage 2a, the execution-safety foundation only, authorized 2026-12-14, merged in PRs #16–#22 and audited 2026-12-20; the production manifest is empty, so it approves no real model; stage 2b-α (synthetic-only engine engineering, 2b.1–2b.4) authorized 2026-12-20: 2b.1 timeline simulator merged in PR #25, 2b.2 request parsing and validity checks merged in PR #27; 2026-12-21: 2b.3, 2b.4 and an in-memory 2b.5 orchestrator authorized (research doc 13.15); 2b.3 merged in PR #29 and 2b.4 in PR #30 (both 2026-12-21), and 2b.5 in PR #31 (2026-12-22): synthetic-only engineering, no real-building run and no validation of intervention effects; 2b.6 not authorized; status record research doc 13.19)** (see below); **finished on 2026-12-30 on the branch `feat/s4-complete-twin`, not yet merged: section below**), then optimisation.
 5. ~~S5 optimiser, LangGraph agent, three policies, experiment runner.~~ Built (below); the agentic policy has run on one of the four weeks, in one building.
-6. Frontend features; BOPTEST profile.
+6. ~~Frontend features.~~ Dashboard built (below); BOPTEST profile open.
+
+### Dashboard built (2026-12-31, branch `feat/dashboard`, not merged)
+
+- React app in `frontend/`: command centre, buildings, forecast, comfort, anomalies, digital twin, decisions. Plan and rules in [`docs/frontend/DASHBOARD_PLAN.md`](docs/frontend/DASHBOARD_PLAN.md). It calls the backend only and holds no demo data.
+- Backend: `GET /models`, which the contract already had, is now implemented (`ai.buildingmind.model`). No contract or schema change.
+- Tests: unit tests (`npm test`) and browser tests of every page, four screen sizes, four buildings and the approval workflow (`npm run e2e`, local stack only). CI runs types, unit tests and the build.
+- Not built: dataset upload and mapping editor, model training and activation, starting comparisons, limits editor, user administration, audit view, frontend container.
 
 ### S5 built (2026-12-30, branch `feat/s5-agentic-ai`, not merged)
 
