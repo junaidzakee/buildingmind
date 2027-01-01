@@ -77,7 +77,7 @@ PR `docs/twin-m3-stage2b5-closure`. Remaining steps need the owner:
    the building id; deferred, needs a frozen-module authorization), F2 (unknown zone reported as
    insufficient history; open, optional), F3 (one mapping problem refuses the building; noted, by design),
    F4 (mutation scripts not committed; open, process). Optional, open: PR #30 audit F2 (64-zone limit test), F3 (zero-step test on its
-   own), F4 (per-step |P| energy wording), F5 (longdouble / Linux limitation); PR #31 audit F2–F6 (model
+   own), F4 (per-step |P| energy wording; docs resolved, module docstring unchanged), F5 (longdouble / Linux limitation); PR #31 audit F2–F6 (model
    versions, a power zone without a controller, a step-count mismatch, capability notes, the pairing id
    type check on its own). Each needs its own owner approval; none blocks.
 2. Blocked until separately approved: 2b.6 real-data runs, R4–R7, S2 comfort, stored heat, D14, D-ENV,
